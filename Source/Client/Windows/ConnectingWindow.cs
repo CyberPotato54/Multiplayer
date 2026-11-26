@@ -72,6 +72,9 @@ namespace Multiplayer.Client
                     break;
             }
 
+            // Both builds, once the join data has named the server's.
+            if (Multiplayer.session?.buildsLine is { } builds) label += "\n" + builds;
+
             const float buttonHeight = 40f;
             const float buttonWidth = 120f;
 
@@ -83,7 +86,7 @@ namespace Multiplayer.Client
                 var textSize = Text.CalcSize(label);
                 textRect.height = textSize.y;
             } else
-                textRect.height = 60f;
+                textRect.height = Mathf.Max(60f, Text.CalcHeight(label, textRect.width));
 
             Text.Anchor = TextAnchor.MiddleCenter;
             Widgets.Label(textRect, label);
@@ -108,7 +111,8 @@ namespace Multiplayer.Client
             }
             else
             {
-                windowRect.height = InitialSize.y;
+                // The builds line under a two-line status makes the label taller; the window grows so it never runs into Cancel.
+                windowRect.height = InitialSize.y + Mathf.Max(0f, textRect.height - 60f);
             }
 
             if (Widgets.ButtonText(buttonRect, "CancelButton".Translate(), true, false))

@@ -1,4 +1,5 @@
 ﻿using Multiplayer.API;
+using Multiplayer.Client.Guardrails;
 using RimWorld;
 using Verse;
 
@@ -31,6 +32,15 @@ public class RitualSession : SemiPersistentSession
     [SyncMethod]
     public void Start()
     {
+        // C4 (design S section 4): while the server forbids GRAV-RITUAL, the launch ritual does not begin. This catches
+        // a session saved before the flag went off and a forged Start. Remove runs directly, inside this command.
+        if (data.isGravshipRitual && !UnsafeActions.Allowed)
+        {
+            Remove();
+            UnsafeActions.Cancel("GRAV-RITUAL");
+            return;
+        }
+
         // Handle the same stuff as Dialog_BeginGravshipLaunch
         if (data.isGravshipRitual)
         {

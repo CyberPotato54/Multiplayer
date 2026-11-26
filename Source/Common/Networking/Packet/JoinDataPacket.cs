@@ -11,6 +11,7 @@ public record struct ServerJoinDataPacket : IPacket
     public string mpVersion;
     public DefCheckStatus[] defStatus;
     public bool configsIncluded;
+    public bool listVerified;
     public byte[] rawServerInitData;
 
     public List<ClientInitDataPacket.ModData> ServerInitData
@@ -27,8 +28,10 @@ public record struct ServerJoinDataPacket : IPacket
         buf.Bind(ref mpVersion);
         buf.Bind(ref defStatus, BinderOf.Enum<DefCheckStatus>());
         buf.Bind(ref configsIncluded);
-        // Max 512KiB. Should be way more than enough. As an example, one game with ~100 mods used ~35KiB.
-        buf.BindRemaining(ref rawServerInitData, maxLength: 1<<19);
+        buf.Bind(ref listVerified);
+        // The server stores the first joiner's mod list, which is read with the 1 MiB limit, so every joiner reads it
+        // with the same limit. As an example, one game with ~100 mods used ~35KiB.
+        buf.BindRemaining(ref rawServerInitData, ClientInitDataPacket.MaxRawDataLength);
     }
 }
 

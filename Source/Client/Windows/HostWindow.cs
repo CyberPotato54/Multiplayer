@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using Multiplayer.Client.Networking;
+using Multiplayer.Client.Saving;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using Multiplayer.Common.Util;
@@ -578,6 +579,10 @@ namespace Multiplayer.Client
 
         private void HostFromSpSaveFile(ServerSettings settings)
         {
+            // As in vanilla's GameDataSaveLoader.LoadGame, any current game is disposed on the main thread, from a long
+            // event queued in front of the long event below, which clears it on a worker thread where Game.Dispose would
+            // throw. From the main menu there is no game and nothing is queued.
+            ReloadDisposal.QueueDisposeCurrentGame(nameof(HostFromSpSaveFile));
             LongEventHandler.QueueLongEvent(() =>
             {
                 MemoryUtility.ClearAllMapsAndWorld();

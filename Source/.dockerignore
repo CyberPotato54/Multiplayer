@@ -23,3 +23,5 @@
 **/values.dev.yaml
 LICENSE
 README.md
+# The compose file's live data directory (settings.toml, players.toml, Saved/, history/) lies inside this context.
+Server/data

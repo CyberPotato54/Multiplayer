@@ -16,10 +16,14 @@ public static class SyncRituals
 
     public static bool PrepatcherPrefix(int index, object __instance, object[] __args)
     {
+        // With the upstream mod active the client never loads, so the second pass never fills the list. After the
+        // restart that Prepatcher causes the list is empty, so the index is out of range; before it the first pass left
+        // a null entry. Either way the original method runs.
+        if (index >= syncMethodsWithPrepatches.Count || syncMethodsWithPrepatches[index] is not { } method) return true;
+
         // This prefix is applied to a generic method and called by all possible instantiations
         // This check makes sure the type is correct
-        if (syncMethodsWithPrepatches[index].TargetType == __instance.GetType())
-            return !syncMethodsWithPrepatches[index].DoSync(__instance, __args);
+        if (method.TargetType == __instance.GetType()) return !method.DoSync(__instance, __args);
         return true;
     }
 
@@ -72,9 +76,11 @@ public static class SyncRituals
             m => m.TransformArgument(1, psychicRitualRolesSerializer));
 
         Register(typeof(PawnRoleSelectionWidgetBase<>), nameof(PawnRoleSelectionWidgetBase<RitualRole>.TryAssignAnyRole),
-            typeof(PawnRitualRoleSelectionWidget));
+            typeof(PawnRitualRoleSelectionWidget),
+            m => m.SetPreInvoke(RefreshRoleGroups<RitualRole>));
         Register(typeof(PawnRoleSelectionWidgetBase<>), nameof(PawnRoleSelectionWidgetBase<PsychicRitualRoleDef>.TryAssignAnyRole),
-            typeof(PawnPsychicRitualRoleSelectionWidget));
+            typeof(PawnPsychicRitualRoleSelectionWidget),
+            m => m.SetPreInvoke(RefreshRoleGroups<PsychicRitualRoleDef>));
 
         Register(typeof(PawnRoleSelectionWidgetBase<>), nameof(PawnRoleSelectionWidgetBase<RitualRole>.TryAssign),
             typeof(PawnRitualRoleSelectionWidget),
@@ -106,7 +112,8 @@ public static class SyncRituals
                 typeof(PawnRoleSelectionWidgetBase<ILordJobRole>),
                 nameof(PawnRoleSelectionWidgetBase<RitualRole>.DrawPawnListInternal),
                 lambdaOrdinal: 2).Name,
-            typeof(PawnRitualRoleSelectionWidget)
+            typeof(PawnRitualRoleSelectionWidget),
+            m => m.SetPreInvoke(RefreshRoleGroups<RitualRole>)
         ); // Not participating left click delegate (try assign any role or spectate)
         Register(
             typeof(PawnRoleSelectionWidgetBase<>),
@@ -114,8 +121,16 @@ public static class SyncRituals
                 typeof(PawnRoleSelectionWidgetBase<ILordJobRole>),
                 nameof(PawnRoleSelectionWidgetBase<PsychicRitualRoleDef>.DrawPawnListInternal),
                 lambdaOrdinal: 2).Name,
-            typeof(PawnPsychicRitualRoleSelectionWidget)
+            typeof(PawnPsychicRitualRoleSelectionWidget),
+            m => m.SetPreInvoke(RefreshRoleGroups<PsychicRitualRoleDef>)
         ); // Not participating left click delegate (try assign any role or spectate)
+    }
+
+    // rolesGroupedTmp is only filled when the dialog is drawn, so it's empty on clients that don't have it open.
+    private static void RefreshRoleGroups<RoleType>(object target, object[] _) where RoleType : class, ILordJobRole
+    {
+        PawnRoleSelectionWidgetBase<RoleType>.rolesGroupedTmp.Clear();
+        PawnRoleSelectionWidgetBase<RoleType>.rolesGroupedTmp.AddRange(((PawnRoleSelectionWidgetBase<RoleType>)target).assignments.RoleGroups());
     }
 
     private static (WidgetType roleSelectionWidget, string Key) RitualRoleWriter<WidgetType, RoleType>(IEnumerable<RoleType> roles, object target, object[] _)

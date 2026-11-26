@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Multiplayer.Common.ChatCommands;
 
-internal struct CommandTokenizer
+public struct CommandTokenizer
 {
     private const string MissingClosingQuoteError = "Invalid command arguments: missing closing quote.";
 

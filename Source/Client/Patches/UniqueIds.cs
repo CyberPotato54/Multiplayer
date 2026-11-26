@@ -1,4 +1,5 @@
 using HarmonyLib;
+using Multiplayer.Client.Factions;
 using RimWorld;
 using System.Collections.Generic;
 using System.Reflection;
@@ -15,7 +16,9 @@ namespace Multiplayer.Client.Patches
 
         public static bool useLocalIdsOverride;
 
-        private static bool UseLocalIds =>
+        // Local work: the interface, the creation pages (ProgramState.Entry) and the creating PC's visual-only steps.
+        // CancelStoryWatcherEventInInterface drops the population adaptation event under the same rule.
+        internal static bool UseLocalIds =>
             Multiplayer.Client != null && (useLocalIdsOverride || Multiplayer.InInterface || Current.ProgramState == ProgramState.Entry);
 
         static bool Prefix()
@@ -105,7 +108,7 @@ namespace Multiplayer.Client.Patches
     [HarmonyPatch(typeof(Archive), nameof(Archive.Add))]
     static class ArchiveAddPatch
     {
-        static bool Prefix(IArchivable archivable)
+        static bool Prefix(Archive __instance, IArchivable archivable, ref bool __result)
         {
             if (Multiplayer.Client == null) return true;
 
@@ -115,6 +118,17 @@ namespace Multiplayer.Client.Patches
 
             if (archivable is Letter { ID: < 0 })
                 return false;
+
+            // The creating PC's game start dialog (FactionCreator.InitLocalVisuals)
+            if (archivable is ArchivedDialog { ID: < 0 })
+                return false;
+
+            // World news goes to the archive of its colony (spec 6.5). The target's own Add passes through here.
+            if (ArchiveRouting.TryRedirect(__instance, archivable, out var added))
+            {
+                __result = added;
+                return false;
+            }
 
             return true;
         }

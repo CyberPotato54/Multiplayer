@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
+using Multiplayer.Client.Factions;
 using Multiplayer.Client.Patches;
 using Multiplayer.Common;
 using MultiplayerLoader;
@@ -103,7 +104,7 @@ namespace Multiplayer.Client
             SyncMethod.Lambda(typeof(CompPilotConsole), nameof(CompPilotConsole.CompGetGizmosExtra), 1).SetDebugOnly(); // Dev launch instantly
             SyncMethod.Lambda(typeof(CompPilotConsole), nameof(CompPilotConsole.CompGetGizmosExtra), 2).SetDebugOnly(); // Dev reset cooldown
             SyncDelegate.Lambda(typeof(CompPilotConsole), nameof(CompPilotConsole.StartChoosingDestination_NewTemp), 4);  // Cancel gravship tile picker
-            SyncDelegate.Lambda(typeof(CompPilotConsole), nameof(CompPilotConsole.StartChoosingDestination_NewTemp), 5);  // Confirm gravship landing tile
+            SyncDelegate.Lambda(typeof(CompPilotConsole), nameof(CompPilotConsole.StartChoosingDestination_NewTemp), 5);  // Launch to the confirmed tile: the settle action CheckConfirmSettle runs
             SyncDelegate.Lambda(typeof(RitualOutcomeEffectWorker_GravshipLaunch), nameof(RitualOutcomeEffectWorker_GravshipLaunch.Apply), 0); // Confirm gravship prelaunch dialog
             SyncDelegate.Lambda(typeof(GravshipUtility), nameof(GravshipUtility.PreLaunchConfirmation), 4).SetContext(SyncContext.MapSelected); // Cancel gravship prelaunch dialog
 
@@ -270,8 +271,9 @@ namespace Multiplayer.Client
             // Targeting should be handled by syncing `ITargetingSource:OrderForceTarget`
             SyncMethod.Lambda(typeof(Building_VoidMonolith), nameof(Building_VoidMonolith.GetGizmos), 1).SetDebugOnly(); // Dev activate
             SyncMethod.Lambda(typeof(Building_VoidMonolith), nameof(Building_VoidMonolith.GetGizmos), 2).SetDebugOnly(); // Dev relink
-            // TryTakeOrderedJob call is already synced, but we also need to make sure that
-            // CompProximityLetter.letterSent is set to true to prevent a desync.
+            // The Activate option (ordinal 0 in 1.6.4871, <GetFloatMenuOptions>b__0, calls OrderActivation). The
+            // Investigate option (ordinal 1: TryTakeOrderedJob and CompProximityLetter.letterSent) is synced in
+            // SyncAnomaly (ANO-NEW-6).
             SyncDelegate.Lambda(typeof(Building_VoidMonolith), nameof(Building_VoidMonolith.GetFloatMenuOptions), 0);
 
             SyncDelegate.Lambda(typeof(CompNociosphere), nameof(CompNociosphere.TargetLocation), 1);
@@ -338,42 +340,54 @@ namespace Multiplayer.Client
 
         private static void InitChoiceLetters()
         {
-            SyncDelegate.Lambda(typeof(ChoiceLetter_ChoosePawn), nameof(ChoiceLetter_ChoosePawn.Option_ChoosePawn), 0); // Choose pawn (currently used for quest rewards)
+            LetterChoice(SyncDelegate.Lambda(typeof(ChoiceLetter_ChoosePawn), nameof(ChoiceLetter_ChoosePawn.Option_ChoosePawn), 0)); // Choose pawn (currently used for quest rewards)
 
-            SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptJoiner), nameof(ChoiceLetter_AcceptJoiner.Choices), 0); // Accept joiner
+            LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptJoiner), nameof(ChoiceLetter_AcceptJoiner.Choices), 0)); // Accept joiner
             CloseDialogsForExpiredLetters.RegisterDefaultLetterChoice(
-                SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptJoiner), nameof(ChoiceLetter_AcceptJoiner.Choices), 1)
+                LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptJoiner), nameof(ChoiceLetter_AcceptJoiner.Choices), 1))
                     .method); // Reject joiner
 
-            SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptVisitors), nameof(ChoiceLetter_AcceptVisitors.Option_Accept), 0); // Accept visitors join offer
+            LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptVisitors), nameof(ChoiceLetter_AcceptVisitors.Option_Accept), 0)); // Accept visitors join offer
             CloseDialogsForExpiredLetters.RegisterDefaultLetterChoice(
-                SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptVisitors), nameof(ChoiceLetter_AcceptVisitors.Option_RejectWithCharityConfirmation), 1)
+                LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptVisitors), nameof(ChoiceLetter_AcceptVisitors.Option_RejectWithCharityConfirmation), 1))
                     .method); // Reject visitors join offer
 
-            SyncMethod.LambdaInGetter(typeof(ChoiceLetter_RansomDemand), nameof(ChoiceLetter_RansomDemand.Choices), 0); // Accept ransom demand
+            LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter_RansomDemand), nameof(ChoiceLetter_RansomDemand.Choices), 0)); // Accept ransom demand
             CloseDialogsForExpiredLetters.RegisterDefaultLetterChoice(
-                SyncMethod.LambdaInGetter(typeof(ChoiceLetter), nameof(ChoiceLetter.Option_Reject), 0)
+                LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter), nameof(ChoiceLetter.Option_Reject), 0))
                     .method, typeof(ChoiceLetter_RansomDemand)); // Generic reject (currently only used by ransom demand)
 
             // Special case - we could decide to treat making the baby as a colonist the default option, however I've added code to keep the current state
             CloseDialogsForExpiredLetters.RegisterDefaultLetterChoice(AccessTools.Method(typeof(SyncDelegates), nameof(SyncBabyToChildLetter)), typeof(ChoiceLetter_BabyToChild));
-            SyncMethod.Register(typeof(ChoiceLetter_BabyToChild), nameof(ChoiceLetter_BabyToChild.ChoseColonist));
-            SyncMethod.Register(typeof(ChoiceLetter_BabyToChild), nameof(ChoiceLetter_BabyToChild.ChoseSlave));
+            LetterChoice(SyncMethod.Register(typeof(ChoiceLetter_BabyToChild), nameof(ChoiceLetter_BabyToChild.ChoseColonist)));
+            LetterChoice(SyncMethod.Register(typeof(ChoiceLetter_BabyToChild), nameof(ChoiceLetter_BabyToChild.ChoseSlave)));
 
             // Naming the baby - use default name generation for them
             CloseDialogsForExpiredLetters.RegisterDefaultLetterChoice(AccessTools.Method(typeof(SyncDelegates), nameof(SetBabyName)), typeof(ChoiceLetter_BabyBirth));
 
             // Growth moment for a child
             CloseDialogsForExpiredLetters.RegisterDefaultLetterChoice(AccessTools.Method(typeof(SyncDelegates), nameof(PickRandomTraitAndPassions)), typeof(ChoiceLetter_GrowthMoment));
-            SyncMethod.Register(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.MakeChoices))
+            LetterChoice(SyncMethod.Register(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.MakeChoices)))
                 .TransformArgument(1, TraitSerializer);
 
             // Creep joiner
-            SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptCreepJoiner), nameof(ChoiceLetter_AcceptCreepJoiner.Choices), 0); // Accept joiner
-            SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptCreepJoiner), nameof(ChoiceLetter_AcceptCreepJoiner.Choices), 1); // Arrest joiner
+            LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptCreepJoiner), nameof(ChoiceLetter_AcceptCreepJoiner.Choices), 0), LetterAnswers.WhilePawnSpawned); // Accept joiner
+            LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptCreepJoiner), nameof(ChoiceLetter_AcceptCreepJoiner.Choices), 1), LetterAnswers.LeavesOpen); // Arrest joiner
             CloseDialogsForExpiredLetters.RegisterDefaultLetterChoice(
-                SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptCreepJoiner), nameof(ChoiceLetter_AcceptCreepJoiner.Choices), 2)
+                LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptCreepJoiner), nameof(ChoiceLetter_AcceptCreepJoiner.Choices), 2), LetterAnswers.WhilePawnSpawned)
                     .method); // Reject joiner
+        }
+
+        // W5 safety (lead ruling 2a): in a multifaction game a letter's choice runs once on every PC. The command is
+        // cancelled when its letter is already answered, and otherwise marks the letter answered before the body when the
+        // option answers it (LetterAnswers holds the rule). Both read only the world comp's saved answered set. In a game
+        // without multifaction both pass through, so the double answer within one colony stays as on dev. The expiry
+        // default choice calls the method directly, outside Handle, and is unreachable in MP (DontAutoOpenLettersOnTimeout).
+        private static SyncMethod LetterChoice(SyncMethod sync, System.Func<Letter, bool> answers = null)
+        {
+            sync.CancelIf((target, _) => LetterAnswers.IsAnswered(target));
+            sync.SetPreInvoke((target, _) => LetterAnswers.MarkAnswered(target, answers));
+            return sync;
         }
 
         private static readonly SyncType TraitType = new(typeof(Trait)) { expose = true };
@@ -463,12 +477,20 @@ namespace Multiplayer.Client
 
         // The letter tries to generate the options when opened. Make the picks seeded, so all players will get the same ones.
         [MpPrefix(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.TrySetChoices))]
-        static void PreLetterChoices(ChoiceLetter_GrowthMoment __instance)
-            => Rand.PushState(Gen.HashCombineInt(__instance.pawn.thingIDNumber, __instance.arrivalTick));
+        static void PreLetterChoices(ChoiceLetter_GrowthMoment __instance, out bool __state)
+        {
+            __state = false;
+            Rand.PushState(Gen.HashCombineInt(__instance.pawn.thingIDNumber, __instance.arrivalTick));
+            __state = true;
+        }
 
-        [MpPostfix(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.TrySetChoices))]
-        static void PostLetterChoices()
-            => Rand.PopState();
+        // A finalizer to keep the Rand state stack balanced if TrySetChoices throws
+        [MpFinalizer(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.TrySetChoices))]
+        static void PostLetterChoices(bool __state)
+        {
+            if (__state)
+                Rand.PopState();
+        }
 
         static void InitDevTools()
         {

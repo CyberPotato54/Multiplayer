@@ -1,11 +1,17 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
 using Multiplayer.Client.Networking;
+using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Accounts.Client;
 using Multiplayer.Common.Networking.Packet;
 using RimWorld;
+using Steamworks;
+using UnityEngine;
 using Verse;
+using Verse.Steam;
 
 namespace Multiplayer.Client
 {
@@ -13,6 +19,14 @@ namespace Multiplayer.Client
     public class ClientJoiningState(ConnectionBase connection, string username) : ClientBaseState(connection)
     {
         private BootstrapServerState? bootstrapState;
+
+        // The server's planned mod list, which it sends after the login and before its join decision. Null when the
+        // server sent none.
+        public ServerPlannedModListPacket? planned;
+
+        // The clean join offers the planned list's downloads once per game, so a friend who chose Not now is not asked
+        // again on each reconnect.
+        private static bool offered;
 
         [TypedPacketHandler]
         public new void HandleDisconnected(ServerDisconnectPacket packet) => base.HandleDisconnected(packet);
@@ -33,24 +47,213 @@ namespace Multiplayer.Client
             Multiplayer.session.isStandaloneServer = packet.isStandaloneServer;
             Multiplayer.session.autosaveInterval = packet.autosaveInterval;
             Multiplayer.session.autosaveUnit = packet.autosaveUnit;
+            // Kept for compatibility. The client reads the world's flag, which the UnsafeActions command sets.
+            Multiplayer.session.allowUnsafeActions = packet.allowUnsafeActions;
 
-            if (packet.hasPassword)
+            SavedLogins.PendingName = null;
+            var start = SavedLogins.Policy.OnProtocolOk(
+                Multiplayer.session.connector.GetConnectionString(), username, packet.hasPassword,
+                packet.isStandaloneServer, Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift),
+                packet.loginMode);
+
+            switch (start.Send)
             {
-                // Delay showing the window for better UX
-                OnMainThread.Schedule(() => Find.WindowStack.Add(new GamePasswordWindow(username)
-                {
-                    returnToServerBrowser = Find.WindowStack.WindowOfType<BaseConnectingWindow>().returnToServerBrowser
-                }), 0.3f);
-            }
-            else
-            {
-                connection.Send(new ClientUsernamePacket(username));
+                case LoginSend.Bare:
+                    connection.Send(new ClientUsernamePacket(username));
+                    break;
+                case LoginSend.Saved:
+                case LoginSend.Retry:
+                    connection.Send(new ClientUsernamePacket(username, start.Field));
+                    break;
+                default:
+                    if (packet.isStandaloneServer)
+                    {
+                        var mode = SavedLogins.Policy.WindowMode;
+                        var fill = SavedLogins.Policy.ServerPasswordFill;
+
+                        // Delay showing the window for better UX
+                        OnMainThread.Schedule(() => Find.WindowStack.Add(
+                            new LoginWindow(username, mode, fill, packet.loginMode)
+                            {
+                                returnToServerBrowser =
+                                    Find.WindowStack.WindowOfType<BaseConnectingWindow>().returnToServerBrowser
+                            }), 0.3f);
+                    }
+                    else
+                    {
+                        // Delay showing the window for better UX
+                        OnMainThread.Schedule(() => Find.WindowStack.Add(new GamePasswordWindow(username)
+                        {
+                            returnToServerBrowser =
+                                Find.WindowStack.WindowOfType<BaseConnectingWindow>().returnToServerBrowser
+                        }), 0.3f);
+                    }
+
+                    break;
             }
         }
 
         [TypedPacketHandler]
-        public void HandleInitDataRequest(ServerInitDataRequestPacket packet) =>
+        public void HandleInitDataRequest(ServerInitDataRequestPacket packet)
+        {
+            OnLoginAccepted();
             connection.SendFragmented(CreateInitDataPacket(packet.includeConfigs).Serialize());
+        }
+
+        // The server waits for this answer before it decides the join, so every list gets one. The server decides who
+        // is asked (PlannedModList.AsksIds): a verified admin, and every login while it is in bootstrap mode with
+        // accounts off. A client that is not asked answers with no copies.
+        [TypedPacketHandler]
+        public void HandlePlannedModList(ServerPlannedModListPacket packet)
+        {
+            planned = packet;
+            connection.SendFragmented(new ClientPlannedModIdsPacket { copies = packet.askIds ? PlannedModReport.Copies(packet.mods, InstalledCopies()) : [] }.Serialize());
+        }
+
+        // Every installed copy, active or not, from the Mods and Steam folders.
+        internal static IEnumerable<InstalledModCopy> InstalledCopies()
+        {
+            foreach (var mod in ModLister.AllInstalledMods)
+            {
+                // A mod with no Workshop id, such as a local one, gives PublishedFileId_t.Invalid. The report reads 0
+                // as no id.
+                var id = mod.GetPublishedFileId();
+                yield return new InstalledModCopy(mod.PackageIdNonUnique, mod.Name,
+                    id == PublishedFileId_t.Invalid ? 0 : id.m_PublishedFileId, mod.Active);
+            }
+        }
+
+        // Called after OnLoginRefused. When the refusal set no button and the verified planned list names mods with a
+        // Workshop id that are not installed, adds a line and the Get the server's mods button, which only downloads.
+        public void OfferGetMods(ref SessionDisconnectInfo info)
+        {
+            if (info.specialButtonTranslated != null || planned is not { } list) return;
+
+            var items = GetModsOffer.Missing(GetModsOffer.ItemsOf(list.mods), JoinData.IsModInstalledCached);
+            if (GetModsOffer.ForRefusal(list.verified, GetModsOffer.WithWorkshopId(items)) != GetModsMode.DownloadOnly) return;
+
+            AppendLine(ref info, GetModsTexts.RefusalLine);
+            info.specialButtonTranslated = GetModsTexts.Button;
+            info.specialButtonAction = () => Find.WindowStack.Add(new GetModsWindow(items, syncAfter: false, remote: null, connector: null));
+        }
+
+        private static void OnLoginAccepted()
+        {
+            SavedLogins.Policy.OnAccepted();
+            SavedLogins.ApplyPendingName();
+        }
+
+        // bytes is the server's disconnect data and may be null. Fills a line and a button of info and does nothing else.
+        public void OnLoginRefused(byte[] bytes, ref SessionDisconnectInfo info)
+        {
+            var renamedTo = SavedLogins.PendingName;
+            SavedLogins.PendingName = null;
+            if (Multiplayer.session is not { isStandaloneServer: true } session) return;
+
+            var refusal = ClientLoginPolicy.ReadRefusal(bytes);
+            if (refusal == null) return;
+
+            var connector = session.connector;
+            var policy = SavedLogins.Policy;
+            var outcome = policy.OnRefused(refusal.Value.Reason, refusal.Value.Text);
+
+            // A T12 that arrives after OnAccepted and before this state ends gets the in-game Set up path.
+            if (outcome == RefusalOutcome.ShowAsUsual && refusal.Value.Reason == MpDisconnectReason.GenericKeyed &&
+                refusal.Value.Text == AccountTexts.LoginReset)
+            {
+                OnLoginResetInGame(bytes, ref info);
+                return;
+            }
+
+            // The policy holds its request or retry under the new name, so a button that reconnects must send that
+            // name: the reconnect reads Multiplayer.username.
+            if (outcome != RefusalOutcome.ShowAsUsual) SavedLogins.ApplyName(renamedTo);
+            var badPassword = refusal.Value.Reason == MpDisconnectReason.BadGamePassword;
+
+            // With one shared password the fork's line replaces the game's "Wrong game password".
+            if (badPassword && outcome != RefusalOutcome.ShowAsUsual && policy.ServerMode == LoginMode.SharedPassword)
+                info.descTranslated = null;
+
+            void Reconnect() => ClientUtil.TryConnectWithWindow(connector, false);
+
+            void EnterPasswordButton(ref SessionDisconnectInfo target)
+            {
+                target.specialButtonTranslated = ClientLoginPolicy.EnterPasswordButton;
+                target.specialButtonAction = () =>
+                {
+                    policy.RequestWindow(LoginWindowMode.LogIn);
+                    Reconnect();
+                };
+            }
+
+            switch (outcome)
+            {
+                case RefusalOutcome.OfferSetUp:
+                    info.specialButtonTranslated = ClientLoginPolicy.SetUpButton;
+                    info.specialButtonAction = Reconnect;
+                    break;
+                case RefusalOutcome.SavedForgotten:
+                    AppendLine(ref info, ClientLoginPolicy.RejectedSavedLine);
+                    EnterPasswordButton(ref info);
+                    break;
+                case RefusalOutcome.OfferEnterPassword:
+                    if (badPassword) AppendLine(ref info, ClientLoginPolicy.WrongPasswordLine(policy.ServerMode));
+                    EnterPasswordButton(ref info);
+                    break;
+                case RefusalOutcome.OfferLogIn:
+                    // The policy already holds the retry, so the button only reconnects.
+                    info.specialButtonTranslated = ClientLoginPolicy.LogInButton;
+                    info.specialButtonAction = Reconnect;
+                    break;
+            }
+        }
+
+        // T12 reaches a player who is already in the game, or one at the end of the join whose login was accepted just
+        // before, so no login attempt is in progress. The disconnect handler in NetworkingLiteNet calls this for
+        // both. Fills the button of info and does nothing else. The disconnect goes on.
+        public static void OnLoginResetInGame(byte[] bytes, ref SessionDisconnectInfo info)
+        {
+            if (Multiplayer.session is not { isStandaloneServer: true } session) return;
+
+            var refusal = ClientLoginPolicy.ReadRefusal(bytes);
+            if (refusal is not { Reason: MpDisconnectReason.GenericKeyed } || refusal.Value.Text != AccountTexts.LoginReset)
+                return;
+
+            var connector = session.connector;
+            SavedLogins.Policy.OnResetWhileJoined(connector.GetConnectionString(), Multiplayer.username);
+
+            info.specialButtonTranslated = ClientLoginPolicy.SetUpButton;
+            info.specialButtonAction = () => ReconnectFromGame(connector);
+        }
+
+        // Called by the Set up button of OnLoginResetInGame, so from the game and from the end of the join alike.
+        // The disconnected game is still loaded, and a connection made over it would tick it without a session game.
+        // This follows the bootstrap window's order: return to the entry scene, wait until it is reached with no game
+        // loaded, then connect. At the entry scene (a T12 during loading) it connects at once.
+        internal static void ReconnectFromGame(IConnector connector)
+        {
+            if (Current.ProgramState == ProgramState.Entry && Current.Game == null)
+            {
+                ClientUtil.TryConnectWithWindow(connector, false);
+                return;
+            }
+
+            Rejoiner.ReturnToEntry(() => ConnectWhenAtEntry(connector));
+        }
+
+        private static void ConnectWhenAtEntry(IConnector connector)
+        {
+            if (Current.ProgramState != ProgramState.Entry || Current.Game != null)
+            {
+                LongEventHandler.ExecuteWhenFinished(() => ConnectWhenAtEntry(connector));
+                return;
+            }
+
+            ClientUtil.TryConnectWithWindow(connector, false);
+        }
+
+        private static void AppendLine(ref SessionDisconnectInfo info, string line) =>
+            info.descTranslated = string.IsNullOrEmpty(info.descTranslated) ? line : info.descTranslated + "\n" + line;
 
         public static ClientInitDataPacket CreateInitDataPacket(bool includeConfigs) => new()
         {
@@ -67,7 +270,9 @@ namespace Multiplayer.Client
         };
 
         [PacketHandler(Packets.Server_UsernameOk)]
-        public void HandleUsernameOk(ByteReader data) =>
+        public void HandleUsernameOk(ByteReader data)
+        {
+            OnLoginAccepted();
             connection.SendFragmented(new ClientJoinDataPacket
             {
                 modCtorRoundMode = MultiplayerData.modCtorRoundMode,
@@ -76,6 +281,7 @@ namespace Multiplayer.Client
                     .Select(kv => new KeyedDefInfo { name = kv.Key, count = kv.Value.count, hash = kv.Value.hash })
                     .ToArray()
             }.Serialize());
+        }
 
         [TypedPacketHandler]
         public void HandleJoinData(ServerJoinDataPacket packet)
@@ -98,19 +304,58 @@ namespace Multiplayer.Client
             var remoteInfo = RemoteData.FromNet(packet);
             // Captured before Complete runs: StopMultiplayerAndClearAllWindows nulls the session
             var connector = Multiplayer.session.connector;
+            var verdict = BuildCheck.Compare(Multiplayer.session.isStandaloneServer, remoteInfo.remoteMpVersion,
+                MpVersion.Version, Multiplayer.settings.sameBuildOnly);
+            // The server controls its build text, so the windows and the pending join file get it cleaned. The
+            // compare above keeps the raw text.
+            var serverBuild = BuildCheck.Clean(remoteInfo.remoteMpVersion);
+            // The order and the set of builds Steam lacks (found at this session's start) decide both the Blocked
+            // text and Update now, through one rule in WorkshopUpdate.
+            var order = WorkshopUpdate.OrderOf(serverBuild, MpVersion.Version);
+            var steamLacks = UpdateNow.SteamLacks.Contains(serverBuild);
+            // Built here, while the session still holds the connector. Null when the window offers no update.
+            var updateNow = WorkshopUpdate.OffersUpdate(WorkshopInstall.IsWorkshop, verdict, order, steamLacks)
+                ? UpdateNow.ActionFor(connector?.GetConnectionString(), serverBuild)
+                : null;
+            // A standalone server of this build holds the mod list: the compare ignores the content source and
+            // Connect anyway stays off (item 3).
+            remoteInfo.serverHoldsList = ModSyncGate.ServerHoldsTheList(Multiplayer.session.isStandaloneServer, verdict);
+            // The connecting window shows both builds from now on. VersionTexts cleans the server's text.
+            Multiplayer.session.buildsLine = VersionTexts.ServerAndYou(remoteInfo.remoteMpVersion, MpVersion.Version);
 
             // Delay showing the window for better UX
             OnMainThread.Schedule(Complete, 0.3f);
 
             void Complete()
             {
-                if (JoinData.CompareToLocal(remoteInfo) && !defDiff)
+                if (JoinData.CompareToLocal(remoteInfo) && !defDiff && verdict == BuildVerdict.Same)
                 {
-                    StartDownloading();
+                    // The verified planned list's missing mods download in the background while the join goes on.
+                    // Both buttons continue the join, so a bootstrap server still reaches its configurator window.
+                    var plannedItems = GetModsOffer.Missing(GetModsOffer.ItemsOf(planned?.mods ?? Array.Empty<PlannedModData>()), JoinData.IsModInstalledCached);
+                    var plannedWithId = GetModsOffer.WithWorkshopId(plannedItems);
+                    if (GetModsOffer.ForCleanJoin(SteamManager.Initialized, planned?.verified == true, plannedWithId, offered))
+                    {
+                        offered = true;
+                        Find.WindowStack.Add(new Dialog_MessageBox(
+                            GetModsTexts.CleanJoinOffer(plannedWithId),
+                            GetModsTexts.CleanJoinDownload,
+                            () =>
+                            {
+                                GetModsWindow.RequestDownloads(plannedItems);
+                                Messages.Message(GetModsTexts.CleanJoinStarted(plannedWithId), MessageTypeDefOf.PositiveEvent, false);
+                                OfferFreezeOrJoin();
+                            },
+                            GetModsTexts.CleanJoinNotNow,
+                            OfferFreezeOrJoin,
+                            GetModsTexts.Title));
+                    }
+                    else
+                        OfferFreezeOrJoin();
                     return;
                 }
 
-                if (defDiff)
+                if (defDiff || verdict == BuildVerdict.Blocked)
                     Multiplayer.StopMultiplayerAndClearAllWindows();
 
                 var defDiffStr = "\n\n" + MultiplayerData.localDefInfos
@@ -121,9 +366,23 @@ namespace Multiplayer.Client
 
                 Find.WindowStack.Add(new JoinDataWindow(remoteInfo, connector)
                 {
-                    connectAnywayDisabled = defDiff ? "MpMismatchDefsDiff".Translate() + defDiffStr : null,
-                    connectAnywayCallback = StartDownloading
+                    connectAnywayDisabled = verdict == BuildVerdict.Blocked
+                        ? WorkshopUpdate.DifferenceText(WorkshopInstall.IsWorkshop, order, steamLacks,
+                            remoteInfo.remoteMpVersion, MpVersion.Version)
+                        : defDiff ? "MpMismatchDefsDiff".Translate() + defDiffStr
+                        : remoteInfo.serverHoldsList ? ModSyncGate.ConnectAnywayOffText : null,
+                    connectAnywayCallback = StartDownloading,
+                    updateNow = updateNow,
+                    planned = planned
                 });
+
+                void OfferFreezeOrJoin()
+                {
+                    if (ModSyncOffer.ShouldOffer(remoteInfo, bootstrapState is { Enabled: true }))
+                        ModSyncOffer.Show(remoteInfo, connector, StartDownloading);
+                    else
+                        StartDownloading();
+                }
 
                 void StartDownloading()
                 {

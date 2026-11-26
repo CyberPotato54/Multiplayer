@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Multiplayer.Client.Patches;
+using Multiplayer.Common;
 using Verse;
 
 namespace Multiplayer.Client.Util;
@@ -34,15 +35,29 @@ public static class SyncConfigs
         tempDir.Delete(true);
         tempDir.Create();
 
+        // Both names come from the server. A name that holds a path would write outside the temp folder, so such a
+        // config is skipped, and every file goes through GetConfigPath, the name the game reads back.
+        var root = Path.GetFullPath(TempConfigsPath).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         foreach (var config in configs)
-            File.WriteAllText(Path.Combine(TempConfigsPath, $"Mod_{config.ModId}_{config.FileName}.xml"), config.Contents);
+        {
+            var path = ModSyncRules.IsSafeConfigName(config.ModId) && ModSyncRules.IsSafeConfigName(config.FileName)
+                ? GetConfigPath(config.ModId, config.FileName)
+                : null;
+            if (path == null || !Path.GetFullPath(path).StartsWith(root, StringComparison.Ordinal))
+            {
+                Log.Warning("Multiplayer: skipped a server mod config whose name is not a plain file name.");
+                continue;
+            }
+
+            File.WriteAllText(path, config.Contents);
+        }
     }
 
     [SuppressMessage("ReSharper", "StringLiteralTypo")]
     public static string[] ignoredConfigsModIds =
     [
         // todo unhardcode it
-        "rwmt.multiplayer",
+        ForkIds.PackageIdLower, ForkIds.UpstreamPackageIdLower,
         "hodlhodl.twitchtoolkit", // contains username
         "dubwise.dubsmintmenus",
         "dubwise.dubsmintminimap",

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Xml;
 using HarmonyLib;
 using Multiplayer.Common;
@@ -26,6 +27,12 @@ public static class Loader
 
         if (changeScene)
         {
+            // The long event below clears the game on a worker thread, where Game.Dispose would throw. As in vanilla's
+            // GameDataSaveLoader.LoadGame, any current game is disposed on the main thread first, from a long event
+            // queued in front of it. A join from the main menu or after Rejoiner.ReturnToEntry has no game, and then
+            // nothing is queued; the -replay command line, which loads one replay after another, meets the previous
+            // replay's game.
+            ReloadDisposal.QueueDisposeCurrentGame(nameof(ReloadGame));
             LongEventHandler.QueueLongEvent(() =>
             {
                 MemoryUtility.ClearAllMapsAndWorld();
@@ -75,9 +82,15 @@ public static class Loader
         );
         Multiplayer.game.myFactionLoading = null;
 
+        // Every held command goes into the world queue in send order, as a live client queues them
+        // (MultiplayerSession.ScheduleCommand): the commands of one Timer value then run in the order the server sent
+        // them, also across maps. Each map took a copy of its own held commands when the load's long event ended, or
+        // while it loaded on the main thread (AsyncTimeComp.FinalizeInit); the maps' queues are emptied
+        // (CommandQueues.AfterLoad).
         Multiplayer.AsyncWorldTime.cmds = new Queue<ScheduledCommand>(
-            Multiplayer.session.dataSnapshot.MapCmds.GetValueSafe(ScheduledCommand.Global) ?? []);
-        // Map cmds are added in MapAsyncTimeComp.FinalizeInit
+            CommandQueues.AfterLoad(Multiplayer.session.dataSnapshot.MapCmds, TickPatch.Timer));
+        foreach (var map in Find.Maps)
+            map.AsyncTime().cmds = new Queue<ScheduledCommand>();
     }
 
     private static XmlDocument DataSnapshotToXml(GameDataSnapshot dataSnapshot, List<int> mapsToLoad)

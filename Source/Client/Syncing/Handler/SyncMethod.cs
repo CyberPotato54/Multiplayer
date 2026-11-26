@@ -39,6 +39,7 @@ namespace Multiplayer.Client
         private bool cancelIfAnyArgNull;
         private bool cancelIfNoSelectedMapObjects;
         private bool cancelIfNoSelectedWorldObjects;
+        private Func<object, object[], bool> cancelIf;
 
         private Action<object, object[]> beforeCall;
         private Action<object, object[]> afterCall;
@@ -179,6 +180,9 @@ namespace Multiplayer.Client
             if (context.HasFlag(SyncContext.WorldSelected) && cancelIfNoSelectedWorldObjects && Find.WorldSelector.selected.Count == 0)
                 return;
 
+            if (cancelIf != null && cancelIf(target, args))
+                return;
+
             beforeCall?.Invoke(target, args);
 
             MpLog.Debug($"Invoked {method} on {target} with {args.Length} params {args.ToStringSafeEnumerable()}");
@@ -252,6 +256,16 @@ namespace Multiplayer.Client
         public ISyncMethod CancelIfNoSelectedWorldObjects()
         {
             cancelIfNoSelectedWorldObjects = true;
+            return this;
+        }
+
+        /// <summary>
+        /// Cancels the command when the predicate holds for the read target and arguments. It runs on every PC after the
+        /// other cancels and before the pre-invoke and the body, so it must read synced state only. Not part of the API.
+        /// </summary>
+        public SyncMethod CancelIf(Func<object, object[], bool> predicate)
+        {
+            cancelIf = predicate;
             return this;
         }
 

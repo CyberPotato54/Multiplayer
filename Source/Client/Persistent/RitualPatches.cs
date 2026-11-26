@@ -1,5 +1,6 @@
 using HarmonyLib;
 using Multiplayer.API;
+using Multiplayer.Client.Guardrails;
 using RimWorld;
 using System.Collections.Generic;
 using System.Linq;
@@ -60,6 +61,11 @@ namespace Multiplayer.Client.Persistent
                 && window is Dialog_BeginRitual tempDialog and not RitualBeginProxy // Let any ritual through, but not MP proxy
                 && (Multiplayer.ExecutingCmds || Multiplayer.Ticking))
             {
+                // C3 (design S section 4): while the server forbids GRAV-RITUAL, the launch ritual opens no session on any
+                // client. It returns before PostOpen, so the cancelled dialog changes nothing.
+                if (tempDialog is Dialog_BeginGravshipLaunch && !UnsafeActions.Allowed)
+                    return UnsafeActions.Cancel("GRAV-RITUAL");
+
                 tempDialog.PostOpen(); // Completes initialization
 
                 var comp = tempDialog.map.MpComp();
@@ -105,12 +111,28 @@ namespace Multiplayer.Client.Persistent
                 }
 
                 if (TickPatch.currentExecutingCmdIssuedBySelf)
-                    session?.OpenWindow();
+                    using (LocalOnlyScope.Enter())
+                        session?.OpenWindow();
 
                 return false;
             }
 
             return true;
+        }
+    }
+
+    // Ritual gizmos of different ideoligions can be grouped and clicking one also clicks the others in its group first
+    // (GizmoGridDrawer, Gizmo.InheritInteractionsFrom). In SP every one opens its dialog and the clicked one, opened
+    // last, stays. In MP each click syncs, the first command creates the session and the following ones, the clicked
+    // ritual's among them, are rejected, so the wrong ritual opened (#506). UI only, like vanilla's launch gizmos.
+    [HarmonyPatch(typeof(Command_Ritual), MethodType.Constructor,
+        typeof(Precept_Ritual), typeof(TargetInfo), typeof(RitualObligation), typeof(Dictionary<string, Pawn>))]
+    static class RitualGizmoOnlyClickedOne
+    {
+        static void Postfix(Command_Ritual __instance)
+        {
+            if (Multiplayer.Client != null)
+                __instance.alsoClickIfOtherInGroupClicked = false;
         }
     }
 
@@ -184,7 +206,9 @@ namespace Multiplayer.Client.Persistent
     [HarmonyPatch(typeof(Dialog_BeginRitual), nameof(Dialog_BeginRitual.PostOpen))]
     static class PreventRepeatedRitualPostOpenCalls
     {
-        static bool Prefix() => Multiplayer.Client == null || Multiplayer.ExecutingCmds;
+        // The proxy reuse the session assignments, running FillPawns on it again only happen on the issuing client.
+        static bool Prefix(Dialog_BeginRitual __instance) => Multiplayer.Client == null
+            || (__instance is not RitualBeginProxy && Multiplayer.ExecutingCmds);
     }
 
 

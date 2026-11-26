@@ -3,6 +3,7 @@ using System.Linq;
 using Multiplayer.Client.Saving;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
 using UnityEngine;
 using Verse;
 
@@ -31,12 +32,17 @@ namespace Multiplayer.Client
         public Rect chatRect;
         public Vector2 resolutionForChat;
         public bool showMainMenuAnim = true;
+        public bool autoReconnect = true;
+        public int autoReconnectMinutes = 15;
+        public bool autoResync = true;
+        public bool sameBuildOnly = true;
         public DesyncTracingMode desyncTracingMode = DesyncTracingMode.Fast;
         public bool transparentPlayerCursors = true;
         public List<ColorRGBClient> playerColors = new(DefaultPlayerColors);
 
         public bool hideOtherPlayersInColonistBar = false;
         public bool hideOtherPlayersQuests = false;
+        public SaveOnQuit saveOnQuit = SaveOnQuit.WhenLast;
 
 
         internal static readonly ColorRGBClient[] DefaultPlayerColors =
@@ -77,10 +83,15 @@ namespace Multiplayer.Client
             Scribe_Custom.LookRect(ref chatRect, "chatRect");
             Scribe_Values.Look(ref resolutionForChat, "resolutionForChat");
             Scribe_Values.Look(ref showMainMenuAnim, "showMainMenuAnim", true);
+            Scribe_Values.Look(ref autoReconnect, "autoReconnect", true);
+            Scribe_Values.Look(ref autoReconnectMinutes, "autoReconnectMinutes", 15);
+            Scribe_Values.Look(ref autoResync, "autoResync", true);
+            Scribe_Values.Look(ref sameBuildOnly, "sameBuildOnly", true);
             Scribe_Values.Look(ref appendNameToAutosave, "appendNameToAutosave");
             Scribe_Values.Look(ref transparentPlayerCursors, "transparentPlayerCursors", true);
             Scribe_Values.Look(ref hideOtherPlayersInColonistBar, "hideOtherPlayersInColonistBar");
             Scribe_Values.Look(ref hideOtherPlayersQuests, "hideOtherPlayersQuests");
+            Scribe_Values.Look(ref saveOnQuit, "saveOnQuit", SaveOnQuit.WhenLast);
 
             Scribe_Collections.Look(ref playerColors, "playerColors", LookMode.Deep);
             if (playerColors.NullOrEmpty()) playerColors = [..DefaultPlayerColors];

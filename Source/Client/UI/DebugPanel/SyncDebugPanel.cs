@@ -192,6 +192,8 @@ namespace Multiplayer.Client.DebugUi
             currentY += DrawCommandSyncSection(viewRect.x + Margin, currentY, viewRect.width - Margin);
             currentY += DrawMemoryPerformanceSection(viewRect.x + Margin, currentY, viewRect.width - Margin);
             currentY += DrawMapManagementSection(viewRect.x + Margin, currentY, viewRect.width - Margin);
+            currentY += VisitLinkSection.Draw(section =>
+                DrawSection(viewRect.x + Margin, currentY, viewRect.width - Margin, section));
 
             if (Event.current.type == EventType.Layout) contentHeight = currentY;
 

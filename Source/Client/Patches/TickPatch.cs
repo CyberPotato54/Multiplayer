@@ -5,7 +5,9 @@ using System.Linq;
 using HarmonyLib;
 using LudeonTK;
 using Multiplayer.Client.AsyncTime;
+using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
 using Multiplayer.Common.Networking.Packet;
 using RimWorld.Planet;
 using UnityEngine;
@@ -68,6 +70,8 @@ namespace Multiplayer.Client
             if (Frozen) return false;
 
             int ticksBehind = tickUntil - Timer;
+            AutoCatchUp.OnFrame(ticksBehind);
+            MapClaimReporter.OnFrame();
             realTime += Time.deltaTime * 1000f;
 
             // Slow down when few ticksBehind to accumulate a buffer
@@ -161,8 +165,28 @@ namespace Multiplayer.Client
 
         static void Postfix()
         {
-            if (Multiplayer.Client == null || Find.CurrentMap == null) return;
+            if (Multiplayer.Client == null) return;
+
+            InstallViewedSpeed();
+
+            if (Find.CurrentMap == null) return;
             Shader.SetGlobalFloat(ShaderPropertyIDs.GameSeconds, Find.CurrentMap.AsyncTime().mapTicks.TicksToSeconds());
+        }
+
+        // Between ticks nothing owns the global time speed, and the render and UI code that runs without a time
+        // context reads what the last tick bracket left there. The rest of the frame gets the speed of the view: the
+        // world's while the planet is shown, otherwise the viewed map's. A paused map then reports Paused and a zero
+        // TickRateMultiplier together. Speed only: the tick count stays the one the last bracket restored, so the
+        // install feeds no simulation path. Code that runs outside every time bracket (a long event) reads this value,
+        // so it must take a synced speed instead (MapSetup does).
+        private static void InstallViewedSpeed()
+        {
+            if (Find.TickManager == null || Multiplayer.game == null) return;
+
+            if (WorldRendererUtility.WorldSelected)
+                Find.TickManager.curTimeSpeed = Multiplayer.AsyncWorldTime.DesiredTimeSpeed;
+            else if (Find.CurrentMap?.AsyncTime() is { } mapTime)
+                Find.TickManager.curTimeSpeed = mapTime.DesiredTimeSpeed;
         }
 
         private static bool RunCmds()
@@ -217,6 +241,7 @@ namespace Multiplayer.Client
         public static bool DoTick(ref bool worked)
         {
             tickTimer.Restart();
+            ClientTiming.Ticks.BeginTimerTick();
 
             foreach (ITickable tickable in AllTickables)
             {
@@ -229,10 +254,16 @@ namespace Multiplayer.Client
 
             ConstantTicker.Tick();
 
+            // The visit link's census (determinism rule 1): at a Timer value, after every tickable and before the timer
+            // moves on, on every client.
+            if (Timer % VisitLinkRules.CensusInterval == 0)
+                VisitLinkCensus.Run(Timer);
+
             ticksToRun -= 1;
             Timer += 1;
 
             tickTimer.Stop();
+            ClientTiming.Ticks.AddTimerTick(Timer - 1, tickTimer.Elapsed.TotalMilliseconds);
 
             if (Multiplayer.session.desynced || Timer >= tickUntil || LongEventHandler.eventQueue.Count > 0)
             {
@@ -252,6 +283,7 @@ namespace Multiplayer.Client
 
                 tickable.TimeToTickThrough -= timePerTick;
 
+                var start = TimingClock.Timestamp();
                 try
                 {
                     tickable.Tick();
@@ -260,6 +292,8 @@ namespace Multiplayer.Client
                 {
                     Log.Error($"Exception during ticking {tickable}: {e}");
                 }
+
+                ClientTiming.Ticks.AddTickable(tickable.TickableId, TimingClock.Ms(start, TimingClock.Timestamp()));
             }
         }
 
@@ -301,6 +335,7 @@ namespace Multiplayer.Client
         public static void Reset()
         {
             ClearSimulating();
+            ClientTiming.Ticks.Reset();
             Timer = 0;
             tickUntil = 0;
             ticksToRun = 0;

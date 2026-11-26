@@ -1,0 +1,121 @@
+using System.Text.RegularExpressions;
+
+namespace Multiplayer.Harness;
+
+public enum ErrorScope { Batch, Windowed, Any, Server }
+
+/// One reviewed line of known-errors.txt (G29).
+/// OneSidedAllowed is the scope modifier "one-sided": the error may appear on one instance only (ruling A69).
+public sealed record KnownError(ErrorScope Scope, string Why, Regex Pattern, int Line, bool OneSidedAllowed = false);
+
+public sealed class KnownErrorsException(int line, string reason) : Exception($"known-errors.txt line {line}: {reason}")
+{
+    public int Line { get; } = line;
+    public string Reason { get; } = reason;
+}
+
+/// The list of errors known to be harmless (spec 3.2 "Error rule", 3.12, 2.12). A simulation text is never known.
+public sealed class KnownErrors
+{
+    public const string FileName = "known-errors.txt";
+
+    /// G28, in that order.
+    public static readonly IReadOnlyList<string> SimulationTexts =
+        ["Exception during ticking", "Map cmd exception", "World cmd exception", "!!! Tickable of"];
+
+    private const string Separator = " | ";
+    private const string OneSidedModifier = "one-sided";
+
+    public IReadOnlyList<KnownError> Entries { get; }
+
+    private KnownErrors(IReadOnlyList<KnownError> entries) => Entries = entries;
+
+    public static KnownErrors Load(string path) => Parse(File.ReadAllText(path));
+
+    public static KnownErrors Parse(string text)
+    {
+        var entries = new List<KnownError>();
+        var lines = text.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var number = i + 1;
+            var line = lines[i].TrimEnd('\r');
+            if (line.Trim().Length == 0 || line.TrimStart().StartsWith('#'))
+                continue;
+
+            var first = line.IndexOf(Separator, StringComparison.Ordinal);
+            var second = first < 0 ? -1 : line.IndexOf(Separator, first + Separator.Length - 1, StringComparison.Ordinal);
+            if (first < 0 || second < 0)
+                throw new KnownErrorsException(number, "expected '<scope> | <why> | <regex>'");
+
+            var scopeField = line[..first];
+            var scopeText = scopeField.Trim();
+            var oneSided = false;
+            var comma = scopeField.IndexOf(',');
+            if (comma >= 0)
+            {
+                scopeText = scopeField[..comma].Trim();
+                var modifier = scopeField[(comma + 1)..].Trim();
+                if (modifier != OneSidedModifier)
+                    throw new KnownErrorsException(number, $"unknown scope modifier '{modifier}'");
+                oneSided = true;
+            }
+
+            var why = line[(first + Separator.Length)..second].Trim();
+            var pattern = line[(second + Separator.Length)..];
+
+            var scope = scopeText switch
+            {
+                "batch" => ErrorScope.Batch,
+                "windowed" => ErrorScope.Windowed,
+                "any" => ErrorScope.Any,
+                "server" => ErrorScope.Server,
+                _ => throw new KnownErrorsException(number, $"unknown scope '{scopeText}'")
+            };
+            if (why.Length == 0)
+                throw new KnownErrorsException(number, "empty why");
+
+            Regex regex;
+            try
+            {
+                regex = new Regex(pattern, RegexOptions.CultureInvariant);
+            }
+            catch (ArgumentException e)
+            {
+                throw new KnownErrorsException(number, $"bad regex: {e.Message}");
+            }
+
+            foreach (var simulation in SimulationTexts)
+                if (regex.IsMatch(simulation))
+                    throw new KnownErrorsException(number, $"the pattern matches the simulation text '{simulation}'");
+
+            entries.Add(new KnownError(scope, why, regex, number, oneSided));
+        }
+
+        return new KnownErrors(entries);
+    }
+
+    public static bool IsSimulationText(string text) =>
+        SimulationTexts.Any(t => text.Contains(t, StringComparison.Ordinal));
+
+    /// The first entry that covers the text for this source (Batch, Windowed or Server), or null. The pattern is
+    /// matched against the first line of the text. A simulation text never matches.
+    public KnownError? Match(string text, ErrorScope source)
+    {
+        if (IsSimulationText(text))
+            return null;
+
+        var newline = text.IndexOfAny(['\r', '\n']);
+        var firstLine = newline < 0 ? text : text[..newline];
+        foreach (var entry in Entries)
+        {
+            var covers = entry.Scope == ErrorScope.Any
+                ? source is ErrorScope.Batch or ErrorScope.Windowed
+                : entry.Scope == source;
+            if (covers && entry.Pattern.IsMatch(firstLine))
+                return entry;
+        }
+
+        return null;
+    }
+}

@@ -25,7 +25,10 @@ namespace Multiplayer.Client
     {
         private LanListener lanListener;
 
-        public override Vector2 InitialSize => new(800f, 500f);
+        // The player's own build sits in a row under every tab. The window grows by the row, so no tab loses space.
+        private const float VersionRowHeight = 20f;
+
+        public override Vector2 InitialSize => new(800f, 500f + VersionRowHeight);
 
         public ServerBrowser()
         {
@@ -59,6 +62,13 @@ namespace Multiplayer.Client
 
         public override void DoWindowContents(Rect inRect)
         {
+            var versionRect = inRect.BottomPartPixels(VersionRowHeight);
+            inRect.yMax -= VersionRowHeight;
+            using (MpStyle.Set(GameFont.Tiny))
+            using (MpStyle.Set(TextAnchor.LowerLeft))
+            using (MpStyle.Set(Color.grey))
+                Widgets.Label(versionRect, VersionTexts.YourVersion(MpVersion.Version));
+
             DrawInfoButtons();
             inRect.yMin += 35f;
 
@@ -90,13 +100,18 @@ namespace Multiplayer.Client
             GUI.EndGroup();
         }
 
+        public const string OriginalProjectLabel = "Original mod (credit)";
+
+        public const string OriginalProjectTip =
+            "The website of the original Multiplayer mod by the RimWorld Multiplayer Team. This mod is a fork of it. " +
+            "Report problems with this fork on its Steam Workshop page.";
+
         private void DrawInfoButtons()
         {
             float x = 0;
 
-            bool Button(Texture2D icon, string labelKey, string tip, Color baseIconColor, float iconSize = 24f)
+            bool Button(Texture2D icon, string label, string tip, Color baseIconColor, float iconSize = 24f)
             {
-                var label = labelKey.Translate();
                 var labelWidth = Text.CalcSize(label).x;
                 var btn = new Rect(x, 0, 24 + 1 + labelWidth, 24);
                 var mouseOver = Mouse.IsOver(btn);
@@ -114,7 +129,7 @@ namespace Multiplayer.Client
 
                 using (MpStyle.Set(mouseOver ? Color.yellow : Color.white))
                 using (MpStyle.Set(TextAnchor.MiddleCenter))
-                    Widgets.Label(new Rect(x, 0, labelWidth, 24f), labelKey.Translate());
+                    Widgets.Label(new Rect(x, 0, labelWidth, 24f), label);
 
                 x += labelWidth;
                 x += 10;
@@ -125,17 +140,18 @@ namespace Multiplayer.Client
             const string compatLabel = "MpCompatibilityButton";
             const string compatLabelDesc = "MpCompatibilityButtonDesc";
 
-            if (Button(TexButton.ToggleLog, compatLabel, MpUtil.TranslateWithDoubleNewLines(compatLabelDesc, 2), Color.grey, 20))
+            if (Button(TexButton.ToggleLog, compatLabel.Translate(), MpUtil.TranslateWithDoubleNewLines(compatLabelDesc, 2), Color.grey, 20))
                 Find.WindowStack.Add(new ModCompatWindow(null, false, false, null));
 
-            if (Button(MultiplayerStatic.WebsiteIcon, "MpWebsiteButton", "MpLinkButtonDesc".Translate() + " " + Multiplayer.WebsiteLink, Color.grey, 20))
+            // Final sweep L-2: the one link to the original project is a labelled credit. Problems with this fork go to
+            // the fork's Workshop page, so there is no upstream Discord button.
+            if (Button(MultiplayerStatic.WebsiteIcon, OriginalProjectLabel, OriginalProjectTip + "\n\n" + Multiplayer.WebsiteLink, Color.grey, 20))
                 Application.OpenURL(Multiplayer.WebsiteLink);
 
-            if (Button(MultiplayerStatic.DiscordIcon, "MpDiscordButton", "MpLinkButtonDesc".Translate() + " " + Multiplayer.DiscordLink, Color.white))
-                Application.OpenURL(Multiplayer.DiscordLink);
-
             x += 10;
-            Widgets.Label(new Rect(x, 0, 400, 24), "Note: Multiplayer for 1.6 is a work in progress.");
+            const string reportLine = "Report problems on the mod's Steam Workshop page.";
+            var reportRect = new Rect(x, 0, Text.CalcSize(reportLine).x + 4f, 24);
+            Widgets.Label(reportRect, reportLine);
 
             const string v15Notice =
                 """
@@ -144,7 +160,7 @@ namespace Multiplayer.Client
                 Downgrade RimWorld to 1.5 if you want to continue playing a stable version.
                 """;
 
-            TooltipHandler.TipRegion(new Rect(x, 0, 400, 25), v15Notice);
+            TooltipHandler.TipRegion(reportRect, Multiplayer.ReportProblemsText + "\n\n" + v15Notice);
         }
 
         private bool filesRead;

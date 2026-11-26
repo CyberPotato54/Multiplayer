@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Accounts.Client;
+using Multiplayer.Common.Multifaction;
 using UnityEngine;
 using Verse;
 using Random = System.Random;
@@ -12,6 +14,7 @@ namespace Multiplayer.Client;
 public static class MpSettingsUI
 {
     private static string slotsBuffer;
+    private static string reconnectMinutesBuffer;
     private static string desyncRadiusBuffer;
     private static string jittedMethodsBuffer;
 
@@ -54,6 +57,13 @@ public static class MpSettingsUI
             };
     }
 
+    private static string SaveOnQuitLabel(SaveOnQuit value) => value switch
+    {
+        SaveOnQuit.Always => "Always",
+        SaveOnQuit.Never => "Never",
+        _ => "When I am the last player"
+    };
+
     public static void DoGeneralSettings(MpSettings settings, Rect inRect, Rect pageButtonPos)
     {
         var listing = new Listing_Standard();
@@ -73,12 +83,31 @@ public static class MpSettingsUI
         listing.CheckboxLabeled("MpHelpOnlyUsableCommands".Translate(), ref settings.helpOnlyUsableCommands,
             "MpHelpOnlyUsableCommandsDesc".Translate());
         listing.CheckboxLabeled("MpAppendNameToAutosave".Translate(), ref settings.appendNameToAutosave);
+
+        // The label is too long for half of the column, so it gets its own line and the button the full width.
+        listing.Label("Save the world for the server when quitting");
+        if (listing.ButtonText(SaveOnQuitLabel(settings.saveOnQuit)))
+            settings.saveOnQuit = settings.saveOnQuit switch
+            {
+                SaveOnQuit.WhenLast => SaveOnQuit.Always,
+                SaveOnQuit.Always => SaveOnQuit.Never,
+                _ => SaveOnQuit.WhenLast
+            };
+
         listing.CheckboxLabeled("MpShowModCompat".Translate(), ref settings.showModCompatibility,
             "MpShowModCompatDesc".Translate());
         listing.CheckboxLabeled("MpEnablePingsSetting".Translate(), ref settings.enablePings);
         listing.CheckboxLabeled("MpEnableCrossPlanetLayerPings".Translate(), ref settings.enableCrossPlanetLayerPings,
             "MpEnableCrossPlanetLayerPingsDesc".Translate());
         listing.CheckboxLabeled("MpShowMainMenuAnimation".Translate(), ref settings.showMainMenuAnim);
+        listing.CheckboxLabeled("Reconnect by itself to a dedicated server", ref settings.autoReconnect,
+            "After a lost connection to a dedicated server, connect again by itself for the minutes below. A Reconnect button stays after that.");
+        listing.TextFieldNumericLabeled("Minutes to keep reconnecting:  ", ref settings.autoReconnectMinutes,
+            ref reconnectMinutesBuffer, 1f, 120f);
+        listing.CheckboxLabeled("Resync by itself on a dedicated server", ref settings.autoResync,
+            "After a desync on a dedicated server, run Try resync by itself, at most three times in a game session.");
+        listing.CheckboxLabeled("Join only servers that run this build", ref settings.sameBuildOnly,
+            "Refuse to join a dedicated server that runs another build of Multiplayer. Turn it off to join an upstream server.");
 
         const string buttonOff = "Off";
 
@@ -105,6 +134,8 @@ public static class MpSettingsUI
             }
         }
 
+        DoSavedLogins(listing);
+
         if (VersionChecker.IsContinuousRelease || VersionChecker.IsLocalBuild)
             listing.CheckboxLabeled("MpIncludeReplayInDesync".Translate(), ref settings.includeReplayInDesync);
 
@@ -127,6 +158,8 @@ public static class MpSettingsUI
                 }
             }
 #if DEBUG
+            // tools/package-mod.sh refuses a Debug build by finding this literal in Multiplayer.dll. Keep it in this
+            // DEBUG block only; when it changes, change the script's pattern with it.
             using (MpStyle.Set(TextAnchor.MiddleCenter))
                 if (listing.ButtonTextLabeled("Desync tracing mode", settings.desyncTracingMode.ToString()))
                     settings.desyncTracingMode = settings.desyncTracingMode.Cycle();
@@ -248,6 +281,27 @@ public static class MpSettingsUI
         // Don't allow changing the username while playing
         if (Multiplayer.Client != null && GUI.GetNameOfFocusedControl() == UsernameField)
             UI.UnfocusCurrentControl();
+    }
+
+    private static void DoSavedLogins(Listing_Standard listing)
+    {
+        var store = SavedLogins.Policy.Store;
+
+        // At most 64 entry lines. A password is never drawn.
+        foreach (var entry in store.Entries.Take(64))
+        {
+            listing.Label($"{entry.User} on {entry.Server}");
+
+            var row = listing.GetRect(24f);
+            if (Widgets.ButtonText(row.LeftHalf(), ClientLoginPolicy.ChangePasswordButton))
+                SavedLogins.Policy.RequestWindowFor(entry.Server, entry.User, LoginWindowMode.Change);
+            if (Widgets.ButtonText(row.RightHalf(), ClientLoginPolicy.ForgetOneButton))
+                store.ForgetPassword(entry.Server, entry.User);
+        }
+
+        if (listing.ButtonText(string.Format(ClientLoginPolicy.ForgetButton, store.PasswordCount)))
+            Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(ClientLoginPolicy.ForgetConfirm,
+                () => store.ForgetAllPasswords(), destructive: true));
     }
 
     private static void DoHideOtherPlayersInColonistBarField(MpSettings settings, Listing_Standard listing)

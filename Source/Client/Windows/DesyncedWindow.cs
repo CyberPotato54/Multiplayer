@@ -12,9 +12,14 @@ namespace Multiplayer.Client
         const int NumButtons = 5;
         const float ButtonsWidth = 120 * NumButtons + 10 * (NumButtons - 1);
 
-        public override Vector2 InitialSize => new(30 + 130 * NumButtons, 110);
+        // The line of automatic resync text exists on a standalone server only; a hosted game keeps its old height.
+        public override Vector2 InitialSize =>
+            new(30 + 130 * NumButtons, Multiplayer.session?.ConnectedToStandaloneServer == true ? 135 : 110);
+
+        private static readonly ResyncBudget autoResyncBudget = new();
 
         private string text;
+        private readonly AutoResyncTimer autoResync;
         private readonly SaveableDesyncInfo desyncInfo;
         private float openedAt;
         private bool infoWritten;
@@ -31,6 +36,12 @@ namespace Multiplayer.Client
             closeOnCancel = false;
             absorbInputAroundWindow = true;
             openedAt = Time.realtimeSinceStartup;
+            autoResync = new AutoResyncTimer(
+                Multiplayer.session?.ConnectedToStandaloneServer == true,
+                Multiplayer.session?.desynced == true,
+                Multiplayer.settings.autoResync,
+                autoResyncBudget,
+                Time.realtimeSinceStartup);
 
             layer = WindowLayer.Super;
 
@@ -57,6 +68,8 @@ namespace Multiplayer.Client
             float x = 0;
             if (Widgets.ButtonText(new Rect(x, 0, 120, 35), "MpTryResync".Translate()) && !rejoining)
             {
+                // A manual resync must not also count as one of the automatic ones.
+                autoResync.Cancel();
                 rejoining = true;
                 Log.Message("Multiplayer: requesting rejoin");
                 Rejoiner.DoRejoin();
@@ -65,10 +78,16 @@ namespace Multiplayer.Client
             x += 120 + 10;
 
             if (Widgets.ButtonText(new Rect(x, 0, 120, 35), "Save".Translate()))
+            {
+                autoResync.Cancel();
                 Find.WindowStack.Add(new SaveGameWindow(Multiplayer.session.gameName) { layer = WindowLayer.Super });
+            }
+
             x += 120 + 10;
 
             if (Widgets.ButtonText(new Rect(x, 0, 120, 35), "MpChatButton".Translate()))
+            {
+                autoResync.Cancel();
                 Find.WindowStack.Add(new ChatWindow
                 {
                     closeOnClickedOutside = true,
@@ -76,6 +95,8 @@ namespace Multiplayer.Client
                     saveSize = false,
                     layer = WindowLayer.Super
                 });
+            }
+
             x += 120 + 10;
 
             var openDesyncsFolder = MpUI.ButtonTextWithTip(
@@ -84,13 +105,41 @@ namespace Multiplayer.Client
                 infoWritten ? null : "MpDesyncedWaiting".Translate() + MpUI.FixedEllipsis(), !infoWritten, 9793021
             );
             if (openDesyncsFolder)
+            {
+                autoResync.Cancel();
                 ShellOpenDirectory.Execute(Multiplayer.DesyncsDir);
+            }
+
             x += 120 + 10;
 
             if (Widgets.ButtonText(new Rect(x, 0, 120, 35), "Quit".Translate()))
+            {
+                autoResync.Cancel();
                 MainMenuPatch.AskQuitToMainMenu();
+            }
 
             GUI.EndGroup();
+
+            var autoText = AutoResyncText();
+            if (autoText != null)
+            {
+                Text.Anchor = TextAnchor.UpperCenter;
+                Widgets.Label(new Rect(0, 80, inRect.width, 25), autoText);
+                Text.Anchor = TextAnchor.UpperLeft;
+            }
+        }
+
+        private string AutoResyncText()
+        {
+            if (autoResync.SecondsLeft > 0)
+                return $"Resyncing in {autoResync.SecondsLeft} s.";
+
+            return autoResync.StopReason switch
+            {
+                ResyncStop.QuickRepeat => "Automatic resync is off: two desyncs within 10 minutes. Tell the server owner.",
+                ResyncStop.Cap => "Automatic resync is off: it ran 3 times in this game session. Tell the server owner.",
+                _ => null
+            };
         }
 
         public void HandleHostDesyncInfo(SaveableDesyncInfo.HostInfo hostInfo)
@@ -107,6 +156,13 @@ namespace Multiplayer.Client
             {
                 desyncInfo.Save(hostInfo);
                 infoWritten = true;
+            }
+
+            if (autoResync.Update(Time.realtimeSinceStartup, infoWritten) == AutoResyncStep.Fire && !rejoining)
+            {
+                rejoining = true;
+                Log.Message($"Multiplayer: requesting rejoin (automatic resync {autoResyncBudget.Used} of 3)");
+                Rejoiner.DoRejoin();
             }
         }
     }

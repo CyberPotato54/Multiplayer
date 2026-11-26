@@ -578,23 +578,6 @@ public class ChatCommandManagerTest
         };
     }
 
-    private sealed class RecordingChatSource : IChatSource
-    {
-        public List<string> Messages { get; } = [];
-        public List<string> RawMessages { get; } = [];
-
-        public void SendMsg(string msg)
-        {
-            Messages.Add(msg);
-        }
-
-        public void SendRawMsg(string msg)
-        {
-            Messages.Add(msg);
-            RawMessages.Add(msg);
-        }
-    }
-
     private sealed class RecordingCommand : ChatCommand
     {
         public int ExecutionCount { get; private set; }

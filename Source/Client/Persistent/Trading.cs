@@ -1,5 +1,6 @@
 using HarmonyLib;
 using Multiplayer.API;
+using Multiplayer.Client.Factions;
 using RimWorld;
 using RimWorld.Planet;
 using System.Collections.Generic;
@@ -138,14 +139,48 @@ namespace Multiplayer.Client
                 deal.Recache();
 
                 executed = deal.TryExecute(out bool traded);
+
+                // Vanilla's Accept recaches the negotiator's caravan after a deal that traded something. The
+                // simulation reads the caravan's cached ImmobilizedByMass, which is kept for 60 ticks, so without this
+                // a caravan that the deal made too heavy could still move for up to 59 ticks. It runs here, inside the
+                // command, so every PC resets the cache at the same point. A negotiator on a map has no caravan.
+                if (executed && traded)
+                    playerNegotiator.GetCaravan()?.RecacheInventory();
             }
             finally
             {
                 SetTradeSession(null);
             }
 
+            // Vanilla's Accept closes Dialog_Trade when the deal executes, and that Close gives the trader's quest.
             if (executed)
+            {
                 Multiplayer.WorldComp.RemoveTradeSession(this);
+                GiveTraderQuest();
+            }
+        }
+
+        // Vanilla Dialog_Trade.Close gives a quest-carrying trader's quest when the window closes. The fork's dialog
+        // never closes that way, so the synced commands that end the session call this, and every PC gives the quest
+        // (TRADE-1). It runs under the negotiator's faction, as the Close ran in the trade window, so the quest letter
+        // and its archive entry reach the negotiator's colony also when another player's command ends the session.
+        public void GiveTraderQuest()
+        {
+            if (trader is not Pawn pawn || pawn.mindState is not { hasQuest: true }) return;
+
+            // ReceiveQuestFromTrader reads the negotiator's map for the threat points and throws without one.
+            var map = playerNegotiator.Map;
+            if (map == null) return;
+
+            map.PushFaction(NegotiatorFaction);
+            try
+            {
+                TradeUtility.ReceiveQuestFromTrader(pawn, playerNegotiator);
+            }
+            finally
+            {
+                map.PopFaction();
+            }
         }
 
         [SyncMethod]

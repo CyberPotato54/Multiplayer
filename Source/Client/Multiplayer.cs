@@ -9,6 +9,7 @@ using HarmonyLib;
 using Multiplayer.Client.AsyncTime;
 using Multiplayer.Client.Comp;
 using Multiplayer.Client.Desyncs;
+using Multiplayer.Client.Factions;
 using Multiplayer.Client.Patches;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
@@ -23,9 +24,12 @@ namespace Multiplayer.Client
 {
     public static class Multiplayer
     {
+        // The original project, linked as credit from the server browser. About.xml's description names its GitHub page.
         public const string WebsiteLink = "https://rimworldmultiplayer.com";
-        // There is also a link in About.xml. Remember to update both
-        public const string DiscordLink = "https://discord.gg/S4bxXpv";
+
+        // This fork's players report problems to the fork, so the help texts name no upstream channel (final sweep L-2).
+        public const string ReportProblemsText =
+            "Report problems with this mod on its Steam Workshop page. This mod is a fork of Multiplayer, so the original team cannot help with it.";
 
         public static Harmony harmony = new("multiplayer");
         public static MpSettings settings;
@@ -131,6 +135,9 @@ namespace Multiplayer.Client
             }
 
             ScribeLike.provider = new ScribeProvider();
+            if (SettingsCarryOver.Apply(GenFilePaths.ConfigFolderPath, content.FolderName, w => Log.Warning(w)) is { } from)
+                Log.Message($"Multiplayer: copied the settings of the old Multiplayer folder from {from}");
+
             settings = MultiplayerLoader.Multiplayer.instance!.GetSettings<MpSettings>();
 
             EarlyInit.ProcessEnvironment();
@@ -143,6 +150,8 @@ namespace Multiplayer.Client
                 // Double Execute ensures it'll run last.
                 LongEventHandler.ExecuteWhenFinished(EarlyInit.LatePatches);
             });
+
+            LongEventHandler.ExecuteWhenFinished(OldForkCopy.OfferRemoval);
 
             MultiplayerData.modCtorRoundMode = RoundMode.GetCurrentRoundMode();
             VersionChecker.Init();
@@ -231,6 +240,9 @@ namespace Multiplayer.Client
 
             TickPatch.Reset();
             VTRSync.Reset();
+            VisitLinkCensus.Stats.Reset();
+            VisitLinkNotices.Reset();
+            ArchiveRouting.Reset();
 
             Find.WindowStack?.WindowOfType<ServerBrowser>()?.Cleanup(true);
             SyncFieldUtil.ClearAllBufferedChanges();

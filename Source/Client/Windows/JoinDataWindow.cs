@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Networking.Packet;
 using RimWorld;
 using Steamworks;
 using UnityEngine;
@@ -54,8 +55,16 @@ namespace Multiplayer.Client
         private Node configsRoot;
         public string connectAnywayDisabled;
         public Action connectAnywayCallback;
+        // Set for a Workshop install on a build difference. Null when the window offers no update.
+        public Action updateNow;
+        // The server's planned mod list when it sent one before the join data. Null otherwise.
+        public ServerPlannedModListPacket? planned;
         private ModFileDict filesForUI;
         private ModListDiff modListDiff;
+
+        // Per listed mod: how its installed copies compare with the server's files. Built when first drawn (it hashes
+        // every copy) and again after a mod list refresh.
+        private Dictionary<string, string> copyReasons;
 
         public JoinDataWindow(RemoteData remote, IConnector connector)
         {
@@ -94,8 +103,8 @@ namespace Multiplayer.Client
             serverModStatus.Clear();
             localModStatus.Clear();
 
-            var serverKeys = remote.remoteMods.Select(m => (m.packageId, m.source)).ToList();
-            var localKeys = JoinData.activeModsSnapshot.Select(m => (m.PackageIdNonUnique, m.Source)).ToList();
+            var serverKeys = remote.remoteMods.Select(m => StatusKey(m.packageId, m.source)).ToList();
+            var localKeys = JoinData.activeModsSnapshot.Select(m => StatusKey(m.PackageIdNonUnique, m.Source)).ToList();
             var serverSet = serverKeys.ToHashSet();
             var localSet = localKeys.ToHashSet();
 
@@ -113,6 +122,30 @@ namespace Multiplayer.Client
                     !serverSet.Contains(k) ? NodeStatus.Added :
                     !inOrder.Contains(k) ? NodeStatus.Modified :
                     NodeStatus.None;
+        }
+
+        // A server that holds the list is compared without the content source, so the status keys leave it out too.
+        private (string, ContentSource) StatusKey(string packageId, ContentSource source) =>
+            (packageId, remote.serverHoldsList ? ContentSource.Undefined : source);
+
+        private string ReasonTip(string packageId)
+        {
+            if (copyReasons == null)
+            {
+                copyReasons = new Dictionary<string, string>();
+                try
+                {
+                    foreach (var entry in ModSyncClient.BuildEntries(remote))
+                        copyReasons[entry.PackageId] = ModCopyMatch.Text(
+                            ModCopyMatch.Reason(entry.ServerFiles, entry.Copies), entry.Copies, entry.HasWorkshopId);
+                }
+                catch (Exception e)
+                {
+                    Log.Error($"Multiplayer: reading the installed mod copies failed: {e}");
+                }
+            }
+
+            return copyReasons.TryGetValue(packageId, out var text) ? "\n" + text : "";
         }
 
         // Longest subsequence of mods that keeps the same relative order in both lists.
@@ -315,10 +348,34 @@ namespace Multiplayer.Client
             }
             GUI.EndGroup();
 
-            var btnCenter = new Rect(0, 0, 135f, 35f).CenterOn(inRect.BottomPartPixels(35f)).Up(10f);
+            // Update now comes first when offered: 5 buttons of 116 px. Otherwise the row is today's 4 of 140 px.
+            const float btnGap = 8f;
+            var btnCount = updateNow != null ? 5 : 4;
+            var btnWidth = updateNow != null ? 116f : 140f;
+            var btnRow = new Rect(0, 0, btnWidth * btnCount + btnGap * (btnCount - 1), 35f)
+                .CenterOn(inRect.BottomPartPixels(35f)).Up(10f);
+            var btnUpdate = new Rect(btnRow.x, btnRow.y, btnWidth, btnRow.height);
+            var btnSync = updateNow != null ? btnUpdate.Right(btnWidth + btnGap) : btnUpdate;
+            var btnFix = btnSync.Right(btnWidth + btnGap);
+            var btnAnyway = btnFix.Right(btnWidth + btnGap);
+            var btnQuit = btnAnyway.Right(btnWidth + btnGap);
+
+            if (updateNow != null && Widgets.ButtonText(btnUpdate, WorkshopTexts.UpdateNowButton))
+                updateNow();
+
+            if (MpUI.ButtonTextWithTip(btnSync, "Sync with server",
+                    remote.serverHoldsList
+                        ? "Copies your Steam copies of the listed mods into your Mods folder, applies the server's " +
+                          "order and settings, then restarts the game and joins again."
+                        : ModSyncGate.SyncOffText,
+                    !remote.serverHoldsList))
+                Find.WindowStack.Add(new ModSyncWindow(remote, connector));
+
+            if (MpUI.ButtonTextWithTip(btnFix, "MpFixAndRestart".Translate(), "MpRestartNeeded".Translate()))
+                Find.WindowStack.Add(new FixAndRestartWindow(remote, connector));
 
             var connectAnyway = MpUI.ButtonTextWithTip(
-                btnCenter.Left(150f),
+                btnAnyway,
                 "MpConnectAnyway".Translate(),
                 connectAnywayDisabled,
                 connectAnywayDisabled != null
@@ -331,10 +388,7 @@ namespace Multiplayer.Client
                 Close(false);
             }
 
-            if (MpUI.ButtonTextWithTip(btnCenter, "MpFixAndRestart".Translate(), "MpRestartNeeded".Translate()))
-                Find.WindowStack.Add(new FixAndRestartWindow(remote, connector));
-
-            if (Widgets.ButtonText(btnCenter.Right(150f), "MpMismatchQuit".Translate()))
+            if (Widgets.ButtonText(btnQuit, "MpMismatchQuit".Translate()))
             {
                 Multiplayer.StopMultiplayerAndClearAllWindows();
                 Find.WindowStack.Add(new ServerBrowser());
@@ -423,7 +477,7 @@ namespace Multiplayer.Client
                 var mpVersionRect = rwVersionRect.Down(rowHeight).Width(rowLabelWidth);
                 Widgets.DrawHighlightIfMouseover(mpVersionRect);
                 Widgets.Label(mpVersionRect, "MpMismatchMpVersion".Translate());
-                Widgets.Label(serverColumn.Down(2 * rowHeight), remote.remoteMpVersion);
+                Widgets.Label(serverColumn.Down(2 * rowHeight), BuildCheck.Clean(remote.remoteMpVersion));
                 Widgets.Label(clientColumn.Down(2 * rowHeight), MpVersion.Version);
 
                 bool mpVersionCheck = remote.remoteMpVersion == MpVersion.Version;
@@ -681,9 +735,9 @@ namespace Multiplayer.Client
             }
 
             Color ServerColor(ModInfo m) =>
-                StatusColor(serverModStatus.TryGetValue((m.packageId, m.source), out var s) ? s : NodeStatus.None);
+                StatusColor(serverModStatus.TryGetValue(StatusKey(m.packageId, m.source), out var s) ? s : NodeStatus.None);
             Color LocalColor(ModMetaData m) =>
-                StatusColor(localModStatus.TryGetValue((m.PackageIdNonUnique, m.Source), out var s) ? s : NodeStatus.None);
+                StatusColor(localModStatus.TryGetValue(StatusKey(m.PackageIdNonUnique, m.Source), out var s) ? s : NodeStatus.None);
 
             GUI.BeginGroup(mods1Rect);
             {
@@ -702,7 +756,7 @@ namespace Multiplayer.Client
                             DrawModListItem(
                                 new(0, i * modLabelHeight),
                                 m.name,
-                                m.packageId,
+                                m.packageId + ReasonTip(m.packageId),
                                 m.source,
                                 ServerColor(m),
                                 new Vector2(modScrollLeft.x, selectorHeight + modLabelHeight)
@@ -773,37 +827,80 @@ namespace Multiplayer.Client
                 if (Widgets.ButtonText(btns.TopPartPixels(35f), "MpMismatchModListRefresh".Translate()))
                 {
                     JoinData.ClearInstalledCache();
+                    copyReasons = null;
+                    ModSyncClient.ForgetEntries();
                     ModLister.RebuildModList();
                 }
 
-                var subscribeTip = "MpMismatchSubscribeNoSteam".Translate();
-                if (SteamManager.Initialized)
+                // Only a list a verified admin supplied drives Get the server's mods. The pinned list downloads and
+                // then syncs. An unpinned list that misses Workshop mods keeps the plain Subscribe button for them;
+                // when it misses none, a verified planned list only downloads.
+                var plannedMissing = planned?.verified == true
+                    ? GetModsOffer.Missing(GetModsOffer.ItemsOf(planned?.mods ?? Array.Empty<PlannedModData>()),
+                        JoinData.IsModInstalledCached)
+                    : new List<GetModsItem>();
+                var plannedMissingWithId = GetModsOffer.WithWorkshopId(plannedMissing);
+                var listMissingWithId = notInstalled.Count(m => m.CanSubscribe);
+                var getModsRect = btns.BottomPartPixels(35f);
+
+                switch (GetModsOffer.ForJoinWindow(remote.listVerified, listMissingWithId, planned?.verified == true,
+                            plannedMissingWithId))
                 {
-                    subscribeTip = "MpMismatchSubscribeDesc1".Translate();
-                    if (notInstalledNotOnSteam.Any())
-                        subscribeTip += "\n\n" + "MpMismatchSubscribeDesc2".Translate();
-                }
+                    case GetModsMode.DownloadThenSync:
+                    {
+                        var missing = GetModsOffer.Missing(
+                            remote.remoteMods.Select(m => new GetModsItem(m.packageId, m.name, m.steamId)),
+                            JoinData.IsModInstalledCached);
+                        var n = GetModsOffer.WithWorkshopId(missing);
+                        var reason = GetModsOffer.DisabledReason(SteamManager.Initialized, n);
+                        if (MpUI.ButtonTextWithTip(getModsRect, GetModsTexts.Button, reason ?? GetModsTexts.ConsentSync(n),
+                                reason != null))
+                            Find.WindowStack.Add(new GetModsWindow(missing, true, remote, connector));
+                        break;
+                    }
 
-                if (!notInstalled.Any())
-                    subscribeTip = "MpMismatchSubscribeNoMissing".Translate();
+                    case GetModsMode.DownloadOnly:
+                    {
+                        var reason = GetModsOffer.DisabledReason(SteamManager.Initialized, plannedMissingWithId);
+                        if (MpUI.ButtonTextWithTip(getModsRect, GetModsTexts.Button,
+                                reason ?? GetModsTexts.ConsentDownload(plannedMissingWithId), reason != null))
+                            Find.WindowStack.Add(new GetModsWindow(plannedMissing, false, null, null));
+                        break;
+                    }
 
-                var subscribeBtn = "MpMismatchSubscribe".Translate();
-                if (notInstalledNotOnSteam.Any())
-                    subscribeBtn += $" ({notInstalled.Count(m => m.CanSubscribe)})";
+                    case GetModsMode.TodaysSubscribe:
+                    {
+                        var subscribeTip = "MpMismatchSubscribeNoSteam".Translate();
+                        if (SteamManager.Initialized)
+                        {
+                            subscribeTip = "MpMismatchSubscribeDesc1".Translate();
+                            if (notInstalledNotOnSteam.Any())
+                                subscribeTip += "\n\n" + "MpMismatchSubscribeDesc2".Translate();
+                        }
 
-                var doSubscribe = MpUI.ButtonTextWithTip(
-                    btns.BottomPartPixels(35f),
-                    subscribeBtn,
-                    subscribeTip,
-                    !SteamManager.Initialized || !notInstalled.Any()
-                );
+                        if (!notInstalled.Any())
+                            subscribeTip = "MpMismatchSubscribeNoMissing".Translate();
 
-                if (doSubscribe)
-                {
-                    foreach (var m in notInstalled.Where(m => m.CanSubscribe))
-                        SteamUGC.SubscribeItem(new PublishedFileId_t(m.steamId));
+                        var subscribeBtn = "MpMismatchSubscribe".Translate();
+                        if (notInstalledNotOnSteam.Any())
+                            subscribeBtn += $" ({notInstalled.Count(m => m.CanSubscribe)})";
 
-                    Messages.Message($"MpMismatchSubscribeMsg".Translate(notInstalled.Count(m => m.CanSubscribe)), MessageTypeDefOf.PositiveEvent, false);
+                        var doSubscribe = MpUI.ButtonTextWithTip(
+                            getModsRect,
+                            subscribeBtn,
+                            subscribeTip,
+                            !SteamManager.Initialized || !notInstalled.Any()
+                        );
+
+                        if (doSubscribe)
+                        {
+                            foreach (var m in notInstalled.Where(m => m.CanSubscribe))
+                                SteamUGC.SubscribeItem(new PublishedFileId_t(m.steamId));
+
+                            Messages.Message($"MpMismatchSubscribeMsg".Translate(notInstalled.Count(m => m.CanSubscribe)), MessageTypeDefOf.PositiveEvent, false);
+                        }
+                        break;
+                    }
                 }
 
                 var infoStr = "MpMismatchModListsMatch".Translate();
@@ -888,35 +985,6 @@ namespace Multiplayer.Client
                 Close();
         }
 
-        private void DoRestart()
-        {
-            if (applyModList)
-            {
-                ModsConfig.data.activeMods = data.remoteMods.Select(m =>
-                {
-                    var activeMod =
-                        ModsConfig.ActiveModsInLoadOrder.FirstOrDefault(a => a.PackageIdNonUnique == m.packageId);
-                    if (activeMod != null)
-                        return activeMod.PackageId;
-
-                    if (!m.packageId.Contains("ludeon"))
-                        return m.packageId +
-                               ModMetaData.SteamModPostfix; // Prefer the Steam version for new mods on the list
-
-                    return m.packageId;
-                }).ToList();
-
-                ModsConfig.Save();
-            }
-
-            if (applyConfigs)
-            {
-                SyncConfigs.SaveConfigs(data.remoteModConfigs);
-                SyncConfigs.MarkApplicableForChildProcess();
-            }
-
-            AutoJoinHandler.SetForChildProcess(connector);
-            GenCommandLine.Restart();
-        }
+        private void DoRestart() => ModSyncClient.Restart(data, connector, applyModList, applyConfigs, null);
     }
 }

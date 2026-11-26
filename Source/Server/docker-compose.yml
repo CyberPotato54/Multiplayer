@@ -1,0 +1,41 @@
+services:
+  rimworld-mp:
+    # The release image. Its tag matches the build of the Workshop mod; docs/hosting.md says how to move to a new one.
+    image: ghcr.io/cyberpotato54/multiplayer:0.1.0
+    # Building the image yourself is optional. `docker compose up` pulls the image above and builds only when the pull
+    # fails. To build, check out the release tag and pass the release build id, the one line of
+    # deploy/release-build.txt, never the hash of your checkout:
+    #   MP_GIT_HASH=$(cat ../../deploy/release-build.txt) docker compose build
+    # The server reports that id as its build, and a client with sameBuildOnly (the default) joins only that build.
+    # The Dockerfile refuses a build without it. The context is Source/; Source/.dockerignore keeps Server/data out.
+    build:
+      context: ..
+      dockerfile: Server/Dockerfile
+      args:
+        MP_GIT_HASH: ${MP_GIT_HASH:-}
+    container_name: rimworld-mp
+    restart: unless-stopped
+    stop_grace_period: 10s
+    ports:
+      - "30502:30502/udp"
+    # The image runs as uid 99, gid 100. Create ./data before the first start and give that user ownership of it:
+    #   mkdir -p data && sudo chown 99:100 data && sudo chmod 700 data
+    # Put settings.toml in it before the first start (docs/hosting.md, "Preparing the data"). The data directory is
+    # the only writable directory on disk; /tmp is a small tmpfs, and Docker's /dev/shm stays writable.
+    volumes:
+      - ./data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

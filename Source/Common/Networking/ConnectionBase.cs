@@ -12,6 +12,12 @@ namespace Multiplayer.Common
 
         public virtual int Latency { get; set; }
 
+        /// The source address of the connection on a server, for the per-source limits. Null when the transport has none.
+        public virtual string? RemoteAddress => null;
+
+        /// Reliable packets that wait in the transport's send queue. A transport without a queue says 0.
+        public virtual int QueuedReliablePackets => 0;
+
         public ConnectionStateEnum State { get; private set; }
         public MpConnectionState? StateObj { get; private set; }
         // If lenient is set, reliable packets without handlers are ignored instead of throwing an exception.
@@ -23,6 +29,7 @@ namespace Multiplayer.Common
             if (StateObj != null)
                 StateObj.alive = false;
 
+            DiscardPartialFragments();
             State = MpConnectionState.GetStateEnumOf(state);
             StateObj = state;
             StateObj?.StartState();
@@ -33,6 +40,7 @@ namespace Multiplayer.Common
             if (StateObj != null)
                 StateObj.alive = false;
 
+            DiscardPartialFragments();
             State = state;
             StateObj = MpConnectionState.CreateState(state, this);
             StateObj?.StartState();
@@ -162,6 +170,13 @@ namespace Multiplayer.Common
 
         private const int MaxFragmentedPackets = 1;
         private readonly List<(/* fragId */ byte, FragmentedPacket)> fragments = [];
+        // Fragmented packet whose remaining fragments are dropped, or -1. Fragments of one packet are sent back to
+        // back on the reliable ordered channel, so a fragment with another id means this one is over.
+        private int discardedFragId = -1;
+
+        // Standalone server side: "No handler" lines logged for this connection, and how many are logged at most.
+        private int unhandledLogged;
+        private const int MaxUnhandledLogged = 5;
 
         protected virtual void HandleReceiveMsg(int msgId, int fragState, ByteReader reader, bool reliable)
         {
@@ -172,12 +187,39 @@ namespace Multiplayer.Common
             if (reader.Left > MaxSinglePacketSize)
                 throw new PacketReadException($"Packet {packetType} too big {reader.Left}>{MaxSinglePacketSize}");
 
+            if (fragState != FragNone && discardedFragId != -1)
+            {
+                if (reader.Left > 0 && reader.PeekByte() == discardedFragId)
+                {
+                    if (fragState == FragEnd) discardedFragId = -1;
+                    reader.Seek(reader.Length);
+                    return;
+                }
+
+                discardedFragId = -1;
+            }
+
             var handler = StateObj?.GetPacketHandler(packetType);
             if (handler == null)
             {
-                if (reliable && !Lenient)
+                // On a standalone server anyone who reaches the port can send these. A connection that has not passed
+                // the password is closed by the first one, and a logged-in player's are logged a few times only, so
+                // neither can flood the log.
+                var standaloneServerSide = serverPlayer != null && MultiplayerServer.instance?.IsStandaloneServer == true;
+                if ((reliable && !Lenient) || (standaloneServerSide && username == null))
                     throw new PacketReadException($"No handler for packet {packetType} in state {State}");
-                ServerLog.Error($"No handler for packet {packetType} in state {State}");
+                if (!standaloneServerSide || unhandledLogged++ < MaxUnhandledLogged)
+                    ServerLog.Error($"No handler for packet {packetType} in state {State}");
+
+                // Also drop the rest of a fragmented packet; a later state could otherwise mistake its next
+                // fragment for the start of a new packet.
+                if (fragState != FragNone && reader.Left > 0)
+                {
+                    var fragId = reader.PeekByte();
+                    fragments.RemoveAll(f => f.Item1 == fragId);
+                    if (fragState != FragEnd) discardedFragId = fragId;
+                }
+
                 reader.Seek(reader.Length);
                 return;
             }
@@ -219,9 +261,12 @@ namespace Multiplayer.Common
                 throw new PacketReadException(
                     $"Received fragment part with different packet id! {fragPacket.Id} != {packetType}");
 
-            fragPacket.Data.Write(reader.GetBuffer(), reader.Position, reader.Left);
-            fragPacket.ReceivedSize += Convert.ToUInt32(reader.Left);
-            fragPacket.ReceivedPartsCount++;
+            // A part past the declared total would grow the buffer beyond what the header claimed (final sweep L-14).
+            if ((long)fragPacket.ReceivedSize + reader.Left > fragPacket.ExpectedSize)
+                throw new PacketReadException(
+                    $"Fragmented packet {packetType} (fragId {fragId}) goes past its declared {fragPacket.ExpectedSize} bytes");
+
+            fragPacket.Append(reader.GetBuffer(), reader.Position, reader.Left);
             reader.Seek(reader.Length);
 
             if (fragPacket.ReceivedPartsCount < fragPacket.ExpectedPartsCount)
@@ -235,6 +280,20 @@ namespace Multiplayer.Common
 
             fragments.RemoveAt(fragIndex);
             ExecuteMessageHandler(handler, packetType, new ByteReader(fragPacket.Data.GetBuffer()));
+        }
+
+        // A partially received fragmented packet was meant for the old state. Without this, it would stay in
+        // fragments forever and the next fragmented packet would fail with "High number of fragmented packets".
+        private void DiscardPartialFragments()
+        {
+            foreach (var (fragId, fragPacket) in fragments)
+            {
+                ServerLog.Verbose($"{this} dropping partially received {fragPacket.Id} " +
+                                  $"({fragPacket.ReceivedPartsCount}/{fragPacket.ExpectedPartsCount} parts) on state change");
+                discardedFragId = fragId;
+            }
+
+            fragments.Clear();
         }
 
         private void ExecuteMessageHandler(PacketHandlerInfo handler, Packets packet, ByteReader data)

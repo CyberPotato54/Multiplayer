@@ -98,29 +98,39 @@ namespace Multiplayer.Client
             var fileDict = new ModFileDict();
 
             foreach (var modId in modIds)
-            {
-                var mod = GetInstalledMod(modId);
-                if (mod == null || !mod.RootDir.Exists) continue;
-
-                var contentPack = MultiplayerData.DummyContentPack(mod);
-
-                foreach (var asm in MultiplayerData.GetModAssemblies(contentPack))
-                {
-                    var relPath = asm.FullName.RemovePrefix(contentPack.RootDir).NormalizePath();
-                    var (assemblyVersion, fileVersion, productVersion) = ReadDllVersions(asm.FullName);
-                    fileDict.Add(modId, new ModFile(asm.FullName, relPath, asm.CRC32(),
-                        assemblyVersion, fileVersion, productVersion, asm.LastWriteTimeUtc.Ticks));
-                }
-
-                foreach (var xmlFile in GetModDefsAndPatches(contentPack))
-                {
-                    var relPath = xmlFile.FullName.RemovePrefix(contentPack.RootDir).NormalizePath();
-                    fileDict.Add(modId, new ModFile(xmlFile.FullName, relPath, xmlFile.CRC32(),
-                        writeTime: xmlFile.LastWriteTimeUtc.Ticks));
-                }
-            }
+                AddModFiles(fileDict, modId, GetInstalledMod(modId));
 
             return fileDict;
+        }
+
+        /// The compared files (assemblies, Defs and Patches XML) of one installed copy, keyed by the package id.
+        internal static ModFileDict GetModFilesOf(ModMetaData copy)
+        {
+            var fileDict = new ModFileDict();
+            AddModFiles(fileDict, copy.PackageIdNonUnique, copy);
+            return fileDict;
+        }
+
+        private static void AddModFiles(ModFileDict fileDict, string modId, ModMetaData mod)
+        {
+            if (mod == null || !mod.RootDir.Exists) return;
+
+            var contentPack = MultiplayerData.DummyContentPack(mod);
+
+            foreach (var asm in MultiplayerData.GetModAssemblies(contentPack))
+            {
+                var relPath = asm.FullName.RemovePrefix(contentPack.RootDir).NormalizePath();
+                var (assemblyVersion, fileVersion, productVersion) = ReadDllVersions(asm.FullName);
+                fileDict.Add(modId, new ModFile(asm.FullName, relPath, asm.CRC32(),
+                    assemblyVersion, fileVersion, productVersion, asm.LastWriteTimeUtc.Ticks));
+            }
+
+            foreach (var xmlFile in GetModDefsAndPatches(contentPack))
+            {
+                var relPath = xmlFile.FullName.RemovePrefix(contentPack.RootDir).NormalizePath();
+                fileDict.Add(modId, new ModFile(xmlFile.FullName, relPath, xmlFile.CRC32(),
+                    writeTime: xmlFile.LastWriteTimeUtc.Ticks));
+            }
         }
 
         // Reads the assembly, file and product versions of a .dll. Most mods bump the file
@@ -192,20 +202,22 @@ namespace Multiplayer.Client
         public List<ModConfig> remoteModConfigs = new();
         public bool hasConfigs;
 
+        /// True on a standalone server of this build: the server holds the list, so the compare leaves the content
+        /// source out and Connect anyway is off.
+        public bool serverHoldsList;
+
+        /// True when the server's mod reference is pinned, so a verified admin supplied the list. Only then does Get
+        /// the server's mods run Sync with server after the downloads.
+        public bool listVerified;
+
         public IEnumerable<string> RemoteModIds => remoteMods.Select(m => m.packageId);
 
         public ModListDiff CompareMods(List<ModMetaData> localMods)
         {
-            var mods1 = remoteMods.Select(m => (m.packageId, m.source));
-            var mods2 = localMods.Select(m => (m.PackageIdNonUnique, m.Source));
-
-            if (!mods1.EqualAsSets(mods2))
-                return ModListDiff.NoMatchAsSets;
-
-            if (!RemoteModIds.SequenceEqual(localMods.Select(m => m.PackageIdNonUnique)))
-                return ModListDiff.WrongOrder;
-
-            return ModListDiff.None;
+            return ModListCompare.Compare(
+                remoteMods.Select(m => (m.packageId, (int)m.source)).ToList(),
+                localMods.Select(m => (m.PackageIdNonUnique, (int)m.Source)).ToList(),
+                serverHoldsList);
         }
 
         public static RemoteData FromNet(ServerJoinDataPacket packet)
@@ -215,6 +227,7 @@ namespace Multiplayer.Client
                 remoteRwVersion = packet.rwVersion,
                 remoteMpVersion = packet.mpVersion,
                 hasConfigs = packet.configsIncluded,
+                listVerified = packet.listVerified,
             };
 
             foreach (var mod in packet.ServerInitData)
@@ -253,11 +266,6 @@ namespace Multiplayer.Client
 
             return remoteInfo;
         }
-    }
-
-    public enum ModListDiff
-    {
-        None, NoMatchAsSets, WrongOrder
     }
 
     public record ModConfig(string ModId, string FileName, string Contents);

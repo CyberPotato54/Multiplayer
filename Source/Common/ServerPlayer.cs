@@ -12,6 +12,12 @@ namespace Multiplayer.Common
         public PlayerStatus status = PlayerStatus.Simulating;
         public ColorRGB color;
         public bool hasJoined;
+        public int connectedAtNetTimer;
+        // Standalone server: when the login was accepted, and whether the server accepted the client's protocol.
+        public int loggedInAtNetTimer;
+        public bool protocolAccepted;
+        // Standalone server: the player's budgets for commands, relays and rejoins (final sweep M-4).
+        public readonly PlayerTraffic traffic = new();
         public bool simulating;
         public float frameTime;
 
@@ -35,12 +41,27 @@ namespace Multiplayer.Common
         public bool hasReportedCurrentMap;
         public bool helpOnlyUsableCommands;
 
+        // Standalone server: a command of this player was refused for its map id and that was logged.
+        public bool mapIdRefusalLogged;
+
+        // Hosted game: a command type only the server sends came from this player and that was logged.
+        public bool serverOnlyRefusalLogged;
+
         public string Username => conn.username;
         public int Latency => conn.Latency;
         public int FactionId { get; set; }
         public bool HasJoined => conn.State is ConnectionStateEnum.ServerLoading or ConnectionStateEnum.ServerPlaying;
         public bool IsPlaying => conn.State == ConnectionStateEnum.ServerPlaying;
-        public bool IsHost => Server.hostUsername == Username;
+        public bool IsHost => Server.hostUsername != null && Server.hostUsername == Username;
+        // Who this login is. Set when the username is accepted and for the host; null before that.
+        public PlayerIdentity? Identity;
+        // True once the server has greeted the player (a plan sets it; F0 never reads it).
+        public bool greeted;
+        // The host is the only admin of a hosted game. A standalone server has no host, so there a verified admin identity decides.
+        // A connection without a game name was not admitted (a setup refusal waiting for its planned list answer), so it
+        // is no admin even when the account becomes one meanwhile.
+        public bool IsAdmin => IsHost || (Server.IsStandaloneServer && Username != null &&
+                                          Identity is { Verified: true, Admin: true });
         public bool IsArbiter => type == PlayerType.Arbiter;
 
         public MultiplayerServer Server => MultiplayerServer.instance!;
@@ -59,7 +80,11 @@ namespace Multiplayer.Common
             }
             catch (Exception e)
             {
-                ServerLog.Error($"Error handling packet by {conn}: {e}");
+                // Before login on a standalone server, one short line: anyone who reaches the port gets here.
+                if (Server.IsStandaloneServer && conn.username == null)
+                    ServerLog.Error($"Closed {conn} before login: {e.Message}");
+                else
+                    ServerLog.Error($"Error handling packet by {conn}: {e}");
                 Disconnect(MpDisconnectReason.ServerPacketRead);
             }
         }

@@ -1,6 +1,8 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Multiplayer.Common.Networking.Packet;
+using Multiplayer.Common.Util;
 
 namespace Multiplayer.Common;
 
@@ -29,7 +31,8 @@ public class ServerLoadingState : AsyncConnectionState
 
     protected override async Task RunState()
     {
-        await Server.worldData.WaitJoinPoint();
+        // On a standalone server every joiner waiting for the join point resumes on the server thread, which ends it.
+        await Server.worldData.WaitJoinPoint().ResumeInline(Server.IsStandaloneServer);
         await EndIfDead();
 
         SendWorldData();
@@ -40,6 +43,7 @@ public class ServerLoadingState : AsyncConnectionState
 
     public void SendWorldData()
     {
+        var buildStart = TimingClock.Timestamp();
         connection.Send(Packets.Server_WorldDataStart);
 
         ByteWriter writer = new ByteWriter();
@@ -87,5 +91,12 @@ public class ServerLoadingState : AsyncConnectionState
         connection.SendFragmented(Packets.Server_WorldData, packetData);
 
         ServerLog.Log("World response sent: " + packetData.Length);
+
+        if (Server.IsStandaloneServer && Server.timings != null)
+        {
+            var buildMs = (long)Math.Round(TimingClock.Ms(buildStart, TimingClock.Timestamp()),
+                MidpointRounding.AwayFromZero);
+            ServerLog.Log(ServerTimingText.WorldForJoiner(Player.Username, buildMs, packetData.Length));
+        }
     }
 }

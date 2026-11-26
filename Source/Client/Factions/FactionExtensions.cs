@@ -38,6 +38,23 @@ public static class FactionExtensions
         return faction;
     }
 
+    // FactionManager.Add and Remove call RecacheFactions, which sets ofPlayer to the first player faction. Outside a
+    // tick that is often another colony's faction, and the next PopFaction then sets that faction's world data on
+    // Current.Game, on this PC alone (A157). These keep ofPlayer as it was.
+    public static void AddKeepingOfPlayer(this FactionManager manager, Faction faction)
+    {
+        var ofPlayer = manager.ofPlayer;
+        manager.Add(faction);
+        manager.ofPlayer = ofPlayer;
+    }
+
+    public static void RemoveKeepingOfPlayer(this FactionManager manager, Faction faction)
+    {
+        var ofPlayer = manager.ofPlayer;
+        manager.Remove(faction);
+        manager.ofPlayer = ofPlayer;
+    }
+
     public static bool TryGetPlayerFaction(this Quest quest, out Faction faction)
     {
         faction = quest.QuestLookTargets

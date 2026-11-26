@@ -42,6 +42,9 @@ public class ServerTest
 
             Thread.Sleep(50);
         }
+
+        // The join flow sends commands and mutates players, which must happen on the server thread
+        Assert.That(server.OffThreadCalls, Is.Zero);
     }
 
     [Test]
@@ -73,12 +76,17 @@ public class ServerTest
     public void LoadingStateHandlesKeepAliveWhileWaitingForJoinPoint()
     {
         var server = MakeServer(out var port);
-        Assert.That(server.worldData.TryStartJoinPointCreation(true), Is.True);
+        // Starting a join point sends a command, which must run on the server thread (see CheckServerThread)
+        var started = new TaskCompletionSource<bool>();
+        server.Enqueue(() => started.SetResult(server.worldData.TryStartJoinPointCreation(true)));
+        Assert.That(started.Task.Wait(2000), Is.True);
+        Assert.That(started.Task.Result, Is.True);
 
         _ = Task.Run(async () =>
         {
             await Task.Delay(200);
-            server.worldData.EndJoinPointCreation();
+            // Join points end on the server thread (world upload handler)
+            server.Enqueue(() => server.worldData.EndJoinPointCreation());
         });
 
         ConnectClient(port, typeof(TestLoadingKeepAliveState));
@@ -123,6 +131,34 @@ public class ServerTest
         }
 
         Assert.That(server.worldData.CreatingJoinPoint, Is.False);
+    }
+
+    [Test]
+    public void JoinedPlayer_HasAnUnverifiedIdentityWithItsUsername()
+    {
+        var server = MakeServer(out var port);
+        PlayerIdentity? seen = null;
+        server.events.Raised += e =>
+        {
+            if (e.Kind == "player.joined")
+                seen = server.GetPlayer(e.Player!)!.Identity;
+        };
+
+        ConnectClient(port, typeof(TestJoiningState));
+
+        var timeoutWatch = Stopwatch.StartNew();
+        while (Volatile.Read(ref seen) == null)
+        {
+            if (timeoutWatch.ElapsedMilliseconds > 2000)
+                Assert.Fail("Timeout");
+
+            Thread.Sleep(50);
+        }
+
+        Assert.That(seen!.Key, Is.EqualTo("test1"));
+        Assert.That(seen.Name, Is.EqualTo("test1"));
+        Assert.That(seen.Verified, Is.False);
+        Assert.That(seen.Admin, Is.False);
     }
 
     private void ConnectClient(int port, Type joiningStateType)

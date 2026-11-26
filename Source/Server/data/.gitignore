@@ -1,0 +1,3 @@
+# Server state (settings.toml holds the password; Saved/ holds the world)
+*
+!.gitignore

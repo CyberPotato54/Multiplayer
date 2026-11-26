@@ -8,4 +8,13 @@
     <AssemblyName>MultiplayerChatCommandContracts</AssemblyName>
   </PropertyGroup>
 
+  <!-- The mod ships this dll in Assemblies/; its debug entry must not hold the builder's path. -->
+  <PropertyGroup Label="Normalise stack trace file locations">
+    <PathMap>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)'))=$(AssemblyName)/</PathMap>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Normalise NuGet file locations" Condition="'$(NuGetPackageRoot)' != ''">
+    <PathMap>$(PathMap),$([System.IO.Path]::GetFullPath('$(NuGetPackageRoot)'))=nuget/</PathMap>
+  </PropertyGroup>
+
 </Project>

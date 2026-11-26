@@ -1,0 +1,80 @@
+using System.Runtime.InteropServices;
+using Multiplayer.Common;
+using Multiplayer.Server.Accounts;
+
+namespace Multiplayer.Server.Modules;
+
+/// <summary>The identity module. AfterLoad attaches the account registry when the settings turn accounts on.</summary>
+public static class IdentityModule
+{
+    private static PosixSignalRegistration? sighup;
+
+    public static void BeforeLoad(ServerHost host) { }
+
+    public static void AfterLoad(ServerHost host)
+    {
+        var server = host.Server;
+        var identity = server.standaloneSettings.Identity;
+        if (identity.CheckAgainst(server.settings) is { } settingsProblem)
+            throw new ServerStartException($"settings.toml is invalid: {settingsProblem.Render()}. The server does not start with a bad settings file.");
+
+        if (identity.Accounts)
+        {
+            var registry = new AccountRegistry(server, host.DataDir, NativePbkdf2Hasher.Instance);
+            if (registry.LoadAtStart() is { } problem)
+                throw new ServerStartException($"players.toml is invalid: {problem.Render()}. The server does not start with a bad account file.");
+            server.accounts = registry;
+            registry.LogStatus();
+        }
+        else
+        {
+            ServerLog.Log("Accounts: off.");
+            var passwords = AccountRegistry.CountPasswordsOnDisk(host.DataDir);   // 0 when the file is missing, invalid or unreadable
+            if (passwords > 0 && !identity.TablePresent)
+                throw new ServerStartException("settings.toml is invalid: settings.toml, identity: missing table. The server does not start with a bad settings file.");
+            if (passwords > 0)
+            {
+                ServerLog.Error($"Accounts are off, but players.toml holds {passwords} passwords. Every name is open to anyone with the server password.");
+                server.events.Raise("accounts.off_with_passwords", "Accounts are off while players.toml holds passwords.");
+            }
+
+            if (identity.OwnedWithoutAccounts)
+                ServerLog.Log("Warning: factions = \"Owned\" with accounts off. A colony follows the name that is typed at the join, and anyone with the server password can type any name.");
+        }
+
+        if (!server.BootstrapMode)
+        {
+            var mode = identity.Factions;
+            if (mode == FactionMemoryMode.Off) ServerLog.Log("Faction memory: off.");
+            else if (!server.settings.multifaction) ServerLog.Log("Faction memory: off, because multifaction is off.");
+            else if (server.persistence is { } persistence)
+            {
+                var memory = new FactionMemory(server, persistence.SavedDir, mode);
+                memory.Load(server.startingTimer);
+                server.factionMemory = memory;
+                memory.LogStartStatus();
+            }
+        }
+
+        server.EverySecond += () => server.accounts?.OnSecond();
+        server.EverySecond += () => server.factionMemory?.OnSecond();
+        server.settingsReloader = new SettingsReloader(server, host.DataDir, NativePbkdf2Hasher.Instance);
+    }
+
+    public static void Started(ServerHost host)
+    {
+        if (!OperatingSystem.IsWindows())
+            sighup = PosixSignalRegistration.Create(PosixSignal.SIGHUP, context =>
+            {
+                context.Cancel = true;   // without it the runtime ends the process outside the container
+                host.Server.Enqueue(() => host.Server.settingsReloader?.Reload("signal"));
+            });
+    }
+
+    public static void Stopped(ServerHost host)
+    {
+        sighup?.Dispose();
+        sighup = null;
+        host.Server.factionMemory?.Flush();
+    }
+}

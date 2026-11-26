@@ -153,6 +153,12 @@ public static class DeferredStackTracingImpl
 
             if (depth >= skipFrames)
             {
+                // Frames with nameHash == 0 are written but do not count towards the depth limit below, so a deep
+                // run of inlined methods can fill traceIn first. The hash uses only the first HashInfluence frames,
+                // so stopping here never changes a compared hash.
+                if (index >= traceIn.Length)
+                    break;
+
                 traceIn[index] = ret;
 
                 // info.nameHash == 0 marks methods to skip

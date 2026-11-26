@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
@@ -55,6 +55,10 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         set => timeSpeedInt = value;
     }
 
+    // The speed the world command last set. It is the same on every client, unlike the global speed, and with async
+    // time off it is the speed every map shares.
+    public TimeSpeed StoredTimeSpeed => timeSpeedInt;
+
     public Queue<ScheduledCommand> Cmds => cmds;
     public Queue<ScheduledCommand> cmds = new();
 
@@ -86,10 +90,11 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         Scribe_Values.Look(ref timeSpeedInt, "timeSpeed");
         Scribe_Custom.LookULong(ref randState, "randState", 2);
 
-        TimeSpeed timeSpeed = Find.TickManager.CurTimeSpeed;
-        Scribe_Values.Look(ref timeSpeed, "timeSpeed");
+        // A second Look under the label "timeSpeed" read the game's global speed. Both Looks resolve to the first
+        // node on load, so it only ever restored timeSpeedInt, and on save it wrote whatever speed the viewer had
+        // installed, which differs per client. One node holds the world's speed; the load installs it.
         if (Scribe.mode == LoadSaveMode.LoadingVars)
-            Find.TickManager.CurTimeSpeed = timeSpeed;
+            Find.TickManager.curTimeSpeed = timeSpeedInt;
 
         if (Scribe.mode == LoadSaveMode.LoadingVars)
             Multiplayer.game.worldComp = new MultiplayerWorldComp(world);
@@ -103,6 +108,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
     public void Tick()
     {
         tickingWorld = true;
+        int randDepth = Rand.stateStack.Count;
         PreContext();
 
         try
@@ -134,6 +140,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         }
         finally
         {
+            AsyncTimeComp.RestoreRandStack(randDepth + 1, this);
             PostContext();
             tickingWorld = false;
 
@@ -141,8 +148,16 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         }
     }
 
+    // The time speed is one global on TickManager but one value per tickable here. The world's bracket installs the
+    // speed of the fastest running map, and without a restore that speed stayed installed after the tick: a client
+    // viewing a paused map then read Paused = true from the viewed map and TickRateMultiplier = 3 from the global, a
+    // pair the game cannot produce, and its tweeners and UI animations went wrong. The field is written on restore
+    // because the property refuses writes while the player cannot control time.
+    private readonly ContextValueStack<TimeSpeed> savedSpeeds = new();
+
     public void PreContext()
     {
+        savedSpeeds.Save(Find.TickManager.curTimeSpeed);
         Find.TickManager.CurTimeSpeed = DesiredTimeSpeed;
         Rand.PushState();
         Rand.StateCompressed = randState;
@@ -166,6 +181,9 @@ public class AsyncWorldTimeComp : IExposable, ITickable
 
         randState = Rand.StateCompressed;
         Rand.PopState();
+
+        if (savedSpeeds.TryRestore(out var saved))
+            Find.TickManager.curTimeSpeed = saved;
     }
 
     public void ExecuteCmd(ScheduledCommand cmd)
@@ -174,9 +192,11 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         LoggingByteReader data = new LoggingByteReader(cmd.data);
         data.Log.Node($"{cmdType} Global");
 
+        AutoCatchUp.BeforeWorldCommand(cmd);
         TickPatch.currentExecutingCmdIssuedBySelf = cmd.IsIssuedBySelf() && !TickPatch.Simulating;
         TickPatch.currentExecutingCmdType = cmdType;
 
+        int randDepth = Rand.stateStack.Count;
         PreContext();
         FactionExtensions.PushFaction(null, cmd.GetFaction());
 
@@ -216,10 +236,14 @@ public class AsyncWorldTimeComp : IExposable, ITickable
 
             if (cmdType == CommandType.CreateJoinPoint)
             {
-                if (Multiplayer.session?.ConnectedToStandaloneServer == true && !TickPatch.currentExecutingCmdIssuedBySelf)
-                    return;
-
-                LongEventHandler.QueueLongEvent(CreateJoinPointAndSendIfHost, "MpCreatingJoinPoint", false, null);
+                // Every client saves and reloads here, also on a standalone server where only the issuer uploads. The
+                // reload is part of the simulation: queueing this long event draws from the world's random state
+                // (SeedLongEvents) and the load ends with one tick of every running tickable (LoadPatch.TickAfterLoad; a
+                // paused or held map takes none, see LoadTickPolicy). A client that skipped it would be one tick and
+                // one random draw behind the others and the players who join later.
+                var issuedBySelf = TickPatch.currentExecutingCmdIssuedBySelf;
+                LongEventHandler.QueueLongEvent(() => CreateJoinPointAndUpload(issuedBySelf), "MpCreatingJoinPoint", false, null);
+                QuitSave.NotifyJoinPointCommand(issuedBySelf);
             }
 
             if (cmdType == CommandType.InitPlayerData)
@@ -227,6 +251,13 @@ public class AsyncWorldTimeComp : IExposable, ITickable
                 var playerId = data.ReadInt32();
                 var canUseDevMode = data.ReadBool();
                 Multiplayer.GameComp.playerData[playerId] = new PlayerData { canUseDevMode = canUseDevMode };
+            }
+
+            if (cmdType == CommandType.UnsafeActions)
+            {
+                var wasAllowed = Multiplayer.GameComp.unsafeActionsAllowed;
+                Multiplayer.GameComp.unsafeActionsAllowed = data.ReadBool();
+                Persistent.GravshipTravelUtils.OnUnsafeActionsSet(wasAllowed, Multiplayer.GameComp.unsafeActionsAllowed);
             }
 
             if (cmdType == CommandType.PlayerCount)
@@ -262,6 +293,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
             MpLog.Debug($"rand calls {DeferredStackTracing.randCalls - randCalls1}");
             MpLog.Debug("rand state " + Rand.StateCompressed);
 
+            AsyncTimeComp.RestoreRandStack(randDepth + 1, this);
             FactionExtensions.PopFaction();
             PostContext();
             TickPatch.currentExecutingCmdIssuedBySelf = false;
@@ -274,28 +306,52 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         }
     }
 
-    private static void CreateJoinPointAndSendIfHost()
+    private static void CreateJoinPointAndUpload(bool issuedBySelf)
     {
+        var ticks = ClientTiming.Ticks.TakeLine();
+        if (ticks != null) ClientTiming.Log(ticks);
+
+        var timer = TickPatch.Timer;
+        var heapBefore = System.GC.GetTotalMemory(false);
+        var times = new PhaseTimes();
+
+        // The reload starts a new SyncCoordinator, which does not take over the window in building. A window that
+        // began before this timer value is finished, sent and checked here, on every client at the same point of the
+        // simulation: right after the command, before any later command or tick.
+        ConstantTicker.FinishSyncWindowBeforeJoinPoint();
+
         Multiplayer.session.dataSnapshot = SaveLoad.SaveReloadAndCreateSnapshot(
             Multiplayer.GameComp.multifaction,
-            ReloadOptimizationMode.ForJoinPointSnapshot
+            ReloadOptimizationMode.ForJoinPointSnapshot,
+            times
         );
 
-        if (!TickPatch.Simulating && !Multiplayer.IsReplay)
+        // The new snapshot's held commands are the queues' (SaveLoad.CreateGameDataSnapshot). Every command still to
+        // run sits in the world queue, also one for a map that a later logged command creates (Loader.PostLoad,
+        // MultiplayerSession.ScheduleCommand), so the snapshot keeps it.
+
+        var standalone = Multiplayer.session?.ConnectedToStandaloneServer == true;
+        var upload = JoinPointPolicy.ShouldUpload(TickPatch.Simulating, Multiplayer.IsReplay, standalone,
+            issuedBySelf, Multiplayer.LocalServer != null, Multiplayer.arbiterInstance);
+
+        if (upload)
         {
-            if (Multiplayer.session?.ConnectedToStandaloneServer == true)
+            SaveLoad.SendGameData(Multiplayer.session.dataSnapshot, true, ClientTiming.LinesOn ? timer : -1);
+
+            if (standalone)
             {
-                // Standalone: every client uploads world data + individual snapshots
-                SaveLoad.SendGameData(Multiplayer.session.dataSnapshot, true);
+                var snapshotsStart = TimingClock.Timestamp();
+
+                // Standalone: the issuer also uploads the individual map and world snapshots
                 SaveLoad.SendStandaloneMapSnapshots(Multiplayer.session.dataSnapshot);
                 SaveLoad.SendStandaloneWorldSnapshot(Multiplayer.session.dataSnapshot);
-            }
-            else if (Multiplayer.LocalServer != null || Multiplayer.arbiterInstance)
-            {
-                // Hosted: only host/arbiter uploads world data
-                SaveLoad.SendGameData(Multiplayer.session.dataSnapshot, true);
+
+                times.Lap("snapshots", snapshotsStart);
             }
         }
+
+        ClientTiming.Log(ClientTimingText.Phases("join point", timer, upload ? "issuer" : "other", times,
+            ClientTiming.RawBytes(Multiplayer.session.dataSnapshot), heapBefore, System.GC.GetTotalMemory(false)));
     }
 
     public void SetTimeEverywhere(TimeSpeed speed)
@@ -334,9 +390,14 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         else if (Multiplayer.GameComp.playerData.GetValueOrDefault(cmd.playerId) is { } playerData)
             playerData.SetTimeVote(tickableId, vote);
 
-        // Update the time speed
+        // Update the time speed. A vote for a map goes through the visit link's rules, which write its whole group from
+        // the union of the group's votes (Task 22). The world tickable keeps its own line: the server's
+        // PlayerResetGlobal for -1 (a player left, desynced or asked to rejoin) changes the stored votes and the
+        // world's speed and writes no map (ruling A132).
         if (!Multiplayer.GameComp.asyncTime || vote == TimeVote.ResetGlobal)
             SetTimeEverywhere(Multiplayer.GameComp.GetLowestTimeVote(TickableId));
+        else if (TickPatch.TickableById(tickableId) is AsyncTimeComp map)
+            VisitLinkVotes.OnVote(map, cmd, vote);
         else if (TickPatch.TickableById(tickableId) is { } tickable)
             tickable.DesiredTimeSpeed = Multiplayer.GameComp.GetLowestTimeVote(tickableId);
     }

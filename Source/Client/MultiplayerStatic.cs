@@ -13,6 +13,7 @@ using Multiplayer.Client.Patches;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using RimWorld;
+using RimWorld.QuestGen;
 using RimWorld.Planet;
 using UnityEngine;
 using Verse;
@@ -82,6 +83,8 @@ namespace Multiplayer.Client
             persistentObj.AddComponent<OnMainThread>();
             Object.DontDestroyOnLoad(persistentObj);
 
+            QuitSave.InstallGate();
+
             MpConnectionState.SetImplementation(ConnectionStateEnum.ClientSteam, typeof(ClientSteamState));
             MpConnectionState.SetImplementation(ConnectionStateEnum.ClientJoining, typeof(ClientJoiningState));
             MpConnectionState.SetImplementation(ConnectionStateEnum.ClientLoading, typeof(ClientLoadingState));
@@ -104,7 +107,23 @@ namespace Multiplayer.Client
             {
                 MultiplayerData.CollectDefInfos();
                 Sync.PostInitHandlers();
+                MultiplayerData.AddHandlerListCategory();
             }, "Loading"); // Right before the events from HandleCommandLine
+
+            // Two game classes draw from Verse.Rand in their class constructor, which runs when a process first uses
+            // the class: inside a tick it would draw from the map's random state on one PC and not on another
+            // (design-sync 14b, audit R20 and R21). Run both now, on every client and before any join, inside a pushed
+            // random state so the draws touch no state a game reads.
+            Rand.PushState();
+            try
+            {
+                RuntimeHelpers.RunClassConstructor(typeof(CompCableConnection).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(QuestNode_Root_AncientSignalActivation).TypeHandle);
+            }
+            finally
+            {
+                Rand.PopState();
+            }
 
             AutoJoinHandler.JoinIfApplicable();
             HandleCommandLine();
@@ -179,6 +198,7 @@ namespace Multiplayer.Client
                         Replay.LoadReplay(Replay.SavedReplayFile(current[1]), true, () =>
                         {
                             TickPatch.AllTickables.Do(t => t.DesiredTimeSpeed = TimeSpeed.Normal);
+                            ClientTiming.Ticks.Reset();
 
                             void TickBatch()
                             {
@@ -195,6 +215,8 @@ namespace Multiplayer.Client
                                         Log($"World: {Multiplayer.AsyncWorldTime.worldTicks}/{Multiplayer.AsyncWorldTime.randState}");
                                         foreach (var map in Find.Maps)
                                             Log($"Map {map.uniqueID} rand: {map.AsyncTime().mapTicks}/{map.AsyncTime().randState}");
+
+                                        Log(ClientTiming.Ticks.TakeLine() ?? "MpTiming ticks: none");
 
                                         File.WriteAllText(Path.Combine(replayData, $"{current[0]}"), output);
                                     }
@@ -292,6 +314,9 @@ namespace Multiplayer.Client
                 }
             });
 
+            // Every cancel point of allowUnsafeActions is an annotated patch above; one error names any that is missing.
+            Guardrails.UnsafeActionPatchCheck.Run(harmony, typeof(MultiplayerStatic).Assembly);
+
             SetCategory("General designation patches");
 
             // General designation handling
@@ -325,10 +350,26 @@ namespace Multiplayer.Client
             {
                 var randPatchPrefix = new HarmonyMethod(typeof(RandPatches), nameof(RandPatches.Prefix));
                 var randPatchFinalizer = new HarmonyMethod(typeof(RandPatches), nameof(RandPatches.Finalizer));
+                var randPatchPrefixMainThread = new HarmonyMethod(typeof(RandPatches), nameof(RandPatches.PrefixMainThread));
 
                 var subSustainerStart = MpMethodUtil.GetLambda(typeof(SubSustainer), parentMethodType: MethodType.Constructor, parentArgs: new[] { typeof(Sustainer), typeof(SubSoundDef) });
                 var sampleCtor = typeof(Sample).GetConstructor(new[] { typeof(SubSoundDef) });
                 var subSoundPlay = typeof(SubSoundDef).GetMethod(nameof(SubSoundDef.TryPlay));
+                // Whether these consume RNG depends on the local sound manager state (camera, frame timing)
+                var soundMethods = new MethodBase[]
+                {
+                    typeof(SoundStarter).GetMethod(nameof(SoundStarter.PlayOneShot)),
+                    typeof(SoundStarter).GetMethod(nameof(SoundStarter.TrySpawnSustainer)),
+                    typeof(Sustainer).GetConstructor(new[] { typeof(SoundDef), typeof(SoundInfo) }),
+                    typeof(SustainerAggregatorUtility).GetMethod(nameof(SustainerAggregatorUtility.AggregateOrSpawnSustainerFor)),
+                    typeof(SoundSizeAggregator).GetConstructor(Type.EmptyTypes),
+                    typeof(MusicManagerPlay).GetMethod(nameof(MusicManagerPlay.ForceTriggerTransition)),
+                    typeof(MusicManagerPlay).GetMethod(nameof(MusicManagerPlay.ForceTriggerNextSongOrSequence)),
+                    typeof(MusicManagerPlay).GetMethod(nameof(MusicManagerPlay.ForcePlaySong)),
+                    typeof(MusicManagerPlay).GetMethod(nameof(MusicManagerPlay.ForceFadeoutAndSilenceFor)),
+                    typeof(MusicManagerPlay).GetMethod(nameof(MusicManagerPlay.StartNewSong)),
+                    typeof(MusicManagerPlay).GetMethod(nameof(MusicManagerPlay.ScheduleNewSong)),
+                };
                 var effecterTick = typeof(Effecter).GetMethod(nameof(Effecter.EffectTick));
                 var effecterTrigger = typeof(Effecter).GetMethod(nameof(Effecter.Trigger));
                 var effecterCleanup = typeof(Effecter).GetMethod(nameof(Effecter.Cleanup));
@@ -353,6 +394,9 @@ namespace Multiplayer.Client
 
                 foreach (MethodBase m in effectMethods.Concat(moteMethods).Concat(fleckMethods).Concat(ritualMethods))
                     TryPatch(m, randPatchPrefix, finalizer: randPatchFinalizer);
+
+                foreach (MethodBase m in soundMethods)
+                    TryPatch(m, randPatchPrefixMainThread, finalizer: randPatchFinalizer);
             }
 
             SetCategory("Non-deterministic patches 2");

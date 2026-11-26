@@ -1,0 +1,899 @@
+using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Multiplayer.Common;
+
+namespace Tests;
+
+/// <summary>
+/// The incident context bug of the dlc-day6 desync (o1 J-report section 4). Every faction's storyteller ticks in every
+/// map's tick and in the world's (AsyncTimeComp.Tick, FactionRepeater.StorytellerTickPatch), and the game's queue fires an
+/// entry in the first tick whose clock is past its fire tick (decompile RimWorld/IncidentQueue.cs:59-90). Colony B's
+/// StrangerInBlackJoin for map 1 therefore ran in map 0's tick, on map 0's clock and random stream. A queued incident
+/// for a map now runs only in that map's own tick.
+///
+/// The behaviour tests compile the client's IncidentQueueTurn.cs next to a stand-in IncidentQueue whose IncidentQueueTick,
+/// Add and Notify_MapRemoved are the game's code as decompiled from 1.6.4871, compiled with optimizations like the game,
+/// and patch it with Harmony as the mod does.
+/// </summary>
+[TestFixture]
+public class QueuedIncidentTurnTest
+{
+    private const string PatchFile = "AsyncTime/IncidentQueueTurn.cs";
+
+    // ---- The rule (Common) ----
+
+    [TestCase(null, null, false, true, TestName = "AWorldOrCaravanEntry_OutsideAnyMap")]
+    [TestCase(null, 0, false, true, TestName = "AWorldOrCaravanEntry_InAMapsTick")]
+    [TestCase(null, null, true, true, TestName = "AWorldOrCaravanEntry_InTheWorldsTick")]
+    [TestCase(1, 1, false, true, TestName = "AMapEntry_InItsOwnMapsTick")]
+    [TestCase(1, 0, false, false, TestName = "AMapEntry_InAnotherMapsTick")]
+    [TestCase(1, null, true, false, TestName = "AMapEntry_InTheWorldsTick")]
+    [TestCase(1, 1, true, false, TestName = "AMapEntry_InItsMapsContextInsideTheWorldsTick")]
+    [TestCase(1, null, false, false, TestName = "AMapEntry_OutsideAnyTick")]
+    public void MayConsider(int? targetMap, int? tickingMap, bool tickingWorld, bool expected)
+    {
+        Assert.That(QueuedIncidentTurn.MayConsider(targetMap, tickingMap, tickingWorld), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void OnTargetClock_KeepsTheDelay()
+    {
+        // GameComponent_Anomaly queues VoidCuriosity in the world's tick at TicksGame + days (decompile
+        // RimWorld/GameComponent_Anomaly.cs:500); the dlc-day6 clocks at timer 187754
+        Assert.That(QueuedIncidentTurn.OnTargetClock(1469608 + 60000, 1469608, 1290029), Is.EqualTo(1290029 + 60000));
+        Assert.That(QueuedIncidentTurn.OnTargetClock(1290029 + 60000, 1469608, 1290029), Is.EqualTo(1290029 + 60000 - 179579));
+        Assert.That(QueuedIncidentTurn.OnTargetClock(500, 500, 500), Is.EqualTo(500), "queued in its own map's context");
+        Assert.That(QueuedIncidentTurn.OnTargetClock(1000, 1000, 0), Is.EqualTo(0), "a new colony's map starts at tick 0");
+    }
+
+    // ---- The queue in each tick ----
+
+    [Test]
+    public void AMapEntry_FiresInItsOwnMapsTick()
+    {
+        var g = Fresh();
+        var map1 = g.NewMap(1, 1290100);
+        g.Put("StrangerInBlackJoin", map1, 1290100);
+
+        Assert.That(g.TickMap(map1), Is.EqualTo(new[] { "StrangerInBlackJoin@1290100" }));
+        Assert.That(g.Names(), Is.Empty);
+    }
+
+    [Test]
+    public void AMapEntry_WaitsThroughAnotherMapsTick()
+    {
+        // The dlc-day6 clocks: map 0 at 1,469,597, map 1 at 1,290,029, the stranger queued on map 1's clock
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1469597);
+        var map1 = g.NewMap(1, 1290029);
+        g.Put("StrangerInBlackJoin", map1, 1290029 + 600);
+
+        Assert.That(g.TickMap(map0), Is.Empty, "map 0's clock is past the fire tick, but this is not map 1's tick");
+        Assert.That(g.Names(), Is.EqualTo(new[] { "StrangerInBlackJoin" }));
+
+        g.SetClock(map1, 1290629);
+        Assert.That(g.TickMap(map1), Is.EqualTo(new[] { "StrangerInBlackJoin@1290629" }), "on map 1's clock");
+        Assert.That(g.Names(), Is.Empty);
+    }
+
+    [Test]
+    public void AMapEntry_WaitsThroughTheWorldsTick()
+    {
+        var g = Fresh();
+        var map1 = g.NewMap(1, 1290029);
+        g.Put("VoidCuriosity", map1, 1290100);
+
+        Assert.That(g.TickWorld(1469608), Is.Empty);
+        Assert.That(g.Names(), Is.EqualTo(new[] { "VoidCuriosity" }));
+    }
+
+    [Test]
+    public void WorldAndCaravanEntries_FireInAnyTick_AsBefore()
+    {
+        var g = Fresh();
+        var map0 = g.NewMap(0, 5000);
+        g.Put("WorldEvent", g.World(), 4000);
+        g.Put("CaravanEvent", g.Caravan(), 4500);
+        g.Put("NoTarget", null, 4800);
+
+        Assert.That(g.TickMap(map0), Is.EqualTo(new[] { "NoTarget@5000", "CaravanEvent@5000", "WorldEvent@5000" }));
+
+        g.Put("WorldEvent2", g.World(), 100);
+        g.Put("CaravanEvent2", g.Caravan(), 150);
+        Assert.That(g.TickWorld(200), Is.EqualTo(new[] { "CaravanEvent2@200", "WorldEvent2@200" }));
+        Assert.That(g.Names(), Is.Empty);
+    }
+
+    [Test]
+    public void TheQueue_KeepsItsOrder()
+    {
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1000);
+        var map1 = g.NewMap(1, 1000);
+        g.Put("A1", map1, 100);
+        g.Put("B1", map0, 200);
+        g.Put("W", g.World(), 300);
+        g.Put("A2", map1, 400);
+        g.Put("B2", map0, 500);
+        g.Put("A3", map1, 5000);
+
+        // The loop runs from the end, as the game's does; map 1's entries are passed over where they stand
+        Assert.That(g.TickMap(map0), Is.EqualTo(new[] { "B2@1000", "W@1000", "B1@1000" }));
+        Assert.That(g.Names(), Is.EqualTo(new[] { "A1", "A2", "A3" }));
+
+        Assert.That(g.TickMap(map1), Is.EqualTo(new[] { "A2@1000", "A1@1000" }));
+        Assert.That(g.Names(), Is.EqualTo(new[] { "A3" }));
+    }
+
+    [Test]
+    public void APausedOrHeldMapsEntry_WaitsUntilTheMapTicksAgain()
+    {
+        // A paused or held map does not tick (its rate is 0, TickPatch.DoTick). Its entries are neither fired nor
+        // dropped while the other maps and the world run on.
+        var g = Fresh();
+        var map0 = g.NewMap(0, 2000);
+        var map1 = g.NewMap(1, 1000);
+        g.Put("RaidEnemy", map1, 1000);
+
+        for (var i = 0; i < 5; i++)
+        {
+            g.SetClock(map0, 2000 + i * 60000);
+            Assert.That(g.TickMap(map0), Is.Empty);
+            Assert.That(g.TickWorld(2000 + i * 60000), Is.Empty);
+        }
+
+        Assert.That(g.Names(), Is.EqualTo(new[] { "RaidEnemy" }));
+        Assert.That(g.TickMap(map1), Is.EqualTo(new[] { "RaidEnemy@1000" }), "the map's first tick after it resumes");
+    }
+
+    [Test]
+    public void ARetryWindow_RunsOnTheMapsOwnClock()
+    {
+        // A tried entry with a retry window is removed when FireTick + RetryDurationTicks <= TicksGame
+        // (decompile IncidentQueue.cs:76). Another map's later clock no longer ends it.
+        var g = Fresh();
+        var map0 = g.NewMap(0, 900000);
+        var map1 = g.NewMap(1, 250);
+        g.Put("TraderCaravanArrival", map1, 100, retry: 200, tried: true);
+
+        Assert.That(g.TickMap(map0), Is.Empty);
+        Assert.That(g.TickWorld(900000), Is.Empty);
+        Assert.That(g.TickMap(map1), Is.Empty);
+        Assert.That(g.Names(), Is.EqualTo(new[] { "TraderCaravanArrival" }), "map 1's clock is 250, the window ends at 300");
+
+        g.SetClock(map1, 300);
+        Assert.That(g.TickMap(map1), Is.Empty);
+        Assert.That(g.Names(), Is.Empty, "the window ended on map 1's clock");
+    }
+
+    [Test]
+    public void AFailedFire_IsTriedAgainOnlyInItsOwnMapsTick()
+    {
+        // Map 0's clock is on the entry's retry phase: 5098 % 833 == RangeSeeded(0, 833, 100) with the stand-in Rand
+        var g = Fresh();
+        var map0 = g.NewMap(0, 5098);
+        var map1 = g.NewMap(1, 100);
+        g.Put("TraderCaravanArrival", map1, 100, retry: 120000);
+        g.FireResult(false);
+
+        Assert.That(g.TickMap(map1), Is.EqualTo(new[] { "TraderCaravanArrival@100" }));
+        Assert.That(g.Names(), Is.EqualTo(new[] { "TraderCaravanArrival" }), "kept for its retry window");
+        Assert.That(g.TickMap(map0), Is.Empty);
+    }
+
+    [Test]
+    public void WithoutAClient_TheQueueIsTheGames()
+    {
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1469597);
+        var map1 = g.NewMap(1, 1290029);
+        g.Put("StrangerInBlackJoin", map1, 1290629);
+        g.RemoveClient();
+
+        Assert.That(g.TickMap(map0), Is.EqualTo(new[] { "StrangerInBlackJoin@1469597" }));
+    }
+
+    // ---- Fire ticks: an entry queued on another clock is moved to its map's clock ----
+
+    [Test]
+    public void AnEntryQueuedInTheWorldsTick_TakesItsMapsClock()
+    {
+        // GameComponent_Anomaly runs in the world's tick and queues for a map at the world's TicksGame
+        // (decompile GameComponent_Anomaly.cs:300, :500, :666)
+        var g = Fresh();
+        var map1 = g.NewMap(1, 1290029);
+
+        g.AddInWorld("VoidCuriosity", map1, 1469608, fireTick: 1469608 + 60000);
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 1290029 + 60000 }));
+
+        g.AddInWorld("HarbingerTreeSpawn", map1, 1469608, fireTick: 1469608);
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 1290029, 1290029 + 60000 }), "sorted as the game sorts");
+
+        g.SetClock(map1, 1290029);
+        Assert.That(g.TickMap(map1), Is.EqualTo(new[] { "HarbingerTreeSpawn@1290029" }), "now on map 1's clock");
+    }
+
+    [Test]
+    public void AnEntryQueuedInAnotherMapsTick_TakesItsMapsClock()
+    {
+        // StorytellerComp_Triggered queues for Find.AnyPlayerHomeMap at TicksGame + delay in the tick of the map where
+        // the pawn went down (decompile StorytellerComp_Triggered.cs:26-33)
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1469597);
+        var map1 = g.NewMap(1, 1290029);
+
+        g.AddInMap("StrangerInBlackJoin", map1, map0, fireTick: 1469597 + 600);
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 1290029 + 600 }));
+    }
+
+    [Test]
+    public void AnEntryQueuedInItsOwnMap_OrForTheWorld_KeepsItsFireTick()
+    {
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1469597);
+        var map1 = g.NewMap(1, 1290029);
+
+        g.AddInMap("RaidEnemy", map1, map1, fireTick: 1290029 + 600);
+        g.AddInMap("WorldEvent", g.World(), map0, fireTick: 1469597 + 600);
+        g.AddInWorld("CaravanEvent", g.Caravan(), 1469608, fireTick: 1469608 + 600);
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 1290029 + 600, 1469597 + 600, 1469608 + 600 }));
+    }
+
+    [Test]
+    public void WithoutAClient_AddKeepsTheFireTick()
+    {
+        var g = Fresh();
+        var map1 = g.NewMap(1, 1290029);
+        g.RemoveClient();
+
+        g.AddInWorld("VoidCuriosity", map1, 1469608, fireTick: 1469608 + 60000);
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 1469608 + 60000 }));
+    }
+
+    // ---- A save from before the rule (5708) ----
+
+    [Test]
+    public void AnOldSave_MovesEachMapEntryOntoItsMapsClock_KeepingTheDistanceToTheFastestClock()
+    {
+        // The dlc-day6 clocks at timer 187754: world 1,469,608, map 0 1,469,608, map 1 1,290,029. Under the old rule an
+        // entry fired in the first tick of any clock past it, here the fastest at 1,469,608.
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1469608);
+        var map1 = g.NewMap(1, 1290029);
+        g.PutIn(1, "StrangerInBlackJoin", map1, 1469608 + 600);  // queued on map 0's clock, 600 ticks to go
+        g.PutIn(1, "World", g.World(), 1469608 + 900);
+        g.PutIn(1, "Due", map1, 1300000);                      // past the fastest clock: due now
+        g.PutIn(2, "RaidEnemy", map0, 1469608 + 1200);
+        g.PutRetry(3, "TraderCaravanArrival", map1, 1469608 - 1000, retry: 5000, tried: true);
+
+        g.Load(marker: 0, worldClock: 1469608);
+
+        Assert.That(g.FireTicksIn(1), Is.EqualTo(new[] { 1290029 - 169608, 1290029 + 600, 1469608 + 900 }),
+            "the world entry stays");
+        Assert.That(g.FireTicksIn(2), Is.EqualTo(new[] { 1469608 + 1200 }), "map 0 is the fastest");
+        Assert.That(g.FireTicksIn(3), Is.EqualTo(new[] { 1290029 - 1000 }), "4,000 ticks of the window are left");
+        Assert.That(g.Marker(), Is.EqualTo(1));
+
+        Assert.That(g.TickMap(map1), Is.EqualTo(new[] { "Due@1290029" }), "due at map 1's next tick");
+        g.SetClock(map1, 1290029 + 600);
+        Assert.That(g.TickMap(map1), Is.EqualTo(new[] { "StrangerInBlackJoin@1290629" }));
+    }
+
+    [Test]
+    public void AMapAheadOfTheWorld_IsTheFastestClock()
+    {
+        var g = Fresh();
+        g.NewMap(0, 2000);
+        var map1 = g.NewMap(1, 500);
+        g.Put("RaidEnemy", map1, 2100);
+
+        g.Load(marker: 0, worldClock: 1000);
+
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 600 }));
+    }
+
+    [Test]
+    public void ACurrentSave_OrASecondLoad_MovesNothing()
+    {
+        var g = Fresh();
+        g.NewMap(0, 2000);
+        var map1 = g.NewMap(1, 500);
+        g.Put("RaidEnemy", map1, 2100);
+
+        g.Load(marker: 1, worldClock: 2000);
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 2100 }));
+
+        g.Load(marker: 0, worldClock: 2000);
+        g.Load(marker: g.Marker(), worldClock: 2000);
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 600 }), "moved once");
+    }
+
+    [Test]
+    public void WithoutAClient_TheLoadMovesNothing()
+    {
+        var g = Fresh();
+        g.NewMap(0, 2000);
+        var map1 = g.NewMap(1, 500);
+        g.Put("RaidEnemy", map1, 2100);
+        g.RemoveClient();
+
+        g.Load(marker: 0, worldClock: 2000);
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 2100 }));
+        Assert.That(g.Marker(), Is.EqualTo(0));
+    }
+
+    // ---- A removed map ----
+
+    [Test]
+    public void ARemovedMapsEntries_LeaveEveryFactionsQueue()
+    {
+        // MapDeiniter tells only Find.Storyteller's queue (decompile Verse/MapDeiniter.cs:129). Each faction has its own
+        // storyteller and queue (FactionWorldData), and the other queues would keep the entries for a map that never
+        // ticks again.
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1000);
+        var map1 = g.NewMap(1, 1000);
+        g.PutIn(1, "A-map1", map1, 100);
+        g.PutIn(1, "A-map0", map0, 100);
+        g.PutIn(2, "B-map1", map1, 100);
+        g.PutIn(2, "B-world", g.World(), 100);
+        g.PutIn(3, "Spectator-map1", map1, 100);
+
+        g.RemoveMap(map1);
+
+        Assert.That(g.NamesIn(1), Is.EqualTo(new[] { "A-map0" }));
+        Assert.That(g.NamesIn(2), Is.EqualTo(new[] { "B-world" }));
+        Assert.That(g.NamesIn(3), Is.Empty);
+        Assert.That(g.Errors(), Is.Empty);
+    }
+
+    [Test]
+    public void AQueueThatThrows_DoesNotStopTheOthers()
+    {
+        var g = Fresh();
+        var map1 = g.NewMap(1, 1000);
+        g.PutIn(2, "B-map1", map1, 100);
+        g.PutWithoutParms(2, "NoParms");
+        g.PutIn(3, "Spectator-map1", map1, 100);
+
+        g.RemoveMap(map1);
+
+        Assert.That(g.NamesIn(3), Is.Empty, "the queue after the failing one is still told");
+        Assert.That(g.Errors(), Has.Count.EqualTo(1));
+        Assert.That(g.Errors()[0], Does.Contain("faction 2"));
+    }
+
+    [Test]
+    public void ARemovedMapsEntry_LeftInAQueue_NeverFiresOrThrows()
+    {
+        // An entry that reached a queue after its map was removed waits; no tick is that map's own
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1000);
+        var gone = g.NewMap(1, 1000);
+        g.RemoveMap(gone);
+        g.Put("Late", gone, 100);
+
+        Assert.That(g.TickMap(map0), Is.Empty);
+        Assert.That(g.TickWorld(1000), Is.Empty);
+        Assert.That(g.Errors(), Is.Empty);
+    }
+
+    // ---- The transpiler on the game's IL ----
+
+    // The loop frame of IncidentQueue.IncidentQueueTick in the game's Assembly-CSharp 1.6.4871 (ilspycmd -il): the count
+    // step at IL_0006-000d, the read at IL_0013-001f, one body branch to the step at IL_0038, the step at IL_00e1-00e4
+    // and the condition at IL_00e5-00e7. The body's other instructions do not take part in the match.
+    [Test]
+    public void TheTranspiler_OnTheGamesIl_SkipsToTheIndexStep()
+    {
+        var g = Fresh();
+        var queue = g.Asm.GetType("RimWorld.IncidentQueue")!;
+        var entryType = g.Asm.GetType("RimWorld.QueuedIncident")!;
+        var listType = typeof(List<>).MakeGenericType(entryType);
+        var field = queue.GetField("queuedIncidents", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var labels = new DynamicMethod("Labels", null, null).GetILGenerator();
+        var step = labels.DefineLabel();
+        var body = labels.DefineLabel();
+        var cond = labels.DefineLabel();
+
+        var read = new CodeInstruction(OpCodes.Callvirt, listType.GetProperty("Item")!.GetGetMethod());
+        var store = new CodeInstruction(OpCodes.Stloc_1);
+        var stepLoad = new CodeInstruction(OpCodes.Ldloc_0) { labels = { step } };
+        var input = new List<CodeInstruction>
+        {
+            new(OpCodes.Ldarg_0), new(OpCodes.Ldfld, field),
+            new(OpCodes.Callvirt, listType.GetProperty("Count")!.GetGetMethod()),
+            new(OpCodes.Ldc_I4_1), new(OpCodes.Sub), new(OpCodes.Stloc_0), new(OpCodes.Br, cond),
+            new(OpCodes.Ldarg_0) { labels = { body } }, new(OpCodes.Ldfld, field), new(OpCodes.Ldloc_0), read, store,
+            new(OpCodes.Ldloc_1), new(OpCodes.Callvirt, entryType.GetProperty("FireTick")!.GetGetMethod()),
+            new(OpCodes.Ldc_I4_0), new(OpCodes.Bgt, step),
+            stepLoad, new(OpCodes.Ldc_I4_1), new(OpCodes.Sub), new(OpCodes.Stloc_0),
+            new(OpCodes.Ldloc_0) { labels = { cond } }, new(OpCodes.Ldc_I4_0), new(OpCodes.Bge, body),
+            new(OpCodes.Ret),
+        };
+
+        var transpiler = g.Asm.GetType("Multiplayer.Client.AsyncTime.IncidentQueueOwnMapTick")!
+            .GetMethod("Transpiler", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+        var output = ((IEnumerable<CodeInstruction>)transpiler.Invoke(null, [input.ToList(), null])!).ToList();
+
+        var at = output.IndexOf(read);
+        Assert.That(output, Has.Count.EqualTo(input.Count + 3));
+        Assert.That(output[at + 1].opcode, Is.EqualTo(OpCodes.Dup));
+        Assert.That(output[at + 2], Is.SameAs(store));
+        Assert.That(output[at + 3].opcode, Is.EqualTo(OpCodes.Call));
+        Assert.That(((MethodInfo)output[at + 3].operand).Name, Is.EqualTo("Skips"));
+        Assert.That(output[at + 4].opcode, Is.EqualTo(OpCodes.Brtrue));
+        Assert.That(output[at + 4].operand, Is.EqualTo(step), "a skipped entry goes to num--");
+        Assert.That(output.Where(i => i.labels.Contains(step)).Single(), Is.SameAs(stepLoad));
+        Assert.That(g.Errors(), Is.Empty);
+    }
+
+    // ---- The transpiler on IL it does not expect ----
+
+    [Test]
+    public void TheTranspiler_LeavesUnknownIl_AndLogsOneError()
+    {
+        var g = Fresh();
+        var input = new List<CodeInstruction> { new(OpCodes.Ldc_I4_0), new(OpCodes.Pop), new(OpCodes.Ret) };
+
+        var transpiler = g.Asm.GetType("Multiplayer.Client.AsyncTime.IncidentQueueOwnMapTick")!
+            .GetMethod("Transpiler", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+        var output = ((IEnumerable<CodeInstruction>)transpiler.Invoke(null, [input, null])!).ToList();
+
+        Assert.That(output.Select(i => i.opcode), Is.EqualTo(new[] { OpCodes.Ldc_I4_0, OpCodes.Pop, OpCodes.Ret }));
+        Assert.That(g.Errors(), Has.Count.EqualTo(1));
+        Assert.That(g.Errors()[0], Does.Contain("IncidentQueueOwnMapTick").And.Contain("found 0"));
+    }
+
+    // The read's index load can change in a game update. A load that is not a local (here an argument) must take the
+    // same path as any other unknown IL: one error and the method unchanged, with no exception from the patch.
+    [Test]
+    public void TheTranspiler_LeavesAnIndexThatIsNotALocal_AndLogsOneError()
+    {
+        var g = Fresh();
+        var queue = g.Asm.GetType("RimWorld.IncidentQueue")!;
+        var entryType = g.Asm.GetType("RimWorld.QueuedIncident")!;
+        var listType = typeof(List<>).MakeGenericType(entryType);
+        var field = queue.GetField("queuedIncidents", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var input = new List<CodeInstruction>
+        {
+            new(OpCodes.Ldarg_0), new(OpCodes.Ldfld, field), new(OpCodes.Ldarg_1),
+            new(OpCodes.Callvirt, listType.GetProperty("Item")!.GetGetMethod()), new(OpCodes.Stloc_1),
+            new(OpCodes.Ldarg_1), new(OpCodes.Ldc_I4_1), new(OpCodes.Sub), new(OpCodes.Starg_S, (byte)1),
+            new(OpCodes.Ldarg_1), new(OpCodes.Ldc_I4_1), new(OpCodes.Sub), new(OpCodes.Stloc_0), new(OpCodes.Ret),
+        };
+
+        var transpiler = g.Asm.GetType("Multiplayer.Client.AsyncTime.IncidentQueueOwnMapTick")!
+            .GetMethod("Transpiler", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+        var output = ((IEnumerable<CodeInstruction>)transpiler.Invoke(null, [input.ToList(), null])!).ToList();
+
+        Assert.That(output.Select(i => i.opcode), Is.EqualTo(input.Select(i => i.opcode)));
+        Assert.That(g.Errors(), Has.Count.EqualTo(1));
+        Assert.That(g.Errors()[0], Does.Contain("IncidentQueueOwnMapTick"));
+    }
+
+    // ---- Driving the compiled code ----
+
+    private static Assembly? compiled;
+
+    // Compiled and patched once; Harmony patches the stand-in's methods for the whole run
+    private static Assembly Asm
+    {
+        get
+        {
+            if (compiled != null) return compiled;
+            var asm = Compile();
+            new Harmony("tests.queued-incident-turn").PatchAll(asm);
+            return compiled = asm;
+        }
+    }
+
+    private static Probe Fresh()
+    {
+        var probe = new Probe(Asm);
+        probe.Call("Reset");
+        return probe;
+    }
+
+    private sealed class Probe(Assembly asm)
+    {
+        public Assembly Asm => asm;
+
+        public object? Call(string method, params object?[] args) =>
+            asm.GetType("Probe.Game")!.GetMethod(method, BindingFlags.Static | BindingFlags.Public)!.Invoke(null, args);
+
+        public object NewMap(int id, int clock) => Call("NewMap", id, clock)!;
+        public object World() => Call("NewWorld")!;
+        public object Caravan() => Call("NewCaravan")!;
+        public void SetClock(object map, int clock) => Call("SetClock", map, clock);
+        public void Put(string name, object? target, int fireTick, int retry = 0, bool tried = false) =>
+            Call("Put", 1, name, target, fireTick, retry, tried);
+        public void PutIn(int faction, string name, object? target, int fireTick) =>
+            Call("Put", faction, name, target, fireTick, 0, false);
+        public void AddInWorld(string name, object target, int worldClock, int fireTick) =>
+            Call("AddInWorld", name, target, worldClock, fireTick);
+        public void AddInMap(string name, object target, object map, int fireTick) =>
+            Call("AddInMap", name, target, map, fireTick);
+        public List<string> TickMap(object map) => (List<string>)Call("TickMap", map)!;
+        public List<string> TickWorld(int clock) => (List<string>)Call("TickWorld", clock)!;
+        public List<string> Names() => NamesIn(1);
+        public List<string> NamesIn(int faction) => (List<string>)Call("Names", faction)!;
+        public List<int> FireTicks() => (List<int>)Call("FireTicks")!;
+        public List<int> FireTicksIn(int faction) => (List<int>)Call("FireTicksIn", faction)!;
+        public void Load(int marker, int worldClock) => Call("Load", marker, worldClock);
+        public int Marker() => (int)Call("Marker")!;
+        public void PutRetry(int faction, string name, object target, int fireTick, int retry, bool tried) =>
+            Call("Put", faction, name, target, fireTick, retry, tried);
+        public void FireResult(bool result) => Call("FireResult", result);
+        public void RemoveMap(object map) => Call("RemoveMap", map);
+        public void RemoveClient() => Call("RemoveClient");
+        public List<string> Errors() => (List<string>)Call("Errors")!;
+        public void PutWithoutParms(int faction, string name) => Call("PutWithoutParms", faction, name);
+    }
+
+    // Optimized like the game's assembly, so the transpiler sees the same loop shape (a get_Item, a stloc and the
+    // index step ldloc, ldc.i4.1, sub, stloc as in the game's IL of IncidentQueueTick).
+    private static Assembly Compile()
+    {
+        var parse = new CSharpParseOptions(LanguageVersion.Latest);
+        var trees = new[] { File.ReadAllText(ClientSource.File(PatchFile)), StandIns }
+            .Select(text => CSharpSyntaxTree.ParseText(text, parse));
+
+        var frameworkDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        var references = new[]
+            {
+                "System.Private.CoreLib.dll", "System.Runtime.dll", "System.Collections.dll", "System.Linq.dll",
+                "netstandard.dll", "mscorlib.dll", "System.dll", "System.Reflection.Emit.ILGeneration.dll",
+                "System.Reflection.Primitives.dll",
+            }
+            .Select(f => Path.Combine(frameworkDir, f)).Where(File.Exists)
+            .Append(typeof(Harmony).Assembly.Location)
+            .Append(typeof(QueuedIncidentTurn).Assembly.Location)
+            .Select(p => MetadataReference.CreateFromFile(p));
+
+        var compilation = CSharpCompilation.Create("QueuedIncidentTurnUnderTest", trees, references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: OptimizationLevel.Release));
+
+        using var image = new MemoryStream();
+        var emit = compilation.Emit(image);
+        var errors = emit.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.ToString());
+        Assert.That(emit.Success, Is.True, string.Join("\n", errors));
+
+        return Assembly.Load(image.ToArray());
+    }
+
+    // IncidentQueue.IncidentQueueTick, Add and Notify_MapRemoved are the game's (decompile 1.6.4871
+    // RimWorld/IncidentQueue.cs:45-50, :59-90, :92-95). The rest are the members IncidentQueueTurn.cs reads.
+    private const string StandIns =
+        """
+        using System.Collections.Generic;
+
+        namespace Verse
+        {
+            public class Map : RimWorld.IIncidentTarget { public int uniqueID; }
+            public class TickManager { public int TicksGame; }
+
+            // Game.LoadGame's body does not matter here; the patch is a postfix
+            public class Game { public void LoadGame() { } }
+
+            public static class Find
+            {
+                public static TickManager TickManager = new TickManager();
+                public static RimWorld.Storyteller Storyteller;
+                public static List<Map> Maps = new List<Map>();
+            }
+
+            public static class Rand
+            {
+                public static int RangeSeeded(int min, int max, int seed) => min + (int)((uint)seed % (uint)(max - min));
+            }
+
+            public static class Log
+            {
+                public static List<string> errors = new List<string>();
+                public static void Error(string text) => errors.Add(text);
+                public static List<string> messages = new List<string>();
+                public static void Message(string text) => messages.Add(text);
+            }
+        }
+
+        namespace RimWorld
+        {
+            public interface IIncidentTarget { }
+            public class IncidentParms { public IIncidentTarget target; }
+            public class FiringIncident { public string name; public IncidentParms parms; }
+
+            public class QueuedIncident
+            {
+                public FiringIncident firingInc;
+                public int fireTick = -1;
+                public int retryDurationTicks;
+                public bool triedToFire;
+
+                public int FireTick => fireTick;
+                public FiringIncident FiringIncident => firingInc;
+                public int RetryDurationTicks => retryDurationTicks;
+                public bool TriedToFire => triedToFire;
+                public void Notify_TriedToFire() { triedToFire = true; }
+            }
+
+            public class Storyteller
+            {
+                public IncidentQueue incidentQueue = new IncidentQueue();
+                public static List<string> fired = new List<string>();
+                public static bool result = true;
+
+                public bool TryFire(FiringIncident fi, bool queued = false)
+                {
+                    fired.Add(fi.name + "@" + Verse.Find.TickManager.TicksGame);
+                    return result;
+                }
+            }
+
+            public class IncidentQueue
+            {
+                // Public as in the publicized assembly the client compiles against
+                public List<QueuedIncident> queuedIncidents = new List<QueuedIncident>();
+
+                public List<QueuedIncident> Entries => queuedIncidents;
+
+                public bool Add(QueuedIncident qi)
+                {
+                    queuedIncidents.Add(qi);
+                    queuedIncidents.Sort((QueuedIncident a, QueuedIncident b) => a.FireTick.CompareTo(b.FireTick));
+                    return true;
+                }
+
+                public void IncidentQueueTick()
+                {
+                    for (int num = queuedIncidents.Count - 1; num >= 0; num--)
+                    {
+                        QueuedIncident queuedIncident = queuedIncidents[num];
+                        if (!queuedIncident.TriedToFire)
+                        {
+                            if (queuedIncident.FireTick <= Verse.Find.TickManager.TicksGame)
+                            {
+                                bool flag = Verse.Find.Storyteller.TryFire(queuedIncident.FiringIncident, queued: true);
+                                queuedIncident.Notify_TriedToFire();
+                                if (flag || queuedIncident.RetryDurationTicks == 0)
+                                {
+                                    queuedIncidents.Remove(queuedIncident);
+                                }
+                            }
+                        }
+                        else if (queuedIncident.FireTick + queuedIncident.RetryDurationTicks <= Verse.Find.TickManager.TicksGame)
+                        {
+                            queuedIncidents.Remove(queuedIncident);
+                        }
+                        else if (Verse.Find.TickManager.TicksGame % 833 == Verse.Rand.RangeSeeded(0, 833, queuedIncident.FireTick))
+                        {
+                            bool flag2 = Verse.Find.Storyteller.TryFire(queuedIncident.FiringIncident, queued: true);
+                            queuedIncident.Notify_TriedToFire();
+                            if (flag2)
+                            {
+                                queuedIncidents.Remove(queuedIncident);
+                            }
+                        }
+                    }
+                }
+
+                public void Notify_MapRemoved(Verse.Map map)
+                {
+                    queuedIncidents.RemoveAll((QueuedIncident x) => x.FiringIncident.parms.target == map);
+                }
+            }
+        }
+
+        namespace Multiplayer.Client
+        {
+            public static class Multiplayer
+            {
+                public static object Client;
+                public static MultiplayerGame game;
+            }
+
+            public class MultiplayerGame
+            {
+                public MultiplayerWorldComp worldComp = new MultiplayerWorldComp();
+                public Comp.MultiplayerGameComp gameComp = new Comp.MultiplayerGameComp();
+                public AsyncTime.AsyncWorldTimeComp asyncWorldTimeComp = new AsyncTime.AsyncWorldTimeComp();
+            }
+
+            public class MultiplayerWorldComp
+            {
+                public SortedDictionary<int, FactionWorldData> factionData = new SortedDictionary<int, FactionWorldData>();
+            }
+
+            public class FactionWorldData { public int factionId; public RimWorld.Storyteller storyteller; }
+
+            public class AsyncTimeComp
+            {
+                public static Verse.Map tickingMap;
+                public Verse.Map map;
+                public int mapTicks;
+            }
+
+            public static class Extensions
+            {
+                public static List<AsyncTimeComp> comps = new List<AsyncTimeComp>();
+
+                public static AsyncTimeComp AsyncTime(this Verse.Map map)
+                {
+                    foreach (var comp in comps)
+                        if (comp.map == map) return comp;
+                    return null;
+                }
+            }
+        }
+
+        namespace Multiplayer.Client.Comp
+        {
+            public class MultiplayerGameComp
+            {
+                public const int IncidentQueueClocksNow = 1;
+                public int incidentQueueClocks = IncidentQueueClocksNow;
+            }
+        }
+
+        namespace Multiplayer.Client.AsyncTime
+        {
+            public class AsyncWorldTimeComp { public static bool tickingWorld; public int worldTicks; }
+        }
+
+        namespace Probe
+        {
+            using global::Multiplayer.Client;
+            using global::Multiplayer.Client.AsyncTime;
+            using RimWorld;
+            using Verse;
+
+            public class World : IIncidentTarget { }
+            public class Caravan : IIncidentTarget { }
+
+            public static class Game
+            {
+                // Faction 1 is installed (Find.Storyteller), 2 is another player faction, 3 the spectator
+                public static void Reset()
+                {
+                    global::Multiplayer.Client.Multiplayer.Client = new object();
+                    global::Multiplayer.Client.Multiplayer.game = new MultiplayerGame();
+                    for (var id = 1; id <= 3; id++)
+                        global::Multiplayer.Client.Multiplayer.game.worldComp.factionData[id] =
+                            new FactionWorldData { factionId = id, storyteller = new Storyteller() };
+                    Find.Storyteller = global::Multiplayer.Client.Multiplayer.game.worldComp.factionData[1].storyteller;
+                    Find.TickManager.TicksGame = 0;
+                    AsyncTimeComp.tickingMap = null;
+                    AsyncWorldTimeComp.tickingWorld = false;
+                    Extensions.comps.Clear();
+                    Find.Maps.Clear();
+                    Storyteller.fired.Clear();
+                    Storyteller.result = true;
+                    Log.errors.Clear();
+                }
+
+                private static IncidentQueue Queue(int faction) =>
+                    global::Multiplayer.Client.Multiplayer.game.worldComp.factionData[faction].storyteller.incidentQueue;
+
+                public static void RemoveClient() => global::Multiplayer.Client.Multiplayer.Client = null;
+                public static void FireResult(bool result) => Storyteller.result = result;
+
+                public static Map NewMap(int id, int clock)
+                {
+                    var map = new Map { uniqueID = id };
+                    Extensions.comps.Add(new AsyncTimeComp { map = map, mapTicks = clock });
+                    Find.Maps.Add(map);
+                    return map;
+                }
+
+                public static void SetClock(Map map, int clock) => map.AsyncTime().mapTicks = clock;
+                public static World NewWorld() => new World();
+                public static Caravan NewCaravan() => new Caravan();
+
+                private static QueuedIncident Entry(string name, IIncidentTarget target, int fireTick) =>
+                    new QueuedIncident
+                    {
+                        firingInc = new FiringIncident { name = name, parms = new IncidentParms { target = target } },
+                        fireTick = fireTick,
+                    };
+
+                // Straight into the list, past Add: the entry as a save holds it
+                public static void Put(int faction, string name, IIncidentTarget target, int fireTick, int retry, bool tried)
+                {
+                    var entry = Entry(name, target, fireTick);
+                    entry.retryDurationTicks = retry;
+                    entry.triedToFire = tried;
+                    var list = Queue(faction).Entries;
+                    list.Add(entry);
+                    list.Sort((a, b) => a.FireTick.CompareTo(b.FireTick));
+                }
+
+                public static void AddInWorld(string name, IIncidentTarget target, int worldClock, int fireTick)
+                {
+                    AsyncWorldTimeComp.tickingWorld = true;
+                    Find.TickManager.TicksGame = worldClock;
+                    try { Find.Storyteller.incidentQueue.Add(Entry(name, target, fireTick)); }
+                    finally { AsyncWorldTimeComp.tickingWorld = false; }
+                }
+
+                public static void AddInMap(string name, IIncidentTarget target, Map ticking, int fireTick)
+                {
+                    AsyncTimeComp.tickingMap = ticking;
+                    Find.TickManager.TicksGame = ticking.AsyncTime().mapTicks;
+                    try { Find.Storyteller.incidentQueue.Add(Entry(name, target, fireTick)); }
+                    finally { AsyncTimeComp.tickingMap = null; }
+                }
+
+                public static List<string> TickMap(Map map)
+                {
+                    Storyteller.fired.Clear();
+                    AsyncTimeComp.tickingMap = map;
+                    Find.TickManager.TicksGame = map.AsyncTime().mapTicks;
+                    try { Find.Storyteller.incidentQueue.IncidentQueueTick(); }
+                    finally { AsyncTimeComp.tickingMap = null; }
+                    return new List<string>(Storyteller.fired);
+                }
+
+                public static List<string> TickWorld(int clock)
+                {
+                    Storyteller.fired.Clear();
+                    AsyncWorldTimeComp.tickingWorld = true;
+                    Find.TickManager.TicksGame = clock;
+                    try { Find.Storyteller.incidentQueue.IncidentQueueTick(); }
+                    finally { AsyncWorldTimeComp.tickingWorld = false; }
+                    return new List<string>(Storyteller.fired);
+                }
+
+                // As MapDeiniter does: the installed storyteller's queue is told, then the map's time comp goes
+                public static void RemoveMap(Map map)
+                {
+                    Find.Storyteller.incidentQueue.Notify_MapRemoved(map);
+                    Extensions.comps.RemoveAll(c => c.map == map);
+                    Find.Maps.Remove(map);
+                }
+
+                // A load: the saved marker and world clock as Scribe left them, then Game.LoadGame and its postfix
+                public static void Load(int marker, int worldClock)
+                {
+                    global::Multiplayer.Client.Multiplayer.game.gameComp.incidentQueueClocks = marker;
+                    global::Multiplayer.Client.Multiplayer.game.asyncWorldTimeComp.worldTicks = worldClock;
+                    new Verse.Game().LoadGame();
+                }
+
+                public static int Marker() => global::Multiplayer.Client.Multiplayer.game.gameComp.incidentQueueClocks;
+
+                public static List<int> FireTicksIn(int faction)
+                {
+                    var ticks = new List<int>();
+                    foreach (var entry in Queue(faction).Entries) ticks.Add(entry.FireTick);
+                    return ticks;
+                }
+
+                // Add(def, fireTick) allows parms = null (decompile IncidentQueue.cs:52-57)
+                public static void PutWithoutParms(int faction, string name)
+                {
+                    var entry = new QueuedIncident { firingInc = new FiringIncident { name = name }, fireTick = 100 };
+                    Queue(faction).Entries.Add(entry);
+                }
+
+                public static List<string> Names(int faction)
+                {
+                    var names = new List<string>();
+                    foreach (var entry in Queue(faction).Entries) names.Add(entry.FiringIncident.name);
+                    return names;
+                }
+
+                public static List<int> FireTicks()
+                {
+                    var ticks = new List<int>();
+                    foreach (var entry in Find.Storyteller.incidentQueue.Entries) ticks.Add(entry.FireTick);
+                    return ticks;
+                }
+
+                public static List<string> Errors() => new List<string>(Log.errors);
+            }
+        }
+        """;
+}

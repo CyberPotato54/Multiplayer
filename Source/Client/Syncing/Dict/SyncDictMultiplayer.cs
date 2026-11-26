@@ -115,6 +115,12 @@ namespace Multiplayer.Client
                 },
                 (ByteReader _) => Multiplayer.GameComp
             },
+            {
+                // The target of the visit link's intent methods (Task 24): the world's one record.
+                (ByteWriter _, VisitLinkComp _) => {
+                },
+                (ByteReader _) => Multiplayer.WorldComp.visitLinks
+            },
             #endregion
 
             #region Multiplayer ScheduledCommand

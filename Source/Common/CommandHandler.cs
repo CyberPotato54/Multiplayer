@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using Multiplayer.Common.Networking.Packet;
 
@@ -10,6 +11,23 @@ namespace Multiplayer.Common
 
         public int SentCmds { get; private set; }
 
+        // On a standalone server, how many map ids that are neither the world nor a map in the last join point's save
+        // may receive commands until the next join point.
+        public const int MaxUnsavedMapIds = 16;
+
+        // On a standalone server, how many new map ids one account may introduce between two join points.
+        public const int MaxNewMapIdsPerAccount = 4;
+
+        // The per-account counts and the players who had R38, valid for the command log object they were counted
+        // under: a join point replaces worldData.mapCmds and a load builds a new one.
+        private object? shareOwner;
+        private readonly Dictionary<string, int> newIdsPerAccount = new();
+        private readonly HashSet<int> refusalNoticed = new();
+
+        // The most data a command can carry and still be relayed in one Server_Command packet, whose fields before the
+        // data take 17 bytes (type, ticks, faction, map and player).
+        public const int MaxRelayedDataLength = ConnectionBase.MaxSinglePacketSize - 17;
+
         public CommandHandler(MultiplayerServer server)
         {
             this.server = server;
@@ -17,6 +35,8 @@ namespace Multiplayer.Common
 
         public void Send(CommandType cmdType, int factionId, int mapId, byte[] data, ServerPlayer? sourcePlayer = null, ServerPlayer? fauxSource = null)
         {
+            server.CheckServerThread();
+
             // policy
             if (sourcePlayer != null)
             {
@@ -27,14 +47,38 @@ namespace Multiplayer.Common
                     return;
 
                 bool hostOnly = cmdType == CommandType.Sync && server.InitData!.HostOnlySyncCmds.Contains(BitConverter.ToInt32(data, 0));
-                if (hostOnly && !sourcePlayer.IsHost)
+                if (hostOnly && !sourcePlayer.IsAdmin)
                     return;
 
-                if (cmdType is CommandType.MapTimeSpeed or CommandType.GlobalTimeSpeed &&
-                    server.settings.timeControl == TimeControl.HostOnly &&
-                    !sourcePlayer.IsHost &&
-                    server.PlayingPlayers.Any(p => p.IsHost))
+                if (cmdType is CommandType.MapTimeSpeed or CommandType.GlobalTimeSpeed or CommandType.TimeSpeedVote &&
+                    !TimeControlPolicy.Allows(server, sourcePlayer, cmdType, mapId, data, out var denial))
+                {
+                    if (server.IsStandaloneServer)
+                        TimeControlPolicy.Refuse(server, sourcePlayer, cmdType, mapId, denial, data);
                     return;
+                }
+
+                // Every map id gets its own command file on a standalone server, rewritten at every save, so a player
+                // cannot make up map ids without limit. A refused command is neither stored nor relayed.
+                if (server.IsStandaloneServer && !AcceptsMapId(mapId, sourcePlayer))
+                {
+                    if (mapId >= 0 && refusalNoticed.Add(sourcePlayer.id))
+                        sourcePlayer.SendMsg(LagTexts.NewMapRefused(mapId));
+                    if (!sourcePlayer.mapIdRefusalLogged)
+                    {
+                        sourcePlayer.mapIdRefusalLogged = true;
+                        ServerLog.Error($"Refused a command from {sourcePlayer.Username} for map {mapId}: the server " +
+                                        "does not hold that map and takes no more new map ids before the next join " +
+                                        "point. Later refusals for this player are not logged.");
+                    }
+                    return;
+                }
+
+                // A command too big to relay would be stored, reach no player and still be replayed by every later
+                // joiner. It is refused before it is stored, and its sender is dropped as for a malformed packet.
+                if (server.IsStandaloneServer && data.Length > MaxRelayedDataLength)
+                    throw new PacketReadException($"Command {cmdType} with {data.Length} bytes of data is too big " +
+                                                  $"to relay (at most {MaxRelayedDataLength})");
             }
 
             var cmd = new ScheduledCommand(
@@ -43,7 +87,10 @@ namespace Multiplayer.Common
                 factionId,
                 mapId,
                 sourcePlayer?.id ?? fauxSource?.id ?? ScheduledCommand.NoPlayer,
-                data);
+                data)
+            {
+                order = NextOrder()
+            };
             byte[] toSave = ScheduledCommand.Serialize(cmd);
 
             // todo cull target players if not global
@@ -67,6 +114,36 @@ namespace Multiplayer.Common
             SentCmds++;
         }
 
+        // The send position of the next stored command (ScheduledCommand.order). It only grows. When the log object
+        // changes (a join point swaps in tmpMapCmds, a load fills a new one) or after ContinueOrderAfterLoad, it is
+        // raised past the newest position the log holds: a server that loads stored command files starts at 0 and
+        // must continue after them. Each list is in send order, so its last command holds its newest position.
+        private object? orderOwner;
+        private long nextOrder;
+
+        private long NextOrder()
+        {
+            var log = server.worldData.mapCmds;
+            if (!ReferenceEquals(orderOwner, log))
+            {
+                orderOwner = log;
+                foreach (var list in log.Values)
+                    if (list.Count > 0)
+                        nextOrder = Math.Max(nextOrder, OrderOf(list[list.Count - 1]) + 1);
+            }
+
+            return nextOrder++;
+        }
+
+        private static long OrderOf(byte[] stored)
+        {
+            try { return ScheduledCommand.Deserialize(new ByteReader(stored)).order; }
+            catch (Exception) { return ScheduledCommand.NoOrder; }
+        }
+
+        /// <summary>StandalonePersistence.LoadInto fills the log in place; the next command continues after it.</summary>
+        public void ContinueOrderAfterLoad() => orderOwner = null;
+
         public void PauseAll()
         {
             if (server.settings.timeControl == TimeControl.LowestWins)
@@ -85,11 +162,45 @@ namespace Multiplayer.Common
                 );
         }
 
+        // The world; a map in the last join point's save; a map id that already has commands (a map created since the
+        // last join point, also one restored from its command file after a restart); or a new map id while fewer than
+        // MaxUnsavedMapIds such ids have commands and the sender's account has introduced fewer than
+        // MaxNewMapIdsPerAccount since the last join point. A join point resets both counts, as it replaces mapData and
+        // mapCmds.
+        private bool AcceptsMapId(int mapId, ServerPlayer source)
+        {
+            var world = server.worldData;
+            if (!ReferenceEquals(shareOwner, world.mapCmds))
+            {
+                shareOwner = world.mapCmds;
+                newIdsPerAccount.Clear();
+                refusalNoticed.Clear();
+            }
+
+            if (mapId == ScheduledCommand.Global) return true;
+            if (mapId < 0) return false;
+            if (IsKnownMapId(mapId)) return true;
+            if (world.mapCmds.Keys.Count(k => k != ScheduledCommand.Global && !world.mapData.ContainsKey(k)) >=
+                MaxUnsavedMapIds)
+                return false;
+            var account = JoinPointRequestLimiter.IssuerKey(source);
+            newIdsPerAccount.TryGetValue(account, out var used);
+            if (used >= MaxNewMapIdsPerAccount) return false;
+            newIdsPerAccount[account] = used + 1;
+            ServerLog.Detail(LagTexts.L424(source.Username, mapId));
+            return true;
+        }
+
+        /// <summary>The world, a map in the last join point's save, or a map id that has a command list.</summary>
+        public bool IsKnownMapId(int mapId) =>
+            mapId == ScheduledCommand.Global || server.worldData.mapData.ContainsKey(mapId) ||
+            server.worldData.mapCmds.ContainsKey(mapId);
+
         public bool CanUseDevMode(ServerPlayer player) =>
             server.settings.debugMode && server.settings.devModeScope switch
             {
                 DevModeScope.Everyone => true,
-                DevModeScope.HostOnly => player.IsHost
+                DevModeScope.HostOnly => player.IsAdmin
             };
     }
 }

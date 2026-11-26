@@ -66,6 +66,11 @@
     <PathMap>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)'))=$(AssemblyName)/</PathMap>
   </PropertyGroup>
 
+  <!-- Content files from NuGet packages (Krafs.Publicizer) would put the builder's home path into the pdb. -->
+  <PropertyGroup Label="Normalise NuGet file locations" Condition="'$(NuGetPackageRoot)' != ''">
+    <PathMap>$(PathMap),$([System.IO.Path]::GetFullPath('$(NuGetPackageRoot)'))=nuget/</PathMap>
+  </PropertyGroup>
+
   <Target Name="CopyToRimworld" AfterTargets="Build">
     <Copy SourceFiles="bin\Multiplayer.dll" DestinationFiles="$(ModOutputPath)\AssembliesCustom\Multiplayer.dll" />
     <Copy SourceFiles="bin\Multiplayer.pdb" DestinationFiles="$(ModOutputPath)\AssembliesCustom\Multiplayer.pdb" />
@@ -77,6 +82,10 @@
     </ItemGroup>
 
     <Copy SourceFiles="@(CopyToRimworld_ItemsToCopy)" DestinationFolder="$(ModOutputPath)\Assemblies\" />
+
+    <!-- Builds up to the first upload (0.1.0+135baeb) copied the NuGet System.IO.Compression here. The mod now uses
+         the game's own, and a stale copy in the mod folder would be loaded in its place. -->
+    <Delete Files="$(ModOutputPath)\Assemblies\System.IO.Compression.dll" />
   </Target>
 
   <Import Project="PersonalDefinitions.targets" Condition="exists('PersonalDefinitions.targets')" />

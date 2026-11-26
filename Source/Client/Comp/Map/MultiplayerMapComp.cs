@@ -25,6 +25,7 @@ namespace Multiplayer.Client
         public SessionManager sessionManager;
         public List<PersistentDialog> mapDialogs = new();
         public int autosaveCounter;
+        public int lastSightstealerNotifiedTick = -99999;
 
         // for SaveCompression
         public List<Thing> tempLoadedThings;
@@ -168,6 +169,8 @@ namespace Multiplayer.Client
             Scribe_Collections.Look(ref mapDialogs, "mapDialogs", LookMode.Deep, map);
             if (Scribe.mode == LoadSaveMode.LoadingVars && mapDialogs == null)
                 mapDialogs = new List<PersistentDialog>();
+
+            Scribe_Values.Look(ref lastSightstealerNotifiedTick, "lastSightstealerNotifiedTick", -99999);
 
             ExposeFactionData();
             ExposeCustomFactionData();

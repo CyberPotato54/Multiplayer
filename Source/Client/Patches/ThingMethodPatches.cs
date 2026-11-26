@@ -43,6 +43,22 @@ namespace Multiplayer.Client
         }
     }
 
+    // A pawn that a synced command deep-loads while the game is Playing (FactionCreator.SendPawn) is read with its
+    // hediffs before Hediff.pawn is set (HediffSet.ExposeData sets it in the ResolvingCrossRefs pass). Reading the
+    // need's MaxLevel during that load reads the stat, which reads each hediff's stage, which reads Need and throws on
+    // the null pawn. Vanilla never hits this because it loads pawns only before the game is Playing.
+    [HarmonyPatch(typeof(Hediff_Addiction), nameof(Hediff_Addiction.Need), MethodType.Getter)]
+    public static class AddictionNeedWhileLoadingPatch
+    {
+        static bool Prefix(Hediff_Addiction __instance, ref Need_Chemical __result)
+        {
+            if (__instance.pawn != null) return true;
+
+            __result = null;
+            return false;
+        }
+    }
+
     [HarmonyPatch(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.StartJob))]
     public static class JobTrackerStart
     {

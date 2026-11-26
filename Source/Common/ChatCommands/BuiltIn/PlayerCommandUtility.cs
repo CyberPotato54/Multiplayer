@@ -7,6 +7,9 @@ internal static class PlayerCommandUtility
         if (player.IsHost)
             return "host";
 
+        if (player.IsAdmin)
+            return "admin";
+
         return player.IsArbiter ? "arbiter" : "player";
     }
 }

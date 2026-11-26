@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using JetBrains.Annotations;
 using Multiplayer.API;
+using Multiplayer.Client.Patches;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
 using Multiplayer.Common.Networking.Packet;
 using RimWorld;
 using RimWorld.Planet;
@@ -44,19 +46,30 @@ public static class FactionCreator
     {
         var executingOnlyOnIssuer = TickPatch.currentExecutingCmdIssuedBySelf;
 
+        // The command runs under its issuer's faction, the same faction on every PC. The long event below runs after
+        // the command has ended, outside any tick, where each PC has its own faction and that faction's world data
+        // (research, story watcher, history). So the creation pushes each faction with its world data
+        // (MpScope.PushFaction): the issuer's faction while it prepares and makes the new faction, then the new faction
+        // while it generates the map and starts the colony (A157; design-sync 2a step 2).
+        var issuerFaction = Faction.OfPlayer;
+
         LongEventHandler.QueueLongEvent(() =>
         {
             var scenario = creationData.scenarioDef?.scenario ?? Current.Game.Scenario;
             Map newMap = null;
+            Faction newFaction;
 
-            PrepareGameInitData(playerId, scenario, executingOnlyOnIssuer, creationData.startingPossessions);
+            using (MpScope.PushFaction(issuerFaction))
+            {
+                PrepareGameInitData(playerId, scenario, executingOnlyOnIssuer, creationData.startingPossessions);
 
-            var newFaction = NewFactionWithIdeo(
-                creationData.factionName,
-                creationData.factionColor,
-                scenario.playerFaction.factionDef,
-                creationData.chooseIdeoInfo
-            );
+                newFaction = NewFactionWithIdeo(
+                    creationData.factionName,
+                    creationData.factionColor,
+                    scenario.playerFaction.factionDef,
+                    creationData.chooseIdeoInfo
+                );
+            }
 
             if (creationData.generateMap)
                 using (MpScope.PushFaction(newFaction))
@@ -64,7 +77,8 @@ public static class FactionCreator
                     foreach (var pawn in StartingPawnUtility.StartingAndOptionalPawns)
                         pawn.ideo.SetIdeo(newFaction.ideos.PrimaryIdeo);
 
-                    newMap = GenerateNewMap(creationData.startingTile, scenario, creationData.setupNextMapFromTickZero);
+                    newMap = GenerateNewMap(creationData.startingTile, scenario, creationData.setupNextMapFromTickZero,
+                        creationData.mapSize);
                 }
 
             foreach (Map map in Find.Maps)
@@ -76,6 +90,9 @@ public static class FactionCreator
 
             if (executingOnlyOnIssuer)
             {
+                // Runs on the issuer only: e.g. archived dialogs take unique ids
+                using var localOnly = LocalOnlyScope.Enter();
+
                 ClearPortraitCacheFromPawnConfigPage();
 
                 Current.Game.CurrentMap = newMap;
@@ -86,6 +103,9 @@ public static class FactionCreator
 
                 // todo setting faction of self
                 Multiplayer.Client.Send(new ClientSetFactionPacket(Multiplayer.session.playerId, newFaction.loadID));
+                // The server's world gets the colony only through a join point. The set-faction packet goes first on
+                // the same connection, so the server can match the request to it.
+                Autosaving.SendCreatedRequest();
             }
         }, "GeneratingMap", doAsynchronously: true, GameAndMapInitExceptionHandlers.ErrorWhileGeneratingMap);
     }
@@ -101,13 +121,28 @@ public static class FactionCreator
         // need to be executed by all players in the game.
         var onlyVisualScenParts = new HashSet<Type>() { typeof(ScenPart_GameStartDialog) };
 
-        PostGameStart(scenario, onlyVisualScenParts);
+        // Only the creating PC runs these parts. ScenPart_GameStartDialog makes an ArchivedDialog, which takes an id
+        // from the shared counter and is archived in the current history. With local ids the dialog takes a negative
+        // id and ArchiveAddPatch keeps it out of the archive, so the game start dialog stays on screen only (A157).
+        var prevLocalIds = UniqueIdsPatch.useLocalIdsOverride;
+        UniqueIdsPatch.useLocalIdsOverride = true;
+        try
+        {
+            PostGameStart(scenario, onlyVisualScenParts);
+        }
+        finally
+        {
+            UniqueIdsPatch.useLocalIdsOverride = prevLocalIds;
+        }
 
         CameraJumper.TryJump(MapGenerator.playerStartSpotInt, generatedMap);
     }
 
-    private static Map GenerateNewMap(PlanetTile tile, Scenario scenario, bool setupNextMapFromTickZero)
+    private static Map GenerateNewMap(PlanetTile tile, Scenario scenario, bool setupNextMapFromTickZero, int size)
     {
+        // The size travels in the command; the command decides an out-of-range size alike on every PC (design-sync 2c).
+        var mapSize = MapSizeRules.InCommand(size);
+
         // This has to be null, otherwise, during map generation, Faction.OfPlayer returns it which breaks FactionContext
         Find.GameInitData.playerFaction = null;
         Find.GameInitData.PrepForMapGen();
@@ -135,7 +170,7 @@ public static class FactionCreator
         {
             Map map = GetOrGenerateMapUtility.GetOrGenerateMap(
                 tile,
-                new IntVec3(250, 1, 250),
+                new IntVec3(mapSize, 1, mapSize),
                 null
             );
 
@@ -179,7 +214,9 @@ public static class FactionCreator
 
     private static void PrepareGameInitData(int sessionId, Scenario scenario, bool self, List<ThingDefCount> startingPossessions)
     {
-        if (!self)
+        // The creating client keeps the InitData its pages made, unless a join point reloaded its game between the
+        // click and this command (audit R6): then it builds the one every other client builds.
+        if (!self || Current.Game.InitData == null)
         {
             Current.Game.InitData = new GameInitData()
             {
@@ -229,7 +266,7 @@ public static class FactionCreator
         }
         else
         {
-            var newIdeo = GenerateIdeo(chooseIdeoInfo);
+            var newIdeo = GenerateIdeo(def, chooseIdeoInfo);
             faction.ideos.SetPrimary(newIdeo);
             Find.IdeoManager.Add(newIdeo);
         }
@@ -237,7 +274,7 @@ public static class FactionCreator
         foreach (Faction other in Find.FactionManager.AllFactionsListForReading)
             faction.TryMakeInitialRelationsWith(other);
 
-        Find.FactionManager.Add(faction);
+        Find.FactionManager.AddKeepingOfPlayer(faction);
 
         var newWorldFactionData = FactionWorldData.New(faction.loadID);
         Multiplayer.WorldComp.factionData[faction.loadID] = newWorldFactionData;
@@ -254,19 +291,44 @@ public static class FactionCreator
         return faction;
     }
 
-    private static Ideo GenerateIdeo(IdeologyData chooseIdeoInfo)
+    // The new faction's def decides the structures a Random structure draws from and the culture of the ideoligion,
+    // the same def on every client. It is the def of the scenario the command carries, so a tribal start gets a tribal
+    // culture (design-sync 2a step 3).
+    // The generation picks the icon and colour inside this long event's random state (SeedIdeoIconInLongEvents, A178).
+    // The hidden rituals and the style frequencies the generation leaves out are added by each client's first load of
+    // the world (Ideo.ExposeData, IdeoStyleTracker.ExposeData). That load draws from SeedGameLoad's Rand.Seed = 1 and
+    // the saved id counters, so every client adds the same.
+    private static Ideo GenerateIdeo(FactionDef def, IdeologyData chooseIdeoInfo)
     {
-        List<MemeDef> list = chooseIdeoInfo.SelectedIdeo.memes.ToList();
+        List<MemeDef> list = PresetMemes(chooseIdeoInfo.SelectedIdeo.memes, chooseIdeoInfo.SelectedStructure, def);
 
-        if (chooseIdeoInfo.SelectedStructure != null)
-            list.Add(chooseIdeoInfo.SelectedStructure);
-        else if (DefDatabase<MemeDef>.AllDefsListForReading.Where(m => m.category == MemeCategory.Structure && IdeoUtility.IsMemeAllowedFor(m, Find.Scenario.playerFaction.factionDef)).TryRandomElement(out var result))
-            list.Add(result);
-
-        Ideo ideo = IdeoGenerator.GenerateIdeo(new IdeoGenerationParms(Find.FactionManager.OfPlayer.def, forceNoExpansionIdeo: false, null, null, list, chooseIdeoInfo.SelectedIdeo.classicPlus, forceNoWeaponPreference: true));
+        Ideo ideo = IdeoGenerator.GenerateIdeo(new IdeoGenerationParms(def, forceNoExpansionIdeo: false, null, null, list,
+            chooseIdeoInfo.SelectedIdeo.classicPlus, forceNoWeaponPreference: true));
         new Page_ChooseIdeoPreset { selectedStyles = chooseIdeoInfo.SelectedStyles }.ApplySelectedStylesToIdeo(ideo);
 
         return ideo;
+    }
+
+    // The preset's memes with one structure (RI-1). Same rule as vanilla Page_ChooseIdeoPreset.DoPreset (decompile
+    // :533-546), with the new faction's def: a chosen structure replaces the preset's own, and Random draws a structure
+    // only when the preset has none (Void Followers carries Structure_Archist). A preset without a structure draws as
+    // before. The preset's list is not changed.
+    internal static List<MemeDef> PresetMemes(List<MemeDef> presetMemes, MemeDef selectedStructure, FactionDef def)
+    {
+        var list = presetMemes.ToList();
+
+        if (selectedStructure != null)
+        {
+            list.RemoveAll(m => m.category == MemeCategory.Structure);
+            list.Add(selectedStructure);
+        }
+        else if (!list.Any(m => m.category == MemeCategory.Structure) &&
+                 DefDatabase<MemeDef>.AllDefsListForReading
+                     .Where(m => m.category == MemeCategory.Structure && IdeoUtility.IsMemeAllowedFor(m, def))
+                     .TryRandomElement(out var result))
+            list.Add(result);
+
+        return list;
     }
 
     public static int GetStartingPawnsCountForScenario(Scenario scenario)
@@ -294,4 +356,5 @@ public record FactionCreationData : ISyncSimple
     public bool generateMap;
     public List<ThingDefCount> startingPossessions;
     public bool setupNextMapFromTickZero;
+    public int mapSize;
 }

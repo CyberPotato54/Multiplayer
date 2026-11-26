@@ -34,16 +34,20 @@ public class ReplayInfo
             OmitXmlDeclaration = true
         };
         using var writer = XmlWriter.Create(stream, settings);
-        GetSerializer().Serialize(writer, info, ns);
+        Serializer.Value.Serialize(writer, info, ns);
         return stream.ToArray();
     }
 
     public static ReplayInfo Read(byte[] xml)
     {
-        return (ReplayInfo)GetSerializer().Deserialize(new MemoryStream(xml))!;
+        return (ReplayInfo)Serializer.Value.Deserialize(new MemoryStream(xml))!;
     }
 
-    private static XmlSerializer GetSerializer()
+    // A serializer made with attribute overrides generates an assembly each time it is constructed, and the runtime
+    // neither caches nor unloads it. One instance serves every call; its Serialize and Deserialize are thread safe.
+    private static readonly System.Lazy<XmlSerializer> Serializer = new(CreateSerializer);
+
+    private static XmlSerializer CreateSerializer()
     {
         var overrides = new XmlAttributeOverrides();
 

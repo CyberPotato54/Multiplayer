@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Multiplayer.Client.DebugUi;
 using Multiplayer.Client.Desyncs;
 using Multiplayer.Client.Networking;
+using Multiplayer.Client.Saving;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using UnityEngine;
@@ -18,13 +19,14 @@ namespace Multiplayer.Client
 
         public void Update()
         {
-            // Changing scene
-            if (LongEventHandler.currentEvent is { levelToLoad: not null })
+            // Changing scene, or about to (SceneChangeEvents)
+            if (LongEventHandler.currentEvent is { levelToLoad: not null } || SceneChangeEvents.IsCurrent)
                 return;
 
             MpInput.Update();
             queue.RunQueue(Log.Error);
             RunScheduled();
+            QuitSave.Update();
 
             if (SteamManager.Initialized)
                 SteamIntegration.UpdateRichPresence();
@@ -60,10 +62,26 @@ namespace Multiplayer.Client
             }
         }
 
-        public void OnApplicationQuit()
+        // Unity 2022.3 sends MonoBehaviour.OnApplicationQuit even when Application.wantsToQuit returned false (Unity
+        // UUM-32027). The quit gate refuses a quit to show the leave list or to run the quit save, and the session must
+        // live on for both. Unity raises Application.quitting only when the quit goes on, so the session stops there.
+        public void Awake()
         {
-            JittedMethods.OnApplicationQuit();
-            Multiplayer.StopMultiplayer();
+            Application.quitting += OnQuitting;
+        }
+
+        // Unity calls the quitting handlers with no catch of its own, so a throw here would skip the handlers after it.
+        private static void OnQuitting()
+        {
+            try
+            {
+                JittedMethods.OnApplicationQuit();
+                Multiplayer.StopMultiplayer();
+            }
+            catch (Exception e)
+            {
+                Log.Error($"Stopping multiplayer on quit failed: {e}");
+            }
         }
 
         private static void RunScheduled()

@@ -7,7 +7,8 @@ public class JoinPointCommand : ChatCommand
 {
     public override void Execute(ChatCommandContext context)
     {
-        if (!Server.worldData.TryStartJoinPointCreation(true, sourcePlayer: context.Source as ServerPlayer))
+        if (!Server.worldData.TryStartJoinPointCreation(true, sourcePlayer: context.Source as ServerPlayer,
+                cause: JoinPointCauses.Command))
             context.Source.SendMsg("Join point creation already in progress.");
     }
 }

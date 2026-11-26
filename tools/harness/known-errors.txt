@@ -1,0 +1,16 @@
+# Errors known to be harmless, one per line: <scope> | <why> | <regex>
+# Scope: batch, windowed, any (both instance modes) or server. The regex is matched against the first line of an
+# error, with the instance's save data folder written as <data>. A person reviews every addition.
+# A scope may carry one modifier after a comma: "batch, one-sided". Such an entry may appear on one instance only; the
+# error rule does not count it as one-sided. A person adds the modifier only for an error whose cause is local to the
+# instance that logs it.
+# Never add a pattern for: Exception during ticking, Map cmd exception, World cmd exception, !!! Tickable of.
+batch | The null graphics device makes the texture atlas fail after loading (probe: about 1,900 per start). | ^Could not execute post-long-event action\. Exception: System\.NullReferenceException
+batch | The null graphics device has no shaders (probe: about 140 per start). | ^Shader .* is not supported on this GPU
+any | Prepatcher leaves the original assembly reflection-only; one per load of the Play scene, no visible effect (probe); the same line appears in windowed runs. | ^FileNotFoundException: Cannot resolve dependency to assembly 'UnityEngine\.InputLegacyModule
+batch | The null display reports 0x0 and the UI scale resets, one line per start of a joining instance. | ^Resolution too small \(0x0\), resetting UI scale to 1(\.5)?\.$
+batch, one-sided | A batch instance never runs OnGUI, so Verse.Text's static constructor first runs from Update when the instance draws the world view (a Spectator or a rejoin) and GUI.skin refuses it; the line appears on that instance only (rig-mf-report 6.2). | ^Root level exception in Update\(\): System\.TypeInitializationException: The type initializer for 'Verse\.Text' threw an exception\. ---> System\.ArgumentException: You can only call GUI functions from inside OnGUI\.$
+server | A client that leaves makes the server send on a closed peer (probe: one to five per leave). | ^SendRaw\(\) called with invalid connection state \(.*\): Disconnected$
+server | The control channel is off on Windows, one line at every start. | ^Control channel not started: the control channel does not run on Windows\.$
+server | An Owned server prints it at each start or reload while no colony has a member (a fresh Owned server at its first start); by design. | ^Faction memory: Owned, and no colony has a member\.
+batch | The null graphics device gives Camera+'s outline material no passes (list B; the windowed instance with Camera+ logs none, deploy-1118 row 10e). | ^Invalid pass number \(\d\) for Graphics\.Blit \(Material "Hidden/Camera\+/OutlineMask" with 0 passes\)$

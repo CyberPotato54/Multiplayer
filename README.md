@@ -1,38 +1,52 @@
-![banner](https://user-images.githubusercontent.com/49448379/134965756-2a30ffd9-2f6c-43d6-a2a4-584252fc2e4b.png)
+# Multiplayer (LordRevan fork)
 
+A fork of [rwmt/Multiplayer](https://github.com/rwmt/Multiplayer), the RimWorld co-op mod, with a dedicated server
+for a group of friends who share one world and play it at different times, each with their own colony. The server
+runs in a locked-down Docker container and keeps the world between sessions.
 
+The mod is on the Steam Workshop:
+[Multiplayer (LordRevan)](https://steamcommunity.com/sharedfiles/filedetails/?id=3845506957), package id
+`LordRevan.Multiplayer`. It replaces the original Multiplayer mod, so keep only one of them active.
 
-The RimWorld Multiplayer mod allows users to play full games of Rimworld cooperatively.
+This fork is not affiliated with or endorsed by the upstream project. Report bugs in this fork here. Bugs that also
+happen with the original mod belong to [rwmt/Multiplayer](https://github.com/rwmt/Multiplayer/issues).
 
-## Links
-[Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=2606448745) |
-[Website](https://rimworldmultiplayer.com) |
-[Discord](https://discord.gg/S4bxXpv) |
-[Documentation](https://hackmd.io/@rimworldmultiplayer/docs/)
+## Documentation
 
-## Development
-[Git Releases](https://github.com/rwmt/Multiplayer/releases) |
-[Installation](https://hackmd.io/@rimworldmultiplayer/docs/https%3A%2F%2Fhackmd.io%2F%40rimworldmultiplayer%2Fplay%23Installation) |
-[Hosting](https://hackmd.io/@rimworldmultiplayer/docs/https%3A%2F%2Fhackmd.io%2F%40rimworldmultiplayer%2Fplay%23Installation#Hosting-and-Joining) |
-[FAQ](https://hackmd.io/@rimworldmultiplayer/docs/https%3A%2F%2Fhackmd.io%2F%40rimworldmultiplayer%2Ffaq%23Common-Questions#FAQ) |
-[Contributing](https://github.com/rwmt/Multiplayer/blob/master/CONTRIBUTORS.md) |
-[DEV Wiki](https://hackmd.io/@rimworldmultiplayer/docs/https%3A%2F%2Fhackmd.io%2F%40rimworldmultiplayer%2Fdev-home)
+- [Hosting with Docker](docs/hosting.md): the server image on Linux and Docker Desktop.
+- [Hosting on Unraid](docs/hosting-unraid.md): Unraid, and the full reference for settings, accounts and recovery.
+- [Joining a server](docs/joining.md): the guide for players.
+- [CHANGELOG.md](CHANGELOG.md): what each release changed.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability.
+- [CONTRIBUTING.md](CONTRIBUTING.md): issues, pull requests and how this repository is updated.
 
-Please do all pull requests to the [dev](https://github.com/rwmt/Multiplayer/tree/dev) branch.
+## Builds and versions
 
-## Donations
+The server image is `ghcr.io/cyberpotato54/multiplayer:<version>`. A client joins only a server of its own build, so
+the image tag must match the Workshop build.
 
-If you’re feeling generous these are people who have contributed greatly to the mod’s development and upkeep.
+The Workshop build of version 0.1.0 is this repository's v0.1.0 tag. The part of its build string after the `+` is the
+build id, not a commit here. Development happens in another repository, and this one receives a snapshot of each
+release. The build id names the release's commit there. `deploy/release-build.txt` holds it, and a local build of the
+server image uses it (see `docs/hosting.md`).
 
-**[Zetrith](https://patreon.com/zetrith)** - Creator, Core, Support\
-**[NotFood](https://ko-fi.com/notfood)** - Core, Mod Compatiblity, Compatibility Commissions\
-**[Sokyran](https://ko-fi.com/sokyran)** - Core, Mod Compatiblity, Compatibility Commissions\
-[Nebual](https://ko-fi.com/Nebual) - Core\
-[Thomas107500](https://ko-fi.com/thomas107500) - Mod Compatiblity\
-[Luz](https://ko-fi.com/llavorre) - Support, Admin\
-[Mistress Mia](https://ko-fi.com/miaamakiir) - Support, Admin\
-[Swept](https://ko-fi.com/swept) - Support, Admin, Website
+## Security note
 
-## Notes
-Thanks to Pardeike for making [Harmony](https://github.com/pardeike/Harmony) and RevenantX for creating [LiteNetLib](https://github.com/RevenantX/LiteNetLib)
+Under the current login protocol, passwords cross the network in plain text. Anyone who can read the traffic between a
+player and the server can read that player's password. Use a unique password for each server, one that you use
+nowhere else.
 
+## Credits
+
+This fork stands on the work of Zetrith, the creator of Multiplayer, and the RimWorld Multiplayer Team: NotFood,
+Sokyran, Nebual and the other contributors of [rwmt/Multiplayer](https://github.com/rwmt/Multiplayer). It also folds
+in unreleased upstream work by WoodyWizard, Alexey Nikitin, mibac138, Kuinox and still222. Thanks to Pardeike for
+[Harmony](https://github.com/pardeike/Harmony) and RevenantX for [LiteNetLib](https://github.com/RevenantX/LiteNetLib).
+
+If you enjoy multiplayer RimWorld, support the people who built it:
+[Zetrith](https://patreon.com/zetrith), [NotFood](https://ko-fi.com/notfood), [Sokyran](https://ko-fi.com/sokyran)
+and [Nebual](https://ko-fi.com/Nebual).
+
+## License
+
+MIT, the same as the original mod. See `LICENSE` and `THIRD-PARTY-NOTICES.txt`.

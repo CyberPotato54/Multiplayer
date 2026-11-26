@@ -131,6 +131,7 @@ public static class DelegateSerialization
         typeof(QuestPart),
         typeof(ResearchManager),
         typeof(ShipUtility),
+        typeof(Building_VoidMonolith),
     };
 
     private static bool IsDeclaringTypeAllowed(Type declaringType)

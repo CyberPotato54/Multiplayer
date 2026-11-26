@@ -1,4 +1,5 @@
 ﻿using System;
+using Multiplayer.Client.Saving;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using Verse;
@@ -11,6 +12,11 @@ public static class Rejoiner
     public static void ReturnToEntry(Action onFinished)
     {
         LongEventHandler.ClearQueuedEvents();
+        // As in vanilla's GenScene.GoToMainMenu, the game is disposed on the main thread before the long event below
+        // clears it on a worker thread, where Game.Dispose would throw. The dispose is queued in front of that event:
+        // ClearQueuedEvents leaves a current event in place, and a synchronous one that has not run yet (a join point
+        // waiting to be displayed) must still find the game intact.
+        ReloadDisposal.QueueDisposeCurrentGame(nameof(ReturnToEntry));
         LongEventHandler.QueueLongEvent(() =>
         {
             MemoryUtility.ClearAllMapsAndWorld();

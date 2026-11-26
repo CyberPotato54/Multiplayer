@@ -24,8 +24,17 @@
     </ItemGroup>
 
     <ItemGroup>
+        <EmbeddedResource Include="../MultiplayerLoader/SyncRituals.cs" LogicalName="Tests.SyncRituals.cs" />
+        <EmbeddedResource Include="RitualRoleCacheFixtures.txt" LogicalName="Tests.RitualRoleCacheFixtures.txt" />
+    </ItemGroup>
+
+    <ItemGroup>
       <ProjectReference Include="..\ChatCommandContracts\ChatCommandContracts.csproj" />
       <ProjectReference Include="..\Common\Common.csproj" />
+      <ProjectReference Include="..\HarnessShared\HarnessShared.csproj" />
+      <ProjectReference Include="..\Harness\Harness.csproj" />
+      <ProjectReference Include="..\Server\Server.csproj" />
+      <ProjectReference Include="..\ServerProbe\ServerProbe.csproj" />
       <ProjectReference Include="..\SourceGen\SourceGen.csproj" ReferenceOutputAssembly="true" />
     </ItemGroup>
 

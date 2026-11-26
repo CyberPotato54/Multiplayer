@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The in-game half of the QA harness. Inert without -mpharness=<plan>. Its output stays in bin/ (G9): the harness
+       build copies it into the harness game copy, so the friends' build never holds it. -->
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AssemblyName>MultiplayerHarness</AssemblyName>
+    <RootNamespace>Multiplayer.Harness.Driver</RootNamespace>
+    <OutputPath>bin</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <PublicizeAsReferenceAssemblies>false</PublicizeAsReferenceAssemblies>
+    <DebugType>portable</DebugType>
+  </PropertyGroup>
+
+  <PropertyGroup><ModRoot>$(MSBuildThisFileDirectory)../../</ModRoot></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Krafs.Publicizer" Version="2.3.0" />
+    <PackageReference Include="Lib.Harmony" Version="2.4.2" ExcludeAssets="runtime" />
+    <PackageReference Include="Krafs.Rimworld.Ref" Version="1.6.4850" />
+  </ItemGroup>
+  <ItemGroup><Publicize Include="Assembly-CSharp;Multiplayer;MultiplayerCommon" /></ItemGroup>
+  <ItemGroup>
+    <!-- Build order only: the client writes AssembliesCustom/ before this project compiles. -->
+    <ProjectReference Include="../Client/Multiplayer.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../HarnessShared/HarnessShared.csproj" />
+    <Reference Include="Multiplayer"><HintPath>$(ModRoot)AssembliesCustom/Multiplayer.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="MultiplayerCommon"><HintPath>$(ModRoot)AssembliesCustom/MultiplayerCommon.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="MultiplayerLoader"><HintPath>$(ModRoot)Assemblies/MultiplayerLoader.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="LiteNetLib"><HintPath>$(ModRoot)Assemblies/LiteNetLib.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0MultiplayerAPI"><HintPath>$(ModRoot)Assemblies/0MultiplayerAPI.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- Same as the fork's client project: take the system assemblies from Krafs.Rimworld.Ref. -->
+  <Target Name="RemoveFramework" BeforeTargets="PrepareForBuild" DependsOnTargets="GetReferenceAssemblyPaths">
+    <PropertyGroup>
+      <TargetFrameworkDirectory></TargetFrameworkDirectory>
+    </PropertyGroup>
+  </Target>
+
+</Project>

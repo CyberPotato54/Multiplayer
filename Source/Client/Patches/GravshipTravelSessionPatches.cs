@@ -21,10 +21,16 @@ namespace Multiplayer.Client.Patches
         {
             if (Multiplayer.Client == null) return;
 
-            GravshipTravelUtils.OpenSessionAt(engine.Map.Tile);
+            GravshipTravelUtils.OpenSessionAt(engine.Map.Tile, beforeTakeoff: true, atPreLaunchConfirmation: true);
         }
     }
 
+    // The dialog's Cancel button, synced (SyncDelegates.cs, PreLaunchConfirmation lambda 4). In 1.6.4871 that lambda is
+    // `() => { }` (GravshipUtility.cs, the Dialog_MessageBox at the end of PreLaunchConfirmation): it captures nothing,
+    // so it sits in the shared <>c class and its instance holds no engine or map. Its command is routed by the
+    // issuer's selection (SyncContext.MapSelected), or runs as a world command when nothing is selected, so
+    // Find.CurrentMap there can be each viewer's own map. The postfix closes the sessions that wait at a pre-launch
+    // confirmation, which every client holds equally.
     [HarmonyPatch]
     public static class PatchGravshipPreLaunchCancel
     {
@@ -33,12 +39,12 @@ namespace Multiplayer.Client.Patches
             return MpMethodUtil.GetLambda(typeof(GravshipUtility), nameof(GravshipUtility.PreLaunchConfirmation), lambdaOrdinal: 4);
         }
 
-        static void Postfix(Dialog_MessageBox __instance)
+        static void Postfix()
         {
             if (Multiplayer.Client == null) return;
             if (!Multiplayer.ExecutingCmds) return;
 
-            GravshipTravelUtils.CloseSessionAt(Find.CurrentMap.Tile);
+            GravshipTravelUtils.CloseEverySessionAtPreLaunchConfirmation();
             GravshipTravelUtils.CloseGravshipPrelaunchDialog();
         }
     }
@@ -46,13 +52,26 @@ namespace Multiplayer.Client.Patches
     [HarmonyPatch(typeof(CompPilotConsole), nameof(CompPilotConsole.StartChoosingDestination_NewTemp))]
     public static class PatchPilotConsoleStartChoosingDestination
     {
-        static void Postfix(CompPilotConsole __instance, bool launching)
+        static void Postfix(CompPilotConsole __instance, bool launching, bool __runOriginal)
         {
             if (Multiplayer.Client == null) return;
             if (!launching) return;
 
             GravshipTravelUtils.CloseGravshipPrelaunchDialog();
-            GravshipTravelUtils.OpenSessionAt(__instance.engine.Map.Tile);
+            // Harmony runs this postfix also when a prefix skipped the method. The unsafe action cancel
+            // (Guardrails/UnsafeActionCancels.cs, ChooseDestinationCancel) skips it while the server forbids the launch.
+            // No picker opens then, so no session opens either.
+            if (!__runOriginal) return;
+            // Only a call that every client makes opens a session: a command (the pre-launch confirmation's confirm, the
+            // debug "Launch instantly" gizmo) or the map tick (the launch ritual's outcome on a map with a grav anchor).
+            // The cancel of CheckConfirmSettle's landing confirmation (CompPilotConsole.cs:129) reopens the picker from
+            // the interface on one client. On the honest path the launch's session is still open then. After a
+            // flag-off close or another player's picker cancel it is not, and a session opened there would pause that
+            // map on one client alone.
+            if (!Multiplayer.ExecutingCmds && !Multiplayer.Ticking) return;
+            var tile = __instance.engine.Map.Tile;
+            GravshipTravelUtils.OpenSessionAt(tile, beforeTakeoff: true);
+            GravshipTravelUtils.PreLaunchConfirmedAt(tile);
         }
     }
 
@@ -99,7 +118,7 @@ namespace Multiplayer.Client.Patches
         {
             if (Multiplayer.Client == null) return;
 
-            GravshipTravelUtils.OpenSessionAt(gravship.destinationTile);
+            GravshipTravelUtils.OpenSessionAt(gravship.destinationTile, beforeTakeoff: false);
         }
     }
 
@@ -186,6 +205,19 @@ namespace Multiplayer.Client.Patches
             if (Multiplayer.Client == null) return;
 
             GravshipTravelUtils.StartFreeze();
+        }
+    }
+
+    // InitiateTakeoff runs in the landing-tile confirm's command on every client. From here the session at the takeoff
+    // tile no longer waits before takeoff, so turning allowUnsafeActions off leaves it to TakeoffEnded to close.
+    [HarmonyPatch(typeof(WorldComponent_GravshipController), nameof(WorldComponent_GravshipController.InitiateTakeoff))]
+    public static class PatchGravshipTakeoffBegins
+    {
+        static void Postfix(WorldComponent_GravshipController __instance)
+        {
+            if (Multiplayer.Client == null) return;
+
+            GravshipTravelUtils.TakeoffBeganAt(__instance.takeoffTile);
         }
     }
 

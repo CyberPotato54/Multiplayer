@@ -1,0 +1,14 @@
+# gitleaks configuration: the default rules, plus two test fixtures whose made-up passwords look like keys.
+# gitleaks reads this file from the root of the scanned directory or repository; CI passes it with --config too.
+
+title = "rimworld-mp gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixtures with made-up passwords, never credentials"
+paths = [
+  '''(^|/)tools/server-smoke\.sh$''',
+  '''(^|/)Source/Tests/PasswordRulesTest\.cs$''',
+]

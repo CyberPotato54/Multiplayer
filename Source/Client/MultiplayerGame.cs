@@ -7,8 +7,10 @@ using Multiplayer.Client.AsyncTime;
 using Multiplayer.Client.Comp;
 using Multiplayer.Client.Desyncs;
 using Multiplayer.Client.Factions;
+using Multiplayer.Common;
 using RimWorld;
 using RimWorld.BaseGen;
+using RimWorld.QuestGen;
 using UnityEngine;
 using Verse;
 
@@ -28,6 +30,12 @@ namespace Multiplayer.Client
 
         private Faction myFaction;
         public Faction myFactionLoading;
+
+        // Set by the first ChangeRealPlayerFaction. Whatever makes a game calls it on the main thread after the game is
+        // loaded: Loader.PostLoad after a load from the session's data, SaveLoad.SaveAndReloadCore after a reload in
+        // place, HostUtil.PrepareGame when hosting. Until then the game may still be loading on a worker thread, and a
+        // faction change from the server waits for that call (ClientPlayingState.HandleSetFaction).
+        public bool RealFactionInstalled { get; private set; }
 
         public Dictionary<int, PlayerDebugState> playerDebugState = new();
         public DebugActionNode rootDebugActionNode;
@@ -64,6 +72,12 @@ namespace Multiplayer.Client
 
             SetThingMakerSeed(1);
 
+            // Caches keyed only on TicksGame that outlive Current.Game. A client that reloads in this process would
+            // otherwise answer from the old game when it reaches a tick it has already simulated.
+            TickCaches.Reset();
+            // The class constructor drew this once per process; every PC now schedules the hack raid alike (14b).
+            QuestNode_Root_AncientSignalActivation.RaidDelayTicks = StartStatics.RaidDelayTicks;
+
             foreach (var field in typeof(DebugSettings).GetFields(BindingFlags.Public | BindingFlags.Static))
                 if (!field.IsLiteral && field.FieldType == typeof(bool))
                     field.SetValue(null, default(bool));
@@ -77,6 +91,13 @@ namespace Multiplayer.Client
             typeof(SymbolResolver_SingleThing).TypeInitializer.Invoke(null, null);
 
             FactionCreator.ClearData();
+
+            // The visit link's counters and queued notices belong to one load of the game.
+            VisitLinkCensus.Stats.Reset();
+            VisitLinkNotices.Reset();
+
+            // The archive router's held letters and markers belong to one load of the game.
+            ArchiveRouting.Reset();
         }
 
         public static void ClearPortraits()
@@ -123,6 +144,7 @@ namespace Multiplayer.Client
 
         public void ChangeRealPlayerFaction(Faction newFaction, bool regenMapDrawers = true)
         {
+            RealFactionInstalled = true;
             myFaction = newFaction;
             FactionContext.Set(newFaction);
             worldComp.SetFaction(newFaction);

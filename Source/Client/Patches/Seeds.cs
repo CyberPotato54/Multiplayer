@@ -3,6 +3,7 @@ using RimWorld;
 using RimWorld.Planet;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using Multiplayer.Client.Util;
@@ -24,7 +25,7 @@ namespace Multiplayer.Client
             Rand.Seed = 1;
         }
 
-        static void Postfix()
+        static void Finalizer()
         {
             Rand.PopState();
         }
@@ -45,7 +46,7 @@ namespace Multiplayer.Client
             __state = true;
         }
 
-        static void Postfix(Map __instance, bool __state)
+        static void Finalizer(bool __state)
         {
             if (__state)
                 Rand.PopState();
@@ -66,7 +67,7 @@ namespace Multiplayer.Client
             __state = true;
         }
 
-        static void Postfix(Map __instance, bool __state)
+        static void Finalizer(bool __state)
         {
             if (__state)
                 Rand.PopState();
@@ -86,7 +87,7 @@ namespace Multiplayer.Client
             __state = true;
         }
 
-        static void Postfix(Map map, bool __state)
+        static void Finalizer(bool __state)
         {
             if (__state)
                 Rand.PopState();
@@ -96,19 +97,60 @@ namespace Multiplayer.Client
     [HarmonyPatch(typeof(LongEventHandler), nameof(LongEventHandler.QueueLongEvent), typeof(Action), typeof(string), typeof(bool), typeof(Action<Exception>), typeof(bool), typeof(bool), typeof(Action))]
     static class SeedLongEvents
     {
+        private static readonly MethodInfo PushMethod = AccessTools.Method(typeof(SeededPush), nameof(SeededPush.Push));
+
         static void Prefix(ref Action action, ref Action callback)
         {
             if (Multiplayer.Client != null && (Multiplayer.Ticking || Multiplayer.ExecutingCmds))
             {
                 var seed = Rand.Int;
-                action = (() => Rand.PushState(seed)) + action + Rand.PopState;
+                action = new SeededPush(seed).Push + action + Rand.PopState;
 
                 if (callback != null)
                 {
                     var callbackSeed = Rand.Int;
-                    callback = (() => Rand.PushState(callbackSeed)) + callback + Rand.PopState;
+                    callback = new SeededPush(callbackSeed).Push + callback + Rand.PopState;
                 }
             }
+        }
+
+        /// <summary>The current long event was queued by a tick or a command, so its action runs in the random state
+        /// the queueing drew. Its action holds a SeededPush, as an event a tick queued holds MarkLongEvents' marker.
+        /// Work that vanilla hands to LongEventHandler.ExecuteWhenFinished runs after the action's Rand.PopState, in
+        /// each client's own random state.</summary>
+        internal static bool CurrentEventSeeded =>
+            LongEventHandler.currentEvent?.eventAction?.GetInvocationList().Any(d => d.Method == PushMethod) == true;
+
+        /// <summary>The first part of a seeded action. Its method marks the event as seeded (CurrentEventSeeded).</summary>
+        private sealed class SeededPush
+        {
+            private readonly int seed;
+
+            public SeededPush(int seed) => this.seed = seed;
+
+            public void Push() => Rand.PushState(seed);
+        }
+    }
+
+    // IdeoFoundation.RandomizeIcon hands the pick of a new ideoligion's icon and colour to
+    // LongEventHandler.ExecuteWhenFinished. Inside a long event that action runs after the event's action, past
+    // SeedLongEvents' Rand.PopState, in each client's own random state. A colony creation that generates its ideoligion
+    // (FactionCreator.GenerateIdeo) runs in such an event, so every client gave the new ideoligion its own iconDef and
+    // colorDef in world/ideoManager (A178), and Ideo.ApparelColor feeds the WearingColor_Ideo mood thought. Inside a
+    // seeded long event the pick runs at once, in the event's random state, the same on every client. Outside a long
+    // event vanilla runs the action at once anyway. An asynchronous event runs off the main thread and keeps vanilla's
+    // deferral.
+    [HarmonyPatch(typeof(IdeoFoundation), nameof(IdeoFoundation.RandomizeIcon))]
+    static class SeedIdeoIconInLongEvents
+    {
+        static bool Prefix(IdeoFoundation __instance)
+        {
+            if (Multiplayer.Client == null || !UnityData.IsInMainThread || !SeedLongEvents.CurrentEventSeeded)
+                return true;
+
+            var ideo = __instance.ideo;
+            ideo.SetIcon(IdeoFoundation.GetRandomIconDef(ideo), IdeoFoundation.GetRandomColorDef(ideo));
+            return false;
         }
     }
 
@@ -153,11 +195,50 @@ namespace Multiplayer.Client
             __state = true;
         }
 
+        // For methods that may also run on worker threads (e.g. async long events), where touching the shared
+        // Rand state stack would race with the main thread
+        [HarmonyPriority(MpPriority.MpFirst)]
+        public static void PrefixMainThread(ref bool __state)
+        {
+            if (!UnityData.IsInMainThread) return;
+            Rand.PushState();
+            __state = true;
+        }
+
         [HarmonyPriority(MpPriority.MpLast)]
         public static void Finalizer(bool __state)
         {
             if (__state)
                 Rand.PopState();
+        }
+    }
+
+    /// <summary>
+    /// For code inside a tick or command which runs only on some clients, e.g. a window opened only for the issuer of
+    /// a command or local UI updates. Keeps it off the shared RNG stream, unique id counters and desync traces.
+    /// </summary>
+    public readonly struct LocalOnlyScope : IDisposable
+    {
+        private readonly bool prevLocalIds;
+
+        private LocalOnlyScope(bool prevLocalIds) => this.prevLocalIds = prevLocalIds;
+
+        public static LocalOnlyScope Enter()
+        {
+            var scope = new LocalOnlyScope(Patches.UniqueIdsPatch.useLocalIdsOverride);
+
+            Rand.PushState();
+            Desyncs.DeferredStackTracing.ignoreTraces++;
+            Patches.UniqueIdsPatch.useLocalIdsOverride = true;
+
+            return scope;
+        }
+
+        public void Dispose()
+        {
+            Patches.UniqueIdsPatch.useLocalIdsOverride = prevLocalIds;
+            Desyncs.DeferredStackTracing.ignoreTraces--;
+            Rand.PopState();
         }
     }
 
@@ -188,7 +269,7 @@ namespace Multiplayer.Client
         }
 
         [HarmonyPriority(MpPriority.MpLast)]
-        static void Postfix(bool __state)
+        static void Finalizer(bool __state)
         {
             if (__state)
                 Rand.PopState();
@@ -211,7 +292,7 @@ namespace Multiplayer.Client
         }
 
         [HarmonyPriority(MpPriority.MpLast)]
-        static void Postfix(bool __state)
+        static void Finalizer(bool __state)
         {
             if (__state)
                 Rand.PopState();

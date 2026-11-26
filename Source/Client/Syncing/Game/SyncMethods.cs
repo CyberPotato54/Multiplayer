@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
+using Multiplayer.Client.Comp;
 using Multiplayer.Client.Util;
 using RimWorld;
 using RimWorld.Planet;
@@ -108,6 +109,8 @@ namespace Multiplayer.Client
             SyncMethod.Register(typeof(PawnColumnWorker_Designator), nameof(PawnColumnWorker_Designator.DesignationConfirmed)).CancelIfAnyArgNull().SetPostInvoke(TryDirtyCurrentPawnTable); // Called from SetValue and confirmation dialog
             SyncMethod.Register(typeof(PawnColumnWorker_FollowDrafted), nameof(PawnColumnWorker_FollowDrafted.SetValue)).CancelIfAnyArgNull();
             SyncMethod.Register(typeof(PawnColumnWorker_FollowFieldwork), nameof(PawnColumnWorker_FollowFieldwork.SetValue)).CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(PawnColumnWorker_AnimalForage), nameof(PawnColumnWorker_AnimalForage.SetValue)).CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(PawnColumnWorker_AnimalDig), nameof(PawnColumnWorker_AnimalDig.SetValue)).CancelIfAnyArgNull();
             SyncMethod.Register(typeof(PawnColumnWorker_Sterilize), nameof(PawnColumnWorker_Sterilize.AddSterilizeOperation)).CancelIfAnyArgNull().SetPostInvoke(TryDirtyCurrentPawnTable);
             SyncMethod.Register(typeof(PawnColumnWorker_Sterilize), nameof(PawnColumnWorker_Sterilize.CancelSterilizeOperations)).CancelIfAnyArgNull().SetPostInvoke(TryDirtyCurrentPawnTable);
             SyncMethod.Register(typeof(CompGatherSpot), nameof(CompGatherSpot.Active));
@@ -234,6 +237,9 @@ namespace Multiplayer.Client
             SyncMethod.Register(typeof(Difficulty), nameof(Difficulty.CopyFrom))
                 .SetHostOnly()
                 .TransformTarget(Serializer.SimpleReader(() => Find.Storyteller.difficulty));
+
+            // The admin switch of the visit link. SyncMethodAttribute has no hostOnly field, so it is registered here.
+            SyncMethod.Register(typeof(MultiplayerGameComp), nameof(MultiplayerGameComp.SetVisitLink)).SetHostOnly();
 
             SyncMethod.Register(typeof(IdeoDevelopmentUtility), nameof(IdeoDevelopmentUtility.ApplyChangesToIdeo))
                 .ExposeParameter(1);
@@ -545,10 +551,15 @@ namespace Multiplayer.Client
         }
 
         [MpPrefix(typeof(StorageSettingsClipboard), nameof(StorageSettingsClipboard.Copy))]
-        static void StorageSettingsClipboardCopy_Prefix() => Multiplayer.dontSync = true;
+        static void StorageSettingsClipboardCopy_Prefix(out bool __state)
+        {
+            __state = Multiplayer.dontSync;
+            Multiplayer.dontSync = true;
+        }
 
-        [MpPostfix(typeof(StorageSettingsClipboard), nameof(StorageSettingsClipboard.Copy))]
-        static void StorageSettingsClipboardCopy_Postfix() => Multiplayer.dontSync = false;
+        // A finalizer, as leaving dontSync set would turn every later sync handler local-only
+        [MpFinalizer(typeof(StorageSettingsClipboard), nameof(StorageSettingsClipboard.Copy))]
+        static void StorageSettingsClipboardCopy_Finalizer(bool __state) => Multiplayer.dontSync = __state;
 
         [MpTranspiler(typeof(CompPlantable), nameof(CompPlantable.BeginTargeting), lambdaOrdinal: 0)]
         static IEnumerable<CodeInstruction> CompPlantableTranspiler(IEnumerable<CodeInstruction> insts)

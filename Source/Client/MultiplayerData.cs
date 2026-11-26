@@ -1,4 +1,5 @@
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
 using RimWorld;
 using System;
 using System.Collections.Generic;
@@ -147,6 +148,14 @@ namespace Multiplayer.Client
             }
 
             localDefInfos = dict;
+        }
+
+        // Runs right after Sync.PostInitHandlers, so the positions are the sorted ids and every mod's handlers are in.
+        internal static void AddHandlerListCategory()
+        {
+            var (count, hash) = HandlerListHash.Compute(
+                HandlerDescriber.Entries(Sync.handlers), HandlerDescriber.SyncSimples(ApiSerialization.syncSimples));
+            localDefInfos[HandlerNames.Category] = new DefInfo { count = count, hash = hash };
         }
 
         internal static DefInfo GetDefInfo<T>(IEnumerable<T> types, Func<T, int> hash)

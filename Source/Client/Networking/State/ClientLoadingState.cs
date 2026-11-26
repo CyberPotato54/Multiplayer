@@ -95,6 +95,9 @@ public class ClientLoadingState(ConnectionBase connection) : ClientBaseState(con
             mapCmdsDict[mapId] = mapCmds;
         }
 
+        // The lists come by map id; their commands run in the server's send order, as on a live client.
+        MultiplayerSession.nextCmdOrder = CommandQueues.NumberInSendOrder(mapCmdsDict, MultiplayerSession.nextCmdOrder);
+
         int mapDataCount = data.ReadInt32();
         for (int i = 0; i < mapDataCount; i++)
         {

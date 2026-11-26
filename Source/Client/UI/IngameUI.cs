@@ -179,6 +179,7 @@ namespace Multiplayer.Client
         {
             if (TickPatch.simulating.canEsc && Event.current.type == EventType.KeyUp && Event.current.keyCode == KeyCode.Escape)
             {
+                AutoCatchUp.NoteEscape();
                 TickPatch.ClearSimulating();
                 Event.current.Use();
             }

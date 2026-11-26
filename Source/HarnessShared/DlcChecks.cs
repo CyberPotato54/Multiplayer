@@ -1,0 +1,446 @@
+using System.Globalization;
+using System.Linq;
+
+namespace Multiplayer.Harness.Shared;
+
+/// <summary>The arguments of expect-quest: the QuestScriptDef of the quests' root, the owner faction (null with
+/// AnyFaction), the least and the most count (null: no upper bound) and the map a part must name (null: any).</summary>
+public sealed record QuestCheck(string Root, int? FactionId, bool AnyFaction, int Min, int? Max, int? MapId);
+
+/// <summary>One entry of a faction's incident queue as the read key queue writes it: the IncidentDef, the target (a map
+/// id, world, caravan or none), the fire tick and whether it tried to fire.</summary>
+public sealed record QueueEntry(string Def, string Target, int FireTick, bool Tried);
+
+/// <summary>The pure halves of the DLC rows' check and drive verbs (A234 L7): argument rules, judges and check texts.
+/// The driver reads the game and calls these.</summary>
+public static class DlcChecks
+{
+    private const string MapPrefix = "map:";
+
+    // ---- expect-quest <root> <factionId|$name|any> <min> [max] [map:<id>] ----
+
+    /// <summary>The parsed arguments of a step whose $names the runner has filled; throws ArgumentException.</summary>
+    public static QuestCheck ParseQuest(IReadOnlyList<string> args) =>
+        ReadQuest(args, names: false, out var reason) ?? throw new ArgumentException(reason);
+
+    /// <summary>The reason the plan's arguments are refused, or null; a $name stands for a number.</summary>
+    public static string? CheckQuest(IReadOnlyList<string> args)
+    {
+        ReadQuest(args, names: true, out var reason);
+        return reason;
+    }
+
+    private static QuestCheck? ReadQuest(IReadOnlyList<string> args, bool names, out string? reason)
+    {
+        const string verb = "expect-quest";
+        reason = null;
+        if (args.Count < 3 || args.Count > 5)
+            return Refuse(verb, $"takes 3 to 5 arguments, got {args.Count}", out reason);
+        int? mapId = null;
+        var last = args[args.Count - 1];
+        var counted = args.Count;
+        if (args.Count > 3 && last.StartsWith(MapPrefix, StringComparison.Ordinal))
+        {
+            var value = last.Substring(MapPrefix.Length);
+            if (TryCount(value, out var id))
+                mapId = id;
+            else if (!(names && IsName(value)))
+                return Refuse(verb, $"map: needs a map id, got '{last}'", out reason);
+            else
+                mapId = -1;
+            counted--;
+        }
+        if (counted == 5)
+            return Refuse(verb, $"map: needs a map id, got '{last}'", out reason);
+        if (!IsDefName(args[0]))
+            return Refuse(verb, $"the root must be one def name, got '{args[0]}'", out reason);
+
+        int? faction = null;
+        var any = args[1] == "any";
+        if (!any)
+        {
+            if (TryCount(args[1], out var f))
+                faction = f;
+            else if (names && IsName(args[1]))
+                faction = -1;
+            else
+                return Refuse(verb, $"the faction must be a faction id, a $name or any, got '{args[1]}'", out reason);
+        }
+        if (!TryCount(args[2], out var min))
+            return Refuse(verb, $"min must be an integer of 0 or more, got '{args[2]}'", out reason);
+        int? max = null;
+        if (counted == 4)
+        {
+            if (!TryCount(args[3], out var most))
+                return Refuse(verb, $"max must be an integer of 0 or more, got '{args[3]}'", out reason);
+            if (min > most)
+                return Refuse(verb, $"min {min} is above max {most}", out reason);
+            max = most;
+        }
+        return new QuestCheck(args[0], faction, any, min, max, mapId);
+    }
+
+    /// <summary>The check text, for example "quests of MechanoidSignal owned by faction 18 on map 1: expected 1 to 1,
+    /// found 0".</summary>
+    public static string QuestText(QuestCheck check, int count)
+    {
+        var owner = check.AnyFaction ? "any faction" : "faction " + Number(check.FactionId ?? -1);
+        var map = check.MapId == null ? "" : " on map " + Number(check.MapId.Value);
+        return $"quests of {check.Root} owned by {owner}{map}: expected {Range(check.Min, check.Max)}, found {Number(count)}";
+    }
+
+    // ---- quest-clock <root> <mapId|$name> <signal> ----
+
+    /// <summary>The reason the arguments are refused, or null.</summary>
+    public static string? CheckQuestClock(IReadOnlyList<string> args)
+    {
+        const string verb = "quest-clock";
+        if (args.Count != 3)
+            return $"{verb} takes 3 arguments, got {args.Count}";
+        if (!IsDefName(args[0]))
+            return $"{verb}: the root must be one def name, got '{args[0]}'";
+        if (!TryCount(args[1], out _) && !IsName(args[1]))
+            return $"{verb}: the map must be a map id or a $name, got '{args[1]}'";
+        if (!IsSignal(args[2]))
+            return $"{verb}: the signal must be [a-z0-9-]+, got '{args[2]}'";
+        return null;
+    }
+
+    /// <summary>The offer expired within 2 ticks of acceptanceExpireTick on the map's clock.</summary>
+    public static bool ClockHolds(int expireTick, int endMapTick) => Math.Abs(endMapTick - expireTick) <= 2;
+
+    public static string ClockText(string root, int questId, int expireTick, int endMapTick) =>
+        $"quest {Number(questId)} of {root}: offer expires at map tick {Number(expireTick)}, " +
+        $"expired at map tick {Number(endMapTick)}";
+
+    // ---- expect-no-error ----
+
+    /// <summary>No error since the mark: the total now equals the total at the mark.</summary>
+    public static bool NoErrorHolds(int since, int now) => now == since;
+
+    public static string NoErrorText(int since, int now) =>
+        $"{Number(now - since)} errors since the mark: {Number(since)} at the mark, {Number(now)} now";
+
+    // ---- the unsafe action cancels (plan U) ----
+
+    /// <summary>The line every client logs (Log.Message, Client/Guardrails/UnsafeActions.Cancel) when a cancel point
+    /// skips the unsafe action with the id. The read key `cancels` counts it.</summary>
+    public static string CancelLine(string id) => $"Unsafe action {id} was cancelled: the server does not allow it.";
+
+    /// <summary>An unsafe action id of UnsafeActionTable: upper case words joined by hyphens (MONO-AWAKEN).</summary>
+    public static bool IsUnsafeId(string s) =>
+        s.Length > 0 && s[0] != '-' && s[s.Length - 1] != '-' && !s.Contains("--") &&
+        s.All(c => c is >= 'A' and <= 'Z' or '-');
+
+    // ---- expect-read <key> <subject> <expected> and wait-read <key> <subject> <expected> <signal> ----
+
+    /// <summary>What a read key takes as its subject.</summary>
+    public enum ReadSubject
+    {
+        None, Thing, Window, FactionPair, Zone, Index, QuestRoot, UnsafeId, JobDef, FactionQueue, Map,
+    }
+
+    /// <summary>The keys of expect-read and wait-read and their subjects, in the plan's table order. The driver's
+    /// DlcReads reads each on this PC.</summary>
+    public static readonly IReadOnlyList<KeyValuePair<string, ReadSubject>> ReadKeys =
+    [
+        new("anomaly-level", ReadSubject.None),
+        new("forage", ReadSubject.Thing),
+        new("dig", ReadSubject.Thing),
+        new("thing-cell", ReadSubject.Thing),
+        new("map-held", ReadSubject.Thing),
+        new("window", ReadSubject.Window),
+        new("ransom-letters", ReadSubject.Thing),
+        new("goodwill", ReadSubject.FactionPair),
+        new("world-ticks", ReadSubject.None),
+        new("growth-session", ReadSubject.Thing),
+        new("fish-pause", ReadSubject.Zone),
+        new("ransom-target", ReadSubject.Index),
+        new("quests", ReadSubject.QuestRoot),
+        new("unsafe-actions", ReadSubject.None),
+        new("cancels", ReadSubject.UnsafeId),
+        new("job-count", ReadSubject.JobDef),
+        new("queue", ReadSubject.FactionQueue),
+        new("map-ticks", ReadSubject.Map),
+    ];
+
+    /// <summary>The expected text that every read matches: the check records the value for a comparison of the two
+    /// roles' check texts (a value neither role knows in advance).</summary>
+    public const string AnyValue = "*";
+
+    /// <summary>The start of an expected text that records the value and keeps it under a name: `*>name` holds like
+    /// `*` and binds the value to $name, so a later expect-read can take `$name` as its expected text and compare two
+    /// readings of one role at different timers.</summary>
+    public const string BindPrefix = "*>";
+
+    /// <summary>The name after `*>` in the expected text, or null when it is not a keep (`*>` alone and a bad name are
+    /// refused by CheckRead).</summary>
+    public static string? ReadBindName(string expected) =>
+        expected.StartsWith(BindPrefix, StringComparison.Ordinal) && PlanText.IsBindName(expected.Substring(BindPrefix.Length))
+            ? expected.Substring(BindPrefix.Length)
+            : null;
+
+    /// <summary>The reason the arguments of expect-read (3) or wait-read (4, the last a signal) are refused, or null.
+    /// A $name stands for an id.</summary>
+    public static string? CheckRead(string verb, IReadOnlyList<string> args)
+    {
+        var count = verb == "wait-read" ? 4 : 3;
+        if (args.Count != count)
+            return $"{verb} takes {count} arguments, got {args.Count}";
+        var key = args[0];
+        var entry = ReadKeys.FirstOrDefault(k => k.Key == key);
+        if (entry.Key == null)
+            return $"{verb}: the key must be one of {string.Join(", ", ReadKeys.Select(k => k.Key))}, got '{key}'";
+        var subject = args[1];
+        var bad = entry.Value switch
+        {
+            ReadSubject.None => subject == "-" ? null : "takes - as its subject",
+            ReadSubject.Thing => IdOrName(subject) ? null : "needs a thing id",
+            ReadSubject.Window => IsDefName(subject) ? null : "needs a window type name",
+            ReadSubject.FactionPair => IsPair(subject) ? null : "needs <factionId>:<otherFactionId>",
+            ReadSubject.Zone => IdOrName(subject) ? null : "needs a zone id",
+            ReadSubject.QuestRoot => IsDefName(subject) ? null : "needs a quest root def name",
+            ReadSubject.UnsafeId => IsUnsafeId(subject) ? null : "needs an unsafe action id",
+            ReadSubject.JobDef => IsDefName(subject) ? null : "needs a job def name",
+            ReadSubject.FactionQueue => IsQueueSubject(subject) ? null : "needs <factionId> or <factionId>:<IncidentDef>",
+            ReadSubject.Map => IdOrName(subject) ? null : "needs a map id",
+            _ => TryCount(subject, out var n) && n >= 1 || IsName(subject) ? null : "needs a letter number of 1 or more",
+        };
+        if (bad != null)
+            return $"{verb}: {key} {bad}, got '{subject}'";
+        if (args[2].StartsWith(BindPrefix, StringComparison.Ordinal))
+        {
+            if (verb == "wait-read")
+                return $"{verb}: {BindPrefix} is for expect-read, got '{args[2]}'";
+            if (ReadBindName(args[2]) == null)
+                return $"{verb}: the name after {BindPrefix} must be a bind name, got '{args[2]}'";
+        }
+        if (count == 4 && !IsSignal(args[3]))
+            return $"{verb}: the signal must be [a-z0-9-]+, got '{args[3]}'";
+        return null;
+    }
+
+    private static bool IsPair(string text)
+    {
+        var parts = text.Split(':');
+        return parts.Length == 2 && IdOrName(parts[0]) && IdOrName(parts[1]);
+    }
+
+    /// <summary>A read holds when its text equals the expected text exactly, or the expected text is AnyValue or a keep
+    /// (`*>name`).</summary>
+    public static bool ReadHolds(string expected, string read) =>
+        expected == AnyValue || expected.StartsWith(BindPrefix, StringComparison.Ordinal) ||
+        string.Equals(expected, read, StringComparison.Ordinal);
+
+    public static string ReadText(string key, string subject, string expected, string read) =>
+        $"{key} {subject}: expected {expected}, read {read}";
+
+    // ---- view-map <mapId|$name> [x,z] ----
+
+    public static string? CheckViewMap(IReadOnlyList<string> args)
+    {
+        const string verb = "view-map";
+        if (args.Count < 1 || args.Count > 2)
+            return $"{verb} takes 1 to 2 arguments, got {args.Count}";
+        if (!IdOrName(args[0]))
+            return $"{verb}: the map must be a map id or a $name, got '{args[0]}'";
+        if (args.Count == 2)
+        {
+            var parts = args[1].Split(',');
+            if (parts.Length != 2 || !IdOrName(parts[0]) || !IdOrName(parts[1]))
+                return $"{verb}: the cell must be x,z, got '{args[1]}'";
+        }
+        return null;
+    }
+
+    // ---- bind-thing <name> <ThingDefName> <mapId|$name> [newest|oldest] ----
+
+    public static string? CheckBindThing(IReadOnlyList<string> args)
+    {
+        const string verb = "bind-thing";
+        if (args.Count < 3 || args.Count > 4)
+            return $"{verb} takes 3 to 4 arguments, got {args.Count}";
+        if (!PlanText.IsBindName(args[0]))
+            return $"{verb}: the name must be a bind name, got '{args[0]}'";
+        if (!IsDefName(args[1]))
+            return $"{verb}: the def must be one def name, got '{args[1]}'";
+        if (!IdOrName(args[2]))
+            return $"{verb}: the map must be a map id or a $name, got '{args[2]}'";
+        if (args.Count == 4 && args[3] != "newest" && args[3] != "oldest")
+            return $"{verb}: the order must be newest or oldest, got '{args[3]}'";
+        return null;
+    }
+
+    /// <summary>The highest (newest) or lowest (oldest) thing id, or null when there is none.</summary>
+    public static int? PickThing(IEnumerable<int> ids, bool newest)
+    {
+        int? picked = null;
+        foreach (var id in ids)
+            if (picked == null || (newest ? id > picked.Value : id < picked.Value))
+                picked = id;
+        return picked;
+    }
+
+    // ---- the drive verbs (Task 6) ----
+
+    /// <summary>The argument counts of the drive verbs, which Plan.cs repeats.</summary>
+    public static readonly IReadOnlyDictionary<string, int> DriveCounts = new Dictionary<string, int>
+    {
+        ["animal-column"] = 3, ["fish-zone"] = 2, ["fish-tab"] = 2, ["save-menu"] = 1, ["order-job"] = 3,
+        ["gizmo-click"] = 2, ["dialog-option"] = 2, ["expect-gizmo"] = 3, ["expect-option"] = 4,
+        ["psychic-ritual"] = 2, ["forge-pilot"] = 2, ["forge-activate"] = 2,
+    };
+
+    /// <summary>The reason the arguments of a drive verb are refused, or null. A $name stands for an id.</summary>
+    public static string? CheckDrive(string verb, IReadOnlyList<string> args)
+    {
+        if (!DriveCounts.TryGetValue(verb, out var count))
+            return $"{verb} is no drive verb";
+        if (args.Count != count)
+            return $"{verb} takes {count} arguments, got {args.Count}";
+        string? Need(bool ok, string what) => ok ? null : $"{verb}: {what}";
+        string? Thing(string arg, string what) => Need(IdOrName(arg), $"the {what} must be a thing id or a $name, got '{arg}'");
+        string? Def(string arg, string what) => Need(IsDefName(arg), $"the {what} must be one def name, got '{arg}'");
+        return verb switch
+        {
+            "animal-column" => Need(args[0] is "forage" or "dig", $"the column must be forage or dig, got '{args[0]}'") ??
+                               Thing(args[1], "pawn") ??
+                               Need(args[2] is "on" or "off", $"the value must be on or off, got '{args[2]}'"),
+            "fish-zone" => Need(IdOrName(args[0]), $"the map must be a map id or a $name, got '{args[0]}'") ??
+                           Need(TryCount(args[1], out var cells) && cells is >= 1 and <= 400,
+                               $"the cells must be 1 to 400, got '{args[1]}'"),
+            "fish-tab" => Need(IdOrName(args[0]), $"the zone must be a zone id or a $name, got '{args[0]}'") ??
+                          Need(TryCount(args[1], out var seconds) && seconds is >= 1 and <= 3600,
+                              $"the seconds must be 1 to 3600, got '{args[1]}'"),
+            "save-menu" => Need(args[0].Length > 0 && args[0].All(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z'
+                                    or >= '0' and <= '9' or '-' or '_'),
+                $"the name must be letters, digits, hyphens and underscores, got '{args[0]}'"),
+            "order-job" => Thing(args[0], "pawn") ?? Def(args[1], "job") ?? Thing(args[2], "target"),
+            "gizmo-click" => Thing(args[0], "thing"),
+            "dialog-option" => Def(args[0], "window type") ??
+                               Need(TryCount(args[1], out _), $"the option must be an index of 0 or more, got '{args[1]}'"),
+            "expect-gizmo" => Thing(args[0], "thing") ??
+                              Need(args[2] is "enabled" or "disabled" or "absent",
+                                  $"the state must be enabled, disabled or absent, got '{args[2]}'"),
+            "expect-option" => Thing(args[0], "thing") ?? Thing(args[1], "pawn") ??
+                               Need(args[3] is "live" or "dead" or "absent",
+                                   $"the state must be live, dead or absent, got '{args[3]}'"),
+            "forge-pilot" => Thing(args[0], "pawn") ?? Thing(args[1], "console"),
+            "forge-activate" => Thing(args[0], "pawn") ?? Thing(args[1], "monolith"),
+            _ => Thing(args[0], "spot") ?? Def(args[1], "ritual"),
+        };
+    }
+
+    /// <summary>What the player sees of a gizmo: absent, disabled or enabled.</summary>
+    public static string GizmoState(bool found, bool disabled) => !found ? "absent" : disabled ? "disabled" : "enabled";
+
+    /// <summary>What the player gets from a float menu option: absent, live (it has an action and is not disabled) or
+    /// dead.</summary>
+    public static string OptionState(bool found, bool hasAction, bool disabled) =>
+        !found ? "absent" : hasAction && !disabled ? "live" : "dead";
+
+    /// <summary>The index of the one label that holds the word in any case, or -1 with the refusal: none holds it
+    /// (with the labels) or two do (with both).</summary>
+    public static int MatchOne(IReadOnlyList<string> labels, string word, out string? refusal)
+    {
+        refusal = null;
+        var found = new List<int>();
+        for (var i = 0; i < labels.Count; i++)
+            if (labels[i].IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0)
+                found.Add(i);
+        if (found.Count == 1)
+            return found[0];
+        refusal = found.Count == 0
+            ? $"no label holds '{word}'; labels: {string.Join(", ", labels)}"
+            : $"two labels hold '{word}': {string.Join(", ", found.Select(i => labels[i]))}";
+        return -1;
+    }
+
+    // ---- queue-incident <factionId|$name> <mapId|$name> <delayTicks> <IncidentDef> (R1 lane I2) ----
+
+    /// <summary>The longest delay queue-incident takes: ten days.</summary>
+    public const int MaxQueueDelay = 600000;
+
+    /// <summary>The reason the arguments are refused, or null. A $name stands for an id.</summary>
+    public static string? CheckQueueIncident(IReadOnlyList<string> args)
+    {
+        const string verb = "queue-incident";
+        if (args.Count != 4)
+            return $"{verb} takes 4 arguments, got {args.Count}";
+        if (!IdOrName(args[0]))
+            return $"{verb}: the faction must be a faction id or a $name, got '{args[0]}'";
+        if (!IdOrName(args[1]))
+            return $"{verb}: the map must be a map id or a $name, got '{args[1]}'";
+        if (!TryCount(args[2], out var delay) || delay > MaxQueueDelay)
+            return $"{verb}: the delay must be 0 to {Number(MaxQueueDelay)} ticks, got '{args[2]}'";
+        if (!IsDefName(args[3]))
+            return $"{verb}: the incident must be one def name, got '{args[3]}'";
+        return null;
+    }
+
+    // ---- the read key queue: <factionId> or <factionId>:<IncidentDef> ----
+
+    /// <summary>The subject of the read key queue: a faction id or a $name, alone or with :IncidentDef.</summary>
+    private static bool IsQueueSubject(string subject)
+    {
+        var colon = subject.IndexOf(':');
+        if (colon < 0)
+            return IdOrName(subject);
+        return IdOrName(subject.Substring(0, colon)) && IsDefName(subject.Substring(colon + 1));
+    }
+
+    /// <summary>The faction id and the def (null without one) of a subject whose $names the runner has filled;
+    /// throws ArgumentException.</summary>
+    public static void ParseQueueSubject(string subject, out int factionId, out string? def)
+    {
+        var colon = subject.IndexOf(':');
+        var faction = colon < 0 ? subject : subject.Substring(0, colon);
+        def = colon < 0 ? null : subject.Substring(colon + 1);
+        if (!TryCount(faction, out factionId) || def != null && !IsDefName(def))
+            throw new ArgumentException($"queue: the subject must be <factionId> or <factionId>:<IncidentDef>, got '{subject}'");
+    }
+
+    /// <summary>The read of a faction's queue. Without a def: every entry in the queue's order as
+    /// def@target@fireTick, with @tried for an entry that tried to fire, joined by commas, or "empty". With a def: the
+    /// count of that def's entries, so a row checks that an entry still waits (1) or has gone (0).</summary>
+    public static string QueueText(IReadOnlyList<QueueEntry> entries, string? def)
+    {
+        if (def != null)
+            return Number(entries.Count(e => e.Def == def));
+        if (entries.Count == 0)
+            return "empty";
+        return string.Join(",", entries.Select(e =>
+            e.Def + "@" + e.Target + "@" + Number(e.FireTick) + (e.Tried ? "@tried" : "")));
+    }
+
+    // ---- shared ----
+
+    private static T? Refuse<T>(string verb, string text, out string? reason) where T : class
+    {
+        reason = verb + ": " + text;
+        return null;
+    }
+
+    private static QuestCheck? Refuse(string verb, string text, out string? reason) =>
+        Refuse<QuestCheck>(verb, text, out reason);
+
+    internal static string Range(int min, int? max) =>
+        max == null ? Number(min) + " or more" : Number(min) + " to " + Number(max.Value);
+
+    internal static bool TryCount(string text, out int value) =>
+        int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value);
+
+    internal static bool IsName(string text) => text.Length > 1 && text[0] == '$';
+
+    internal static bool IdOrName(string text) => TryCount(text, out _) || IsName(text);
+
+    /// <summary>One def name: letters, digits and underscores.</summary>
+    internal static bool IsDefName(string s) =>
+        s.Length > 0 && s.All(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_');
+
+    /// <summary>A signal or event name: [a-z0-9-]+.</summary>
+    internal static bool IsSignal(string s) =>
+        s.Length > 0 && s.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-');
+
+    internal static string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
+}

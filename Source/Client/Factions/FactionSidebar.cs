@@ -1,8 +1,10 @@
+using Multiplayer.Client.AsyncTime;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Multiplayer.Client.Factions;
 using Multiplayer.Client.Util;
+using Multiplayer.Common.Multifaction;
 using Multiplayer.Common.Networking.Packet;
 using RimWorld;
 using RimWorld.Planet;
@@ -21,6 +23,23 @@ namespace Multiplayer.Client
         private static bool setupNextMapFromTickZero;
         private static ScenarioDef chosenScenario = ScenarioDefOf.Crashlanded;
 
+        /// <summary>The scenario picked on the Create Faction tab. The creation pages show it through CreationScenario;
+        /// the game's own scenario stays the world's.</summary>
+        internal static ScenarioDef ChosenScenario => chosenScenario;
+
+        // The map size picked on the Create Faction tab; null until the player picks one (design-sync 2c).
+        private static int? chosenMapSize;
+
+        /// <summary>The height of the sidebar window. The Create Faction tab's rows and buttons end about 20 pixels
+        /// above 370; the scenario note under the scenario button takes up to two tiny lines, and the map size row
+        /// and its note take about 50 pixels.</summary>
+        internal const float WindowHeight = 460f;
+
+        /// <summary>The size the command carries: the picked one, else the world's size when the tab offers it.
+        /// </summary>
+        internal static int MapSizeForCommand() =>
+            chosenMapSize ?? MapSizeRules.Preselect(Find.World.info.initialMapSize.x);
+
         private static Vector2 joinFactionScroll;
 
         private enum SidebarTabs
@@ -31,6 +50,12 @@ namespace Multiplayer.Client
 
         public static void DoFactionSidebarContents(Rect inRect)
         {
+            // The window requested in the last frame of a session stays on the window stack for one more
+            // WindowStackOnGUI, so this draw can run after StopMultiplayer. The getter Multiplayer.GameComp
+            // dereferences Multiplayer.game, so the guard tests the game itself.
+            if (Multiplayer.Client == null || Multiplayer.game == null)
+                return;
+
             using var _ = MpStyle.Set(GameFont.Small);
 
             var tabs = new List<TabRecord>
@@ -43,7 +68,9 @@ namespace Multiplayer.Client
             TabDrawer.DrawTabs(inRect, tabs);
 
 
+            // The group ends in a finally, so a throw inside the tab code still pops the group's GUIClip.
             GUI.BeginGroup(new Rect(0, inRect.yMin, inRect.width, inRect.height));
+            try
             {
                 Rect groupRect = inRect.AtZero();
                 switch (currentTab)
@@ -56,7 +83,12 @@ namespace Multiplayer.Client
                         break;
                 }
             }
-            GUI.EndGroup();
+            finally
+            {
+                GUI.EndGroup();
+            }
+
+            VisitLinkPanel.DoSidebarFooter(inRect);
         }
 
         private static void DrawFactionChooser(Rect inRect)
@@ -79,7 +111,8 @@ namespace Multiplayer.Client
             // END Line
 
             // Faction List
-            Rect outRect = new Rect(0, inRect.yMin + 10, inRect.width - 16, inRect.height - 20);
+            // The 24 px at the bottom belong to the visit link line of VisitLinkPanel.DoSidebarFooter.
+            Rect outRect = new Rect(0, inRect.yMin + 10, inRect.width - 16, inRect.height - 20 - 24f);
             float height = allPlayerFactions.Count() * 40;
             Rect viewRect = new Rect(0, 0, outRect.width - 16f, height);
             Widgets.BeginScrollView(outRect, ref joinFactionScroll, viewRect, true);
@@ -314,7 +347,48 @@ namespace Multiplayer.Client
             Text.Anchor = TextAnchor.UpperLeft;
 
             viewRect.yMin += rowHeight + spacing;
+
+            // The picked scenario sets the new colony's start; the world's scenario keeps the ongoing rules.
+            string scenarioNote = CreationTexts.ScenarioNote(Find.Scenario.name);
+            float noteHeight;
+            using (MpStyle.Set(GameFont.Tiny))
+            {
+                noteHeight = Text.CalcHeight(scenarioNote, viewRect.width);
+                Widgets.Label(new Rect(viewRect.x, viewRect.y, viewRect.width, noteHeight), scenarioNote);
+            }
+
+            viewRect.yMin += noteHeight + spacing;
             // END Scanerio Chooser
+
+            // Map Size Row
+            rowHeight = 24f;
+            Rect mapSizeRowRect = new Rect(viewRect.x, viewRect.y, viewRect.width, rowHeight);
+            Rect mapSizeButtonRect =
+                new Rect(mapSizeRowRect.xMax - fieldWidth, mapSizeRowRect.y, fieldWidth, rowHeight);
+
+            using (MpStyle.Set(TextAnchor.MiddleLeft))
+                Widgets.Label(mapSizeRowRect, CreationTexts.MapSizeLabel);
+
+            if (Widgets.ButtonText(mapSizeButtonRect, CreationTexts.MapSizeOption(MapSizeForCommand())))
+            {
+                var options = MapSizeRules.Offered
+                    .Select(size => new FloatMenuOption(CreationTexts.MapSizeOption(size), () => chosenMapSize = size))
+                    .ToList();
+                Find.WindowStack.Add(new FloatMenu(options));
+            }
+
+            viewRect.yMin += rowHeight + spacing;
+
+            float mapSizeNoteHeight;
+            using (MpStyle.Set(GameFont.Tiny))
+            {
+                mapSizeNoteHeight = Text.CalcHeight(CreationTexts.MapSizeNote, viewRect.width);
+                Widgets.Label(new Rect(viewRect.x, viewRect.y, viewRect.width, mapSizeNoteHeight),
+                    CreationTexts.MapSizeNote);
+            }
+
+            viewRect.yMin += mapSizeNoteHeight + spacing;
+            // END Map Size Row
 
             // Buttons
             float buttonHeight = 35f;
@@ -393,6 +467,7 @@ namespace Multiplayer.Client
                 factionCreationDto.generateMap = generateMap;
                 factionCreationDto.startingPossessions = GetStartingPossessions(startingPawns);
                 factionCreationDto.setupNextMapFromTickZero = setupNextMapFromTickZero;
+                factionCreationDto.mapSize = MapSizeForCommand();
 
                 FactionCreator.CreateFaction(playerId, factionCreationDto);
             }
@@ -418,6 +493,7 @@ namespace Multiplayer.Client
         }
         private static void OpenConfigurationPages()
         {
+            using var scenarioScope = CreationScenario.Enter();
             var gameConfigurationPages = new List<Page>();
             Page_ChooseIdeo_Multifaction ideologyConfigPage = null;
             Page_ConfigureStartingPawns pawnConfigPage = null;
@@ -442,10 +518,10 @@ namespace Multiplayer.Client
 
             Find.WindowStack.Add(PageUtility.StitchedPages(gameConfigurationPages));
         }
+
+        // The picked scenario is not set here: the pages show it inside CreationScenario's scope (design-sync 2a).
         private static void InitializeDataForGameConfigurationPages()
         {
-            Current.Game.Scenario = chosenScenario.scenario;
-
             Current.Game.InitData = new GameInitData
             {
                 startedFromEntry = true,

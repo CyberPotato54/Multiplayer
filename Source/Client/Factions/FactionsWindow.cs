@@ -8,7 +8,7 @@ using Verse;
 
 namespace Multiplayer.Client.Factions;
 
-public class FactionsWindow : Window
+public partial class FactionsWindow : Window
 {
     public override Vector2 InitialSize { get; } = new(700, 600);
 
@@ -103,6 +103,9 @@ public class FactionsWindow : Window
 
             Layouter.EndHorizontal();
         }
+
+        DoPausingDialogs();
+        DoExchangeSection();
 
         Layouter.EndScroll();
         Layouter.EndArea();

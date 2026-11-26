@@ -52,6 +52,7 @@ namespace Multiplayer.Common
                 throw new ReaderException($"String byte length ({bytes}<-1)");
             if (bytes > maxLen)
                 throw new ReaderException($"String too long ({bytes}>{maxLen})");
+            CheckLeft(bytes);
 
             string result = Encoding.UTF8.GetString(array, Position, bytes);
             Position += bytes;
@@ -67,6 +68,7 @@ namespace Multiplayer.Common
                 throw new ReaderException($"String byte length ({bytes}<0)");
             if (bytes > maxLen)
                 throw new ReaderException($"String too long ({bytes}>{maxLen})");
+            CheckLeft(bytes);
 
             string result = Encoding.UTF8.GetString(array, Position, bytes);
             Position += bytes;
@@ -74,8 +76,17 @@ namespace Multiplayer.Common
             return result;
         }
 
+        // Every read that allocates by a declared length checks it against the bytes left first, so a short packet
+        // cannot make the reader allocate more than the packet holds.
+        private void CheckLeft(long len, int elementSize = 1)
+        {
+            if (len < 0 || len * elementSize > Left)
+                throw new ReaderException($"Declared length {len} (x{elementSize} bytes) exceeds the {Left} bytes left");
+        }
+
         public virtual byte[] ReadRaw(int len)
         {
+            CheckLeft(len);
             return array.SubArray(IncrementIndex(len), len);
         }
 
@@ -100,6 +111,7 @@ namespace Multiplayer.Common
                 throw new ReaderException($"Int array length ({len}<0)");
             if (len > maxLen)
                 throw new ReaderException($"Int array too long ({len}>{maxLen})");
+            CheckLeft(len, sizeof(int));
 
             int[] result = new int[len];
             for (int i = 0; i < len; i++)
@@ -111,6 +123,7 @@ namespace Multiplayer.Common
         public virtual uint[] ReadPrefixedUInts()
         {
             int len = ReadInt32();
+            CheckLeft(len, sizeof(uint));
             uint[] result = new uint[len];
             for (int i = 0; i < len; i++)
                 result[i] = ReadUInt32();
@@ -120,6 +133,7 @@ namespace Multiplayer.Common
         public virtual ulong[] ReadPrefixedULongs()
         {
             int len = ReadInt32();
+            CheckLeft(len, sizeof(ulong));
             ulong[] result = new ulong[len];
             for (int i = 0; i < len; i++) {
                 result[i] = ReadULong();
@@ -130,6 +144,7 @@ namespace Multiplayer.Common
         public virtual string?[] ReadPrefixedStrings()
         {
             int len = ReadInt32();
+            CheckLeft(len, sizeof(int)); // each string holds at least its own length prefix
             string?[] result = new string[len];
             for (int i = 0; i < len; i++)
                 result[i] = ReadString();

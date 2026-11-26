@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using HarmonyLib;
+using Multiplayer.Client.Factions;
 using RimWorld;
 using Verse;
 
@@ -11,10 +12,26 @@ public static class MapSetup
 {
     public static bool SetupNextMapFromTickZero;
 
-    static void Prefix(ref Action<Map> extraInitBeforeContentGen)
+    static void Prefix(ref Action<Map> extraInitBeforeContentGen, ref GameInitData __state)
     {
         if (Multiplayer.Client == null) return;
         extraInitBeforeContentGen += map => SetupMap(map);
+
+        // Game.InitData can differ between clients: the "Create faction" pages set it on the creating client from the
+        // Settle click until the next reload, and CreateFaction sets it on every client that ran it. Map generation
+        // reads it (WeatherDecider.StartInitialWeather, the starting pawns' thoughts in Scenario.PostMapGenerate), so
+        // any map generated outside CreateFaction must not see it, or that map differs between clients.
+        if (!FactionCreator.generatingMap && Current.Game != null)
+        {
+            __state = Current.Game.InitData;
+            Current.Game.InitData = null;
+        }
+    }
+
+    static void Finalizer(GameInitData __state)
+    {
+        if (__state != null && Current.Game != null)
+            Current.Game.InitData = __state;
     }
 
     public static void SetupMap(Map map, bool usingMapTimeFromSingleplayer = false)
@@ -32,8 +49,10 @@ public static class MapSetup
         // Store all current managers for Faction.OfPlayer
         InitFactionDataFromMap(map, Faction.OfPlayer);
 
-        // Add all other (non Faction.OfPlayer) factions to the map
-        foreach (var faction in Find.FactionManager.AllFactions.Where(f => f.IsPlayer))
+        // Add all other (non Faction.OfPlayer) factions to the map. Temporary factions are left out: the "Create
+        // faction" pawn page adds one on the creating client only (Page_ConfigureStartingPawns_Multifaction), and its
+        // map data would take area ids from the shared counter on that client alone.
+        foreach (var faction in Find.FactionManager.AllFactions.Where(f => f.IsPlayer && !f.temporary))
             if (faction != Faction.OfPlayer)
                 InitNewFactionData(map, faction);
     }
@@ -68,8 +87,10 @@ public static class MapSetup
             startingTimeSpeed = TimeSpeed.Paused;
         }
 
-        if (!Multiplayer.GameComp.asyncTime)
-            startingTimeSpeed = Find.TickManager.CurTimeSpeed;
+        // With async time off every map shares the world's speed. The global speed is the viewer's between ticks and
+        // this can run in a long event outside every time bracket, so the synced stored value is read instead.
+        if (!Multiplayer.GameComp.asyncTime && !usingMapTimeFromSingleplayer)
+            startingTimeSpeed = Multiplayer.AsyncWorldTime.StoredTimeSpeed;
 
         var asyncTimeCompForMap = new AsyncTimeComp(map, gameStartAbsTick)
         {

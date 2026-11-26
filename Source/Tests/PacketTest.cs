@@ -173,6 +173,16 @@ public class PacketTest
 
         yield return new ServerProtocolOkPacket(true, true) { autosaveInterval = 5f, autosaveUnit = AutosaveUnit.Minutes };
         yield return new ServerProtocolOkPacket(false, false);
+        yield return new ServerProtocolOkPacket(false, true) { loginMode = LoginMode.None };
+        yield return new ServerProtocolOkPacket(true, true) { loginMode = LoginMode.SharedPassword };
+        yield return new ServerProtocolOkPacket(true, true)
+            { autosaveInterval = 5f, autosaveUnit = AutosaveUnit.Minutes, loginMode = LoginMode.Accounts };
+        yield return new ServerProtocolOkPacket(false, false) { allowUnsafeActions = true };
+        yield return new ServerProtocolOkPacket(true, true)
+        {
+            autosaveInterval = 5f, autosaveUnit = AutosaveUnit.Minutes, loginMode = LoginMode.Accounts,
+            allowUnsafeActions = true
+        };
 
         yield return new ClientUsernamePacket("username");
         yield return new ClientUsernamePacket("username", "password");
@@ -209,8 +219,33 @@ public class PacketTest
                 DefCheckStatus.Not_Found
             ],
             configsIncluded = false,
+            listVerified = true,
             ServerInitData = [mpModData],
         };
+
+        yield return new ServerPlannedModListPacket
+        {
+            askIds = true,
+            verified = false,
+            mods =
+            [
+                new PlannedModData { packageId = "ludeon.rimworld", name = "Core", workshopId = 0 },
+                new PlannedModData { packageId = "example.alpha", name = "Alpha", workshopId = 1000001 }
+            ]
+        };
+        yield return new ServerPlannedModListPacket { askIds = false, verified = true, mods = [] };
+
+        yield return new ClientPlannedModIdsPacket
+        {
+            copies =
+            [
+                new ReportedModCopy
+                    { packageId = "ludeon.rimworld", name = "Core", workshopId = 0, active = true },
+                new ReportedModCopy
+                    { packageId = "example.alpha", name = "Alpha", workshopId = 1000001, active = false }
+            ]
+        };
+        yield return new ClientPlannedModIdsPacket { copies = [] };
 
         yield return new ClientFrameTimePacket(0f);
         yield return new ClientFrameTimePacket(0.5f);
@@ -273,6 +308,116 @@ public class PacketTest
     }
 
     [Test]
+    public void ClientSelectedPacket_RoundtripsExactly8000Ids()
+    {
+        var ids = Enumerable.Range(0, 8000).ToArray();
+        var original = new ClientSelectedPacket { newlySelectedIds = ids, unselectedIds = ids, reset = true };
+        var binder = RuntimeBinderOf(original);
+
+        var deserialized = (ClientSelectedPacket)binder.Deserialize(binder.Serialize(original));
+
+        deserialized.newlySelectedIds.Should().Equal(ids);
+        deserialized.unselectedIds.Should().Equal(ids);
+        deserialized.reset.Should().BeTrue();
+    }
+
+    [Test]
+    public void ClientSelectedPacket_Refuses8001Ids()
+    {
+        var ids = Enumerable.Range(0, 8001).ToArray();
+        var fits = new[] { 1, 2, 3 };
+        var packets = new[]
+        {
+            new ClientSelectedPacket { newlySelectedIds = ids, unselectedIds = fits },
+            new ClientSelectedPacket { newlySelectedIds = fits, unselectedIds = ids }
+        };
+
+        foreach (var packet in packets)
+        {
+            // The writer refuses the packet.
+            var strict = packet;
+            Assert.Throws<WriterException>(() => strict.Serialize());
+
+            // The reader refuses the bytes a modified client would send.
+            var lenient = packet;
+            var bytes = new ByteWriter();
+            lenient.Bind(new Tests.Fuzz.LenientPacketWriter(bytes));
+            var binder = RuntimeBinderOf(typeof(ClientSelectedPacket));
+            Assert.Throws<ReaderException>(() => binder.Deserialize(bytes.ToArray()));
+        }
+    }
+
+    private static void AssertRefusedByWriterAndReader<T>(T packet) where T : struct, IPacket
+    {
+        // The writer refuses the packet.
+        var strict = packet;
+        Assert.Throws<WriterException>(() => strict.Serialize());
+
+        // The reader refuses the bytes a modified peer would send.
+        var lenient = packet;
+        var bytes = new ByteWriter();
+        lenient.Bind(new Tests.Fuzz.LenientPacketWriter(bytes));
+        var binder = RuntimeBinderOf(typeof(T));
+        Assert.Throws<ReaderException>(() => binder.Deserialize(bytes.ToArray()));
+    }
+
+    [Test]
+    public void PlannedModList_Refuses1001Mods()
+    {
+        var mods = Enumerable.Range(0, ServerPlannedModListPacket.MaxMods + 1)
+            .Select(i => new PlannedModData { packageId = "a.b" + i, name = "n", workshopId = 1 }).ToArray();
+        AssertRefusedByWriterAndReader(new ServerPlannedModListPacket { mods = mods });
+
+        var exact = new ServerPlannedModListPacket { mods = mods[..ServerPlannedModListPacket.MaxMods] };
+        var binder = RuntimeBinderOf(typeof(ServerPlannedModListPacket));
+        var back = (ServerPlannedModListPacket)binder.Deserialize(binder.Serialize(exact));
+        back.mods.Should().HaveCount(ServerPlannedModListPacket.MaxMods);
+    }
+
+    [Test]
+    public void PlannedModIds_Refuses2001Copies()
+    {
+        var copies = Enumerable.Range(0, ClientPlannedModIdsPacket.MaxCopies + 1)
+            .Select(i => new ReportedModCopy { packageId = "a.b" + i, name = "n", workshopId = 1, active = true })
+            .ToArray();
+        AssertRefusedByWriterAndReader(new ClientPlannedModIdsPacket { copies = copies });
+
+        var exact = new ClientPlannedModIdsPacket { copies = copies[..ClientPlannedModIdsPacket.MaxCopies] };
+        var binder = RuntimeBinderOf(typeof(ClientPlannedModIdsPacket));
+        var back = (ClientPlannedModIdsPacket)binder.Deserialize(binder.Serialize(exact));
+        back.copies.Should().HaveCount(ClientPlannedModIdsPacket.MaxCopies);
+    }
+
+    [Test]
+    public void JoinData_ListVerified_RoundTrips_BeforeTheModList()
+    {
+        var modData = new ClientInitDataPacket.ModData
+        {
+            name = "Multiplayer",
+            packageIdNonUnique = "rwmt.multiplayer",
+            source = ClientInitDataPacket.ModSource.SteamWorkshop,
+            config = null,
+            files = [],
+            publishedFileId = 0,
+        };
+        var binder = RuntimeBinderOf(typeof(ServerJoinDataPacket));
+        foreach (var verified in new[] { true, false })
+        {
+            var original = new ServerJoinDataPacket
+            {
+                gameName = "G", playerId = 2, rwVersion = "1.6", mpVersion = "0.1",
+                defStatus = [DefCheckStatus.Ok], configsIncluded = true, listVerified = verified,
+                ServerInitData = [modData],
+            };
+            var back = (ServerJoinDataPacket)binder.Deserialize(binder.Serialize(original));
+            back.listVerified.Should().Be(verified);
+            back.configsIncluded.Should().BeTrue();
+            back.ServerInitData.Should().HaveCount(1);
+            back.ServerInitData[0].packageIdNonUnique.Should().Be("rwmt.multiplayer");
+        }
+    }
+
+    [Test]
     public async Task SnapshotBinaryRepresentation()
     {
         var packetsByType = RoundtripPackets().GroupBy(p => p.GetType());
@@ -307,4 +452,111 @@ public class PacketTest
         packet ??= (IPacket)Activator.CreateInstance(type)!;
         packet.Bind(buf);
     };
+
+    private static byte[] WriteProtocolOk(ServerProtocolOkPacket packet)
+    {
+        var writer = new ByteWriter();
+        packet.Bind(new PacketWriter(writer));
+        return writer.ToArray();
+    }
+
+    private static ServerProtocolOkPacket ReadProtocolOk(byte[] bytes)
+    {
+        var packet = new ServerProtocolOkPacket();
+        packet.Bind(new PacketReader(new ByteReader(bytes)));
+        return packet;
+    }
+
+    private static readonly byte[] TodaysProtocolOk = [1, 1, 0, 0, 0xA0, 0x40, 1, 0, 0, 0];
+
+    [Test]
+    public void ProtocolOk_Unspecified_WritesTodaysBytes()
+    {
+        var packet = new ServerProtocolOkPacket(true, true) { autosaveInterval = 5f, autosaveUnit = AutosaveUnit.Minutes };
+
+        Assert.That(packet.loginMode, Is.EqualTo(LoginMode.Unspecified));
+        Assert.That(WriteProtocolOk(packet), Is.EqualTo(TodaysProtocolOk));
+    }
+
+    [TestCase(LoginMode.None, (byte)1)]
+    [TestCase(LoginMode.SharedPassword, (byte)2)]
+    [TestCase(LoginMode.Accounts, (byte)3)]
+    public void ProtocolOk_AMode_AddsOneTrailingByte(LoginMode mode, byte expected)
+    {
+        var bytes = WriteProtocolOk(new ServerProtocolOkPacket(true, true)
+            { autosaveInterval = 5f, autosaveUnit = AutosaveUnit.Minutes, loginMode = mode });
+
+        Assert.That(bytes, Is.EqualTo(TodaysProtocolOk.Append(expected).ToArray()));
+        Assert.That(ReadProtocolOk(bytes).loginMode, Is.EqualTo(mode));
+    }
+
+    [Test]
+    public void ProtocolOk_TodaysTenBytes_ReadAsUnspecified()
+    {
+        var read = ReadProtocolOk(TodaysProtocolOk);
+
+        Assert.That(read.loginMode, Is.EqualTo(LoginMode.Unspecified));
+        Assert.That(read.hasPassword, Is.True);
+        Assert.That(read.isStandaloneServer, Is.True);
+        Assert.That(read.autosaveInterval, Is.EqualTo(5f));
+        Assert.That(read.autosaveUnit, Is.EqualTo(AutosaveUnit.Minutes));
+    }
+
+    [TestCase((byte)0)]
+    [TestCase((byte)4)]
+    [TestCase((byte)9)]
+    [TestCase((byte)255)]
+    public void ProtocolOk_AnUnknownTrailingByte_ReadsAsUnspecified(byte trailing)
+    {
+        var read = ReadProtocolOk(TodaysProtocolOk.Append(trailing).ToArray());
+
+        Assert.That(read.loginMode, Is.EqualTo(LoginMode.Unspecified));
+        Assert.That(read.autosaveInterval, Is.EqualTo(5f));
+    }
+
+    [Test]
+    public void ProtocolOk_FlagOff_WritesTodaysBytes()
+    {
+        var packet = new ServerProtocolOkPacket(true, true) { autosaveInterval = 5f, autosaveUnit = AutosaveUnit.Minutes };
+        Assert.That(packet.allowUnsafeActions, Is.False);
+        Assert.That(WriteProtocolOk(packet), Is.EqualTo(TodaysProtocolOk));
+    }
+
+    [Test]
+    public void ProtocolOk_FlagOn_HostedGame_WritesAZeroModeByteThenTheFlag()
+    {
+        var bytes = WriteProtocolOk(new ServerProtocolOkPacket(true, true)
+            { autosaveInterval = 5f, autosaveUnit = AutosaveUnit.Minutes, allowUnsafeActions = true });
+
+        Assert.That(bytes, Is.EqualTo(TodaysProtocolOk.Append((byte)0).Append((byte)1).ToArray()));
+        var read = ReadProtocolOk(bytes);
+        Assert.That(read.loginMode, Is.EqualTo(LoginMode.Unspecified));
+        Assert.That(read.allowUnsafeActions, Is.True);
+    }
+
+    [TestCase(LoginMode.None, (byte)1)]
+    [TestCase(LoginMode.Accounts, (byte)3)]
+    public void ProtocolOk_FlagOn_WithAMode_WritesTheModeThenTheFlag(LoginMode mode, byte modeByte)
+    {
+        var bytes = WriteProtocolOk(new ServerProtocolOkPacket(true, true)
+            { autosaveInterval = 5f, autosaveUnit = AutosaveUnit.Minutes, loginMode = mode, allowUnsafeActions = true });
+
+        Assert.That(bytes, Is.EqualTo(TodaysProtocolOk.Append(modeByte).Append((byte)1).ToArray()));
+        Assert.That(ReadProtocolOk(bytes).loginMode, Is.EqualTo(mode));
+        Assert.That(ReadProtocolOk(bytes).allowUnsafeActions, Is.True);
+    }
+
+    [TestCase((byte)0)]
+    [TestCase((byte)2)]
+    [TestCase((byte)255)]
+    public void ProtocolOk_ATrailingFlagByteOtherThanOne_ReadsAsOff(byte flag)
+    {
+        var read = ReadProtocolOk(TodaysProtocolOk.Append((byte)3).Append(flag).ToArray());
+        Assert.That(read.loginMode, Is.EqualTo(LoginMode.Accounts));
+        Assert.That(read.allowUnsafeActions, Is.False);
+    }
+
+    [Test]
+    public void ProtocolOk_AModeByteAlone_ReadsAsOff() =>
+        Assert.That(ReadProtocolOk(TodaysProtocolOk.Append((byte)2).ToArray()).allowUnsafeActions, Is.False);
 }

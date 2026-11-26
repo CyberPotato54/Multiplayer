@@ -16,6 +16,10 @@ public partial class BootstrapConfiguratorWindow : Window, IConnectionStatusList
     private readonly ConnectionBase connection;
     private readonly IConnector reconnectConnector;
     private BootstrapServerState bootstrapState = BootstrapServerState.None;
+
+    // The world rules of the server's settings, from its last bootstrap packet. The world is created with them. Null
+    // when the server sent none. Leaving bootstrap mode keeps them, because the game is created while disconnected.
+    private BootstrapWorldRules? serverRules;
     private float height = 620f;
 
     private ServerSettings settings;
@@ -157,7 +161,11 @@ public partial class BootstrapConfiguratorWindow : Window, IConnectionStatusList
     internal void ApplyBootstrapState(BootstrapServerState state, bool preserveTransientState = true)
     {
         bootstrapState = state;
+        serverRules = state.Rules;
         saveUploadRequestedByServer = state.RequiresSaveUpload;
+
+        if (!string.IsNullOrEmpty(state.Refusal))
+            OnSaveRefused(state.Refusal, canCreateAgain: state.RequiresSaveUpload && state.Rules != null);
 
         if (state.RequiresSettingsUpload)
         {

@@ -17,6 +17,12 @@ namespace MultiplayerLoader
         public Multiplayer(ModContentPack content) : base(content)
         {
             instance = this;
+            if (ForkGuard.UpstreamActive())
+            {
+                ForkGuard.ShowBothActive();
+                return;
+            }
+
             LoadAssembliesCustom();
 
             FindTypeInAppDomain("Multiplayer.Client.Multiplayer")!.GetMethod("InitMultiplayer")!.Invoke(null, [content]);

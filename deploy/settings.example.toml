@@ -1,0 +1,85 @@
+gameName = "Example Rim"
+directAddress = "0.0.0.0:30502"
+maxPlayers = 8
+direct = true
+lan = false
+# asyncTime, multifaction and timeControl are the rules of the world. While the server holds no world, the game that
+# creates the world takes them from here; see "The world rules come from settings.toml" in docs/hosting-unraid.md.
+asyncTime = true
+multifaction = true
+hasPassword = true
+# Replace the placeholder with a password of your own: the server refuses to start with it.
+password = "SET_ON_THE_SERVER"
+devModeScope = "HostOnly"
+debugMode = false
+autosaveInterval = 1.0
+autosaveUnit = "Days"
+standaloneDesyncCheck = "Log"
+pauseOnJoin = false
+# Greyed-out actions that are not safe in multiplayer yet stay greyed out while this is false. Keep it false on a
+# world people play; see "Allowing unsafe actions for tests" in docs/hosting-unraid.md.
+allowUnsafeActions = false
+
+# The safe setup: personal accounts, and each colony belongs to its players. Without accounts a name is only typed, and
+# with factions "Off" or "Remember" a player can enter any colony. A new server has no admin yet, so set
+# accounts = false for the first world upload only; see "First-time seeding" and "Accounts and admins" in
+# docs/hosting-unraid.md.
+[identity]
+accounts = true
+maxAccounts = 16
+# For a world that already has colonies, see "Turning ownership on" in docs/hosting-unraid.md.
+factions = "Owned"
+
+# The join message is a list of up to 5 lines; see "Reloading settings" in docs/hosting-unraid.md.
+[join]
+message = ["Welcome to Example Rim."]
+
+# Lag and offline colonies; see "Lag and colonies on their own clocks" in docs/hosting-unraid.md.
+# After the owner checks pass: waitSeconds = 20 on any world; holdMaps = true and mapSpeed = "Owners"
+# on a world uploaded with async time.
+[lag]
+pauseBehindTicks = 90
+maxSlowdownPercent = 200
+maxFrameTimePercent = 400
+waitSeconds = 0
+catchUpTicks = 30
+
+[offline]
+holdMaps = false
+reassertSeconds = 300
+maxMapsPerFaction = 8
+mapSpeed = "Everyone"
+
+# The server's autosave: a join point every autosaveMinutes of the shared clock. Switch it on in a restart, in one
+# edit with autosaveInterval = 0 above; see "The server's autosave" in docs/hosting-unraid.md.
+[history]
+keepRecent = 10
+keepHourly = 6
+keepDaily = 14
+maxTotalMiB = 2048
+minFreeMiB = 512
+autosaveMinutes = 0
+
+# Mod pinning needs accounts. With "On" the mod reference, and the list of admin-only commands in it, comes from a
+# verified admin and survives restarts; see "After a mod update" in docs/hosting-unraid.md.
+[mods]
+pin = "On"
+
+[evidence]
+maxIncidents = 20
+maxTotalMiB = 128
+
+# Notifications. The url is a secret: keep this file at mode 600. Empty turns the webhook off.
+[webhook]
+url = ""
+format = "discord"
+events = ["server.*", "player.joined", "player.left", "joinpoint.failed", "desync.*", "shutdown.*", "rollback.*", "note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size"]
+
+# The shutdown command forces a join point this many seconds before the stop. 0 turns that off.
+[shutdown]
+joinPointLeadSeconds = 30
+
+# Shown in the protocol refusal to a zip install, an upstream client or a newer game; a Workshop game that is behind
+# gets Update now instead. At most 120 characters of printable ASCII. No secret, no private address.
+[onboarding]
+buildHint = ""

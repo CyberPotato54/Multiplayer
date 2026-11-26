@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using HarmonyLib;
 using JetBrains.Annotations;
+using Multiplayer.Client.Factions;
 using Multiplayer.Common;
 using Multiplayer.Common.Util;
 using RimWorld;
@@ -53,6 +54,7 @@ public class SaveableDesyncInfo(
             if (extraLogs != null) zip.AddEntry("local_logs.txt", extraLogs);
 
             zip.AddEntry("local_metadata.txt", metadata.Result);
+            zip.AddEntry("local_incident_tally.txt", IncidentDiagnostics.Tally.Format());
 
             try
             {

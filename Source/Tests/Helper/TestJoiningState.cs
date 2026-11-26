@@ -30,7 +30,7 @@ public class TestJoiningState : AsyncConnectionState
             modCtorRoundMode = RoundModeEnum.ToNearest,
             staticCtorRoundMode = RoundModeEnum.ToNearest,
             defInfos = [],
-            rawMods = []
+            rawMods = ClientInitDataPacket.ModData.ListBinder.Serialize([])
         });
 
         var p = await Packet(Packets.Server_UsernameOk);

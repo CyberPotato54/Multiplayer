@@ -50,6 +50,10 @@ namespace Multiplayer.Client.AsyncTime
         static bool Prefix() => Multiplayer.Client == null || !MapUpdateMarker.updating;
     }
 
+    // DateNotifierTick runs in the world tick and in the faction context the world tick sets on every client (the
+    // spectator faction in multifaction, see AsyncWorldTimeComp.PreContext). It must not switch to the local player's
+    // faction: Map.IsPlayerHome then counts only that client's own colonies, so clients would pick different home maps,
+    // compute different seasons and create the season message and the first summer letter on some clients only.
     [HarmonyPatch(typeof(DateNotifier), nameof(DateNotifier.DateNotifierTick))]
     static class DateNotifierPatch
     {
@@ -61,7 +65,6 @@ namespace Multiplayer.Client.AsyncTime
             if (map == null) return;
 
             __state = Find.TickManager.TicksGame;
-            FactionContext.Push(Multiplayer.RealPlayerFaction);
             Find.TickManager.DebugSetTicksGame(map.AsyncTime().mapTicks);
         }
 
@@ -69,7 +72,6 @@ namespace Multiplayer.Client.AsyncTime
         {
             if (!__state.HasValue) return;
             Find.TickManager.DebugSetTicksGame(__state.Value);
-            FactionContext.Pop();
         }
     }
 

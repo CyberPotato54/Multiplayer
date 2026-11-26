@@ -27,13 +27,16 @@ namespace Multiplayer.Client
 
         public static TempGameData SaveAndReload(ReloadOptimizationMode optimizationMode)
         {
-            var data = SaveAndReloadCore(optimizationMode);
+            var data = SaveAndReloadCore(optimizationMode, new PhaseTimes());
             ReloadOptimization.Complete(optimizationMode);
             return data;
         }
 
-        private static TempGameData SaveAndReloadCore(ReloadOptimizationMode optimizationMode)
+        private static TempGameData SaveAndReloadCore(ReloadOptimizationMode optimizationMode, PhaseTimes times)
         {
+            times ??= new PhaseTimes();
+            var phaseStart = TimingClock.Timestamp();
+
             Multiplayer.reloading = true;
 
             var tweenedPos = new Dictionary<int, Vector3>();
@@ -66,6 +69,8 @@ namespace Multiplayer.Client
                 gameData = SaveGameData();
             }
 
+            phaseStart = times.Lap("save", phaseStart);
+
             MusicManagerPlay musicManager = null;
             if (Find.MusicManagerPlay.gameObjectCreated)
             {
@@ -80,6 +85,8 @@ namespace Multiplayer.Client
 
             if (musicManager != null)
                 Current.Root_Play.musicManagerPlay = musicManager;
+
+            phaseStart = times.Lap("load", phaseStart);
 
             var reloadPlan = ReloadOptimization.PlanFor(optimizationMode);
             Multiplayer.game.ChangeRealPlayerFaction(
@@ -112,14 +119,21 @@ namespace Multiplayer.Client
 
             Multiplayer.reloading = false;
 
+            times.Lap("restore", phaseStart);
+
             return gameData;
         }
 
-        public static GameDataSnapshot SaveReloadAndCreateSnapshot(bool removeCurrentMapId, ReloadOptimizationMode optimizationMode)
+        public static GameDataSnapshot SaveReloadAndCreateSnapshot(bool removeCurrentMapId,
+            ReloadOptimizationMode optimizationMode, PhaseTimes times = null)
         {
-            var data = SaveAndReloadCore(optimizationMode);
+            times ??= new PhaseTimes();
+            var data = SaveAndReloadCore(optimizationMode, times);
+            var phaseStart = TimingClock.Timestamp();
             var snapshot = CreateGameDataSnapshot(data, removeCurrentMapId);
+            phaseStart = times.Lap("snapshot", phaseStart);
             ReloadOptimization.Complete(optimizationMode);
+            times.Lap("drawers", phaseStart);
             return snapshot;
         }
 
@@ -128,6 +142,12 @@ namespace Multiplayer.Client
             DeepProfiler.Start("Multiplayer LoadInMainThread");
 
             ClearState();
+            // As vanilla does before it clears maps and world: ClearAllMapsAndWorld only drops references, and the
+            // native buffers of the path finders and grids, the map meshes and the planet layers are freed only by
+            // Game.Dispose. This runs on the main thread (a synchronous long event). At a join point every client runs
+            // it at the same tick. Outside the old game it only resets the static of SteadyEnvironmentEffects, to the
+            // value that a player who joins from the saved game starts with.
+            ReloadDisposal.DisposeCurrentGame(nameof(LoadInMainThread));
             MemoryUtility.ClearAllMapsAndWorld();
 
             LoadPatch.gameToLoad = gameData;
@@ -226,14 +246,17 @@ namespace Multiplayer.Client
             );
         }
 
-        public static void SendGameData(GameDataSnapshot snapshot, bool async)
+        public static void SendGameData(GameDataSnapshot snapshot, bool async, int timingTimer = -1)
         {
+            long timingRaw = timingTimer >= 0 ? ClientTiming.RawBytes(snapshot) : 0;
+
             var mapsData = new Dictionary<int, byte[]>(snapshot.MapData);
             var gameData = snapshot.GameData;
             var sessionData = snapshot.SessionData;
 
             void Send()
             {
+                var timingStart = TimingClock.Timestamp();
                 var writer = new ByteWriter();
 
                 writer.WriteInt32(mapsData.Count);
@@ -247,8 +270,15 @@ namespace Multiplayer.Client
                 writer.WritePrefixedBytes(GZipStream.CompressBuffer(sessionData));
 
                 byte[] data = writer.ToArray();
+                var timingMs = TimingClock.Ms(timingStart, TimingClock.Timestamp());
 
-                OnMainThread.Enqueue(() => Multiplayer.Client?.SendFragmented(Packets.Client_WorldDataUpload, data));
+                OnMainThread.Enqueue(() =>
+                {
+                    if (timingTimer >= 0)
+                        MpLog.Log(ClientTimingText.Upload(timingTimer, timingRaw, data.Length, timingMs));
+                    Multiplayer.Client?.SendFragmented(Packets.Client_WorldDataUpload, data);
+                    QuitSave.NotifyUploadHandedOff(data.Length);
+                });
             };
 
             if (async)

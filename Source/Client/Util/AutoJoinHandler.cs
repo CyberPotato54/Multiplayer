@@ -1,4 +1,5 @@
 using System;
+using Multiplayer.Common;
 using Verse;
 
 namespace Multiplayer.Client.Util;
@@ -23,24 +24,67 @@ public static class AutoJoinHandler
 
     public static void JoinIfApplicable()
     {
+        // The pending join file of Update now is taken first, so every start consumes it. The environment and the
+        // command line win over it.
+        var pending = WorkshopUpdate.TakePending(MpUtil.RwDataFile(WorkshopUpdate.PendingFileName), DateTime.UtcNow);
+
         // TODO consider support for SteamApps.GetLaunchCommandLine. Not sure if Steam is passing args through that
         //   for RimWorld
-        var env = false;
-        if (!(env = GetConnectionStringFromEnv(out var connString)) && !GetConnectionStringFromCmdLine(out connString))
-            return;
+        string source;
+        if (GetConnectionStringFromEnv(out var connString))
+        {
+            source = "env";
+        }
+        else if (GetConnectionStringFromCmdLine(out connString))
+        {
+            source = "command line argument";
+        }
+        else
+        {
+            if (pending == null) return;
+            // Steam is asked only when this game still runs the build it had when Update now was pressed and that
+            // build differs from the server's.
+            var step = WorkshopUpdate.StartAction(pending, MpVersion.Version, UpdateNow.SteamIdle);
+            if (step == StartStep.StillOld)
+            {
+                ShowStillOld(pending);
+                return;
+            }
+            if (step == StartStep.Differs)
+            {
+                ShowDiffers(pending);
+                return;
+            }
+            connString = pending.Connect;
+            source = "update join file";
+        }
 
         if (!ConnectorRegistry.TryParse(connString, out var connector))
         {
             // As a fallback, try to just parse it as an IP address
             if (!LiteNetConnector.TryParse(connString, out connector))
             {
-                var source = env ? "env" : "command line argument";
                 Log.Error($"Failed to parse connection string from {source}: {connString}");
                 return;
             }
         }
 
         ClientUtil.DoubleLongEvent(() => ClientUtil.TryConnectWithWindow(connector, false), "MpConnecting");
+    }
+
+    // Update now writes a new pending file and closes the game again. Cancel leaves the player at the main menu.
+    private static void ShowStillOld(PendingJoin pending) =>
+        LongEventHandler.ExecuteWhenFinished(() => Find.WindowStack.Add(new Dialog_MessageBox(
+            WorkshopTexts.StillOld(pending.ServerBuild, MpVersion.Version), WorkshopTexts.UpdateNowButton,
+            () => UpdateNow.Start(pending.Connect, pending.ServerBuild), "CancelButton".Translate())));
+
+    // Steam is idle and left this game's build alone, so it has no other build to give. The join windows of this
+    // session offer no Update now for this server build.
+    private static void ShowDiffers(PendingJoin pending)
+    {
+        UpdateNow.SteamLacks.Add(pending.ServerBuild);
+        LongEventHandler.ExecuteWhenFinished(() =>
+            Find.WindowStack.Add(new Dialog_MessageBox(WorkshopTexts.Differs, "OK".Translate())));
     }
 
     public static void SetForChildProcess(IConnector connector) =>

@@ -70,19 +70,45 @@ namespace Multiplayer.Client.Patches
             e => e.FirstOrDefault()
         );
 
+        static MethodBase Shuffle = AccessTools.Method(typeof(GenList), nameof(GenList.Shuffle)).MakeGenericMethod(typeof(NameTriple));
+
         static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> e)
         {
             List<CodeInstruction> insts = new List<CodeInstruction>(e);
 
+            // Load the list the same way it's loaded for the shuffle call
+            CodeInstruction loadList = null;
+            for (int i = 1; i < insts.Count; i++)
+            {
+                if (insts[i].Calls((MethodInfo)Shuffle) && insts[i - 1].IsLdloc())
+                {
+                    loadList = new CodeInstruction(insts[i - 1].opcode, insts[i - 1].operand);
+                    break;
+                }
+            }
+
+            if (loadList == null)
+            {
+                Log.Error("MP: Couldn't find the shuffled name list in PawnBioAndNameGenerator.TryGetRandomUnusedSolidName, assuming local 1. Was the original method changed?");
+                loadList = new CodeInstruction(OpCodes.Ldloc_1);
+            }
+
+            int patched = 0;
             for (int i = insts.Count - 1; i >= 0; i--)
             {
                 if (insts[i].operand as MethodBase == FirstOrDefault)
+                {
                     insts.Insert(
                        i + 1,
-                       new CodeInstruction(OpCodes.Ldloc_1),
+                       loadList.Clone(),
                        new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(GenerateNewPawnInternalPatch), nameof(Unshuffle)).MakeGenericMethod(typeof(NameTriple)))
                    );
+                    patched++;
+                }
             }
+
+            if (patched == 0)
+                Log.Error("MP: Couldn't find FirstOrDefault in PawnBioAndNameGenerator.TryGetRandomUnusedSolidName. Was the original method changed?");
 
             return insts;
         }
@@ -134,6 +160,8 @@ namespace Multiplayer.Client.Patches
 
         static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
         {
+            int patched = 0;
+
             foreach (var inst in insts)
             {
                 yield return inst;
@@ -142,8 +170,12 @@ namespace Multiplayer.Client.Patches
                 {
                     yield return new CodeInstruction(OpCodes.Ldc_I4_1);
                     yield return new CodeInstruction(OpCodes.Or);
+                    patched++;
                 }
             }
+
+            if (patched == 0)
+                Log.Error("MP: Couldn't find CellRect.Contains in Pawn.ProcessPostTickVisuals. Was the original method changed?");
         }
     }
 
@@ -224,10 +256,13 @@ namespace Multiplayer.Client.Patches
         static bool Prefix() => !Multiplayer.InInterface;
     }
 
+    // The pawns page of a colony creation makes its pawns in ProgramState.Entry, where InInterface is false. Each pawn
+    // of the player faction raised GainedColonist there, which reset the population adaptation of the story watcher
+    // current on the creating PC, on that PC alone (A157). The event is dropped wherever ids are local.
     [HarmonyPatch(typeof(StoryWatcher_PopAdaptation), nameof(StoryWatcher_PopAdaptation.Notify_PawnEvent))]
     static class CancelStoryWatcherEventInInterface
     {
-        static bool Prefix() => !Multiplayer.InInterface;
+        static bool Prefix() => !UniqueIdsPatch.UseLocalIds;
     }
 
     [HarmonyPatch(typeof(AutoSlaughterManager), nameof(AutoSlaughterManager.Notify_ConfigChanged))]
@@ -487,10 +522,34 @@ namespace Multiplayer.Client.Patches
             return matcher.Instructions();
         }
 
+        // The simulation refuses an interface entry (negative tick) and an entry stamped after its own tick. With async
+        // time a thing can be read in another map's tick, whose clock may be far ahead: the vanilla check
+        // "ticksGame - gameTick < cacheStaleAfterTicks" holds for any tick in the future, so the entry stayed in use
+        // until this map's clock passed it. An interface read with no cache window replaces the entry on one PC only,
+        // and from then on only that PC recomputed it (the dlc-day6 JobGiver_GetJoy desync, StatCacheFutureTickTest).
         private static bool HasValueInCache(bool hasValueInCache, StatWorker worker, Thing t)
         {
-            var simulating = !Multiplayer.InInterface;
-            return hasValueInCache && !(simulating && worker.temporaryStatCache[t].gameTick < 0);
+            if (!hasValueInCache || Multiplayer.InInterface) return hasValueInCache;
+            var gameTick = worker.temporaryStatCache[t].gameTick;
+            return gameTick >= 0 && gameTick <= Find.TickManager.TicksGame;
+        }
+
+        // An interface read leaves a simulation entry (tick 0 or more) as it found it. The store at the end of GetValue
+        // replaced it with the interface value and a negative tick on this PC only, so this PC's simulation recomputed
+        // the stat inside a cache window where the other PCs kept the stored value. A new interface entry is still
+        // stored with a negative tick, which the simulation refuses.
+        static void Prefix(StatWorker __instance, Thing thing, ref StatCacheEntry? __state)
+        {
+            __state = null;
+            if (!Multiplayer.InInterface || __instance.temporaryStatCache == null) return;
+            if (__instance.temporaryStatCache.TryGetValue(thing, out var entry) && entry.gameTick >= 0)
+                __state = entry;
+        }
+
+        static void Finalizer(StatWorker __instance, Thing thing, StatCacheEntry? __state)
+        {
+            if (__state is { } entry)
+                __instance.temporaryStatCache[thing] = entry;
         }
 
         private static StatCacheEntry NewCacheTicksCtor(StatCacheEntry entry)
@@ -559,12 +618,17 @@ namespace Multiplayer.Client.Patches
             }
         }
 
-        static void Prefix() => Rand.PushState();
+        static void Prefix(ref bool __state)
+        {
+            Rand.PushState();
+            __state = true;
+        }
 
-        static void Postfix(UndercaveMapComponent __instance)
+        static void Postfix(UndercaveMapComponent __instance, ref bool __state)
         {
             // Pop the RNG state from the prefix
             Rand.PopState();
+            __state = false;
 
             // Make sure the pit gate is collapsing
             if (__instance.pitGate is not { IsCollapsing: true })
@@ -580,21 +644,33 @@ namespace Multiplayer.Client.Patches
             // effecters - it would not be MP safe, but since it happens last it will be fine once we pop the state.
             Rand.PushState();
 
-            // If not looking at the map, trigger the collapse without shake/effecters (since it's not needed for current player).
-            // The call to play a sound is handled by RW itself, since it targets a specific map already.
-            if (Find.CurrentMap != __instance.map)
+            try
             {
-                // Progress the RNG state, matching the RandomInRange call in other two cases
-                Rand.RangeInclusive(0, 100);
-                __instance.TriggerCollapseFX(0, 0);
+                // If not looking at the map, trigger the collapse without shake/effecters (since it's not needed for current player).
+                // The call to play a sound is handled by RW itself, since it targets a specific map already.
+                if (Find.CurrentMap != __instance.map)
+                {
+                    // Progress the RNG state, matching the RandomInRange call in other two cases
+                    Rand.RangeInclusive(0, 100);
+                    __instance.TriggerCollapseFX(0, 0);
+                }
+                // Else, follow vanilla shake/effecter rules
+                else if (__instance.pitGate.CollapseStage == 1)
+                    __instance.TriggerCollapseFX(UndercaveMapComponent.StageOneShakeAmount, UndercaveMapComponent.StageOneNumCollapseEffects.RandomInRange);
+                else
+                    __instance.TriggerCollapseFX(UndercaveMapComponent.StageTwoShakeAmount, UndercaveMapComponent.StageTwoNumCollapseEffects.RandomInRange);
             }
-            // Else, follow vanilla shake/effecter rules
-            else if (__instance.pitGate.CollapseStage == 1)
-                __instance.TriggerCollapseFX(UndercaveMapComponent.StageOneShakeAmount, UndercaveMapComponent.StageOneNumCollapseEffects.RandomInRange);
-            else
-                __instance.TriggerCollapseFX(UndercaveMapComponent.StageTwoShakeAmount, UndercaveMapComponent.StageTwoNumCollapseEffects.RandomInRange);
+            finally
+            {
+                Rand.PopState();
+            }
+        }
 
-            Rand.PopState();
+        // Pops the prefix state if MapComponentTick threw before the postfix could
+        static void Finalizer(bool __state)
+        {
+            if (__state)
+                Rand.PopState();
         }
     }
 
@@ -725,13 +801,28 @@ namespace Multiplayer.Client.Patches
         }
     }
 
-    // FastTileFinder.ComputeQueryJob uses Interlocked.Increment to race-fill a 50-slot result array
-    // across parallel Unity Job batches. Thread scheduling differs between machines, so clients get
-    // different candidate tile sets. Force single-batch execution in MP so tiles are processed in
-    // tileId order, making the first 50 valid tiles consistent across all clients.
-    [HarmonyPatch(typeof(FastTileFinder), nameof(FastTileFinder.Query))]
+    // FastTileFinder.ComputeQueryJob runs in parallel Unity Job batches: Query race-fills a 50-slot result array with
+    // Interlocked.Increment and Closest keeps a closest tile per worker thread, ties going to the lower thread index
+    // (#648). Thread scheduling differs between machines, so clients got different tiles. Force single-batch execution
+    // in MP so tiles are processed in tileId order: the first 50 valid tiles and the first of equally close ones.
+    [HarmonyPatch]
     static class FastTileFinderQueryDeterminismPatch
     {
+        static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(FastTileFinder), nameof(FastTileFinder.Query));
+            yield return AccessTools.Method(typeof(FastTileFinder), nameof(FastTileFinder.Closest));
+        }
+
+        // Query and Closest reuse their last result for the same parameters until a tile changes, but they share the
+        // flag: a call made only by one client's interface could make the simulation reuse a result from before a
+        // tile change. Always recompute in the simulation.
+        static void Prefix(FastTileFinder __instance)
+        {
+            if (Multiplayer.Client != null && !Multiplayer.InInterface)
+                __instance.tileChangedSinceQuery = true;
+        }
+
         static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
             var getIdealBatchCount = AccessTools.Method(typeof(UnityData), nameof(UnityData.GetIdealBatchCount));
@@ -748,6 +839,44 @@ namespace Multiplayer.Client.Patches
 
         static int GetBatchCount(int length) =>
             Multiplayer.Client != null ? length : UnityData.GetIdealBatchCount(length);
+    }
+
+    // OD2-FLOOD-1. IncidentWorker_SeasonalFlooding.CanFireNowSub takes the season from
+    // Find.WorldGrid.LongLatOf(Find.WorldSelector.SelectedTile) (decompile RimWorld/IncidentWorker_SeasonalFlooding.cs:31,
+    // the only read of the selection there). The world selection is each PC's own, so the storyteller's check could pass
+    // on one PC and fail on another. In MP the season is taken at the target map's tile, which is synced state. The
+    // other readers of WorldSelector.SelectedTile in the game are interface code.
+    [HarmonyPatch(typeof(IncidentWorker_SeasonalFlooding), nameof(IncidentWorker_SeasonalFlooding.CanFireNowSub))]
+    static class SeasonalFlooding_SeasonFromTargetMap
+    {
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instr)
+        {
+            var selectedTile = AccessTools.PropertyGetter(typeof(WorldSelector), nameof(WorldSelector.SelectedTile));
+            var replacement = AccessTools.Method(typeof(SeasonalFlooding_SeasonFromTargetMap), nameof(FloodSeasonTile));
+
+            var patched = 0;
+
+            foreach (var ci in instr)
+            {
+                if (ci.Calls(selectedTile))
+                {
+                    // The WorldSelector stays on the stack; load the IncidentParms, argument 1 of the instance method
+                    yield return new CodeInstruction(OpCodes.Ldarg_1).MoveLabelsFrom(ci).MoveBlocksFrom(ci);
+                    yield return new CodeInstruction(OpCodes.Call, replacement);
+                    patched++;
+                    continue;
+                }
+
+                yield return ci;
+            }
+
+            const int expectedPatches = 1;
+            if (patched != expectedPatches)
+                Log.Error($"Patching seasonal flooding failed. Expected patches: {expectedPatches}, actual patches: {patched}.");
+        }
+
+        internal static PlanetTile FloodSeasonTile(WorldSelector selector, IncidentParms parms) =>
+            Multiplayer.Client != null && parms?.target is Map map ? map.Tile : selector.SelectedTile;
     }
 
 

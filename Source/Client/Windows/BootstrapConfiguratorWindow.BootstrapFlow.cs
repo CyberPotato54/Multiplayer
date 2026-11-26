@@ -37,7 +37,7 @@ public partial class BootstrapConfiguratorWindow
         var contentHeight = Text.CalcHeight(statusText ?? string.Empty, 500f) + 14f;
 
         if (ShouldShowGenerateMapControls())
-            contentHeight += 110f;
+            contentHeight += WorldRulesHeight(484f) + 10f + 110f;
 
         if (!string.IsNullOrEmpty(saveUploadStatus))
             contentHeight += Text.CalcHeight(saveUploadStatus, 500f) + 8f;
@@ -57,6 +57,10 @@ public partial class BootstrapConfiguratorWindow
 
         if (ShouldShowGenerateMapControls())
         {
+            var rulesHeight = WorldRulesHeight(entry.width - 16f);
+            DrawWorldRules(entry.Height(rulesHeight));
+            entry = entry.Down(rulesHeight + 10f);
+
             DrawFactionOwnershipNotice(entry.Height(100f));
             entry = entry.Down(110f);
         }
@@ -81,11 +85,40 @@ public partial class BootstrapConfiguratorWindow
             StartUploadSaveZip();
         }
 
-        if (ShouldShowGenerateMapButton() && Widgets.ButtonText(new Rect((inRect.width - 200f) / 2f, inRect.height - 45f, 200f, 40f), "Create game and upload save"))
+        if (ShouldShowGenerateMapButton() && Widgets.ButtonText(new Rect((inRect.width - 240f) / 2f, inRect.height - 45f, 240f, 40f), BootstrapTexts.CreateButton))
         {
             saveUploadAutoStarted = false;
             StartVanillaNewColonyFlow();
         }
+    }
+
+    // What the box above the create button says: the rules the world will get, or why no world can be created.
+    private string WorldRulesText() =>
+        serverRules is { } rules ? BootstrapTexts.RulesBlock(rules) : BootstrapTexts.NoRules;
+
+    private float WorldRulesHeight(float textWidth) => Text.CalcHeight(WorldRulesText(), textWidth) + 16f;
+
+    private void DrawWorldRules(Rect rulesRect)
+    {
+        Widgets.DrawBoxSolid(rulesRect, new Color(0.12f, 0.18f, 0.26f, 0.6f));
+        Widgets.Label(rulesRect.ContractedBy(8f), WorldRulesText());
+    }
+
+    // The server did not take the uploaded save and stays as it was. The window goes back to its create button with
+    // the server's reason above it, and the refused save is not uploaded again. canCreateAgain: the server still waits
+    // for a world, so the button shows.
+    private void OnSaveRefused(string reason, bool canCreateAgain)
+    {
+        closeBootstrapModeOnDisconnect = false;
+        isUploadingSave = false;
+        saveUploadAutoStarted = false;
+        saveUploadProgress = 0f;
+        saveReady = false;
+        savedReplayPath = null;
+        saveGenerationStarted = false;
+        bootstrapSaveQueued = false;
+        pendingUploadState = null;
+        saveUploadStatus = BootstrapTexts.Refused(reason, canCreateAgain);
     }
 
     private void DrawFactionOwnershipNotice(Rect noticeRect)
@@ -104,16 +137,20 @@ public partial class BootstrapConfiguratorWindow
         Text.Font = GameFont.Small;
     }
 
-    private bool ShouldShowGenerateMapButton() =>
-        saveUploadRequestedByServer && !saveGenerationStarted && !autoAdvanceArmed && !AwaitingBootstrapMapInit && !saveReady && !isUploadingSave;
+    // The create button needs the server's world rules: without them the world would take this game's own settings.
+    private bool ShouldShowGenerateMapButton() => ShouldShowGenerateMapControls() && serverRules != null;
 
-    private bool ShouldShowGenerateMapControls() => ShouldShowGenerateMapButton();
+    private bool ShouldShowGenerateMapControls() =>
+        saveUploadRequestedByServer && !saveGenerationStarted && !autoAdvanceArmed && !AwaitingBootstrapMapInit && !saveReady && !isUploadingSave;
 
     private bool ShouldAutoUploadSave() =>
         saveReady && !isUploadingSave && !saveUploadAutoStarted && connection.State == ConnectionStateEnum.ClientBootstrap;
 
     private void StartVanillaNewColonyFlow()
     {
+        if (serverRules == null)
+            return;
+
         if (Multiplayer.session != null)
         {
             Multiplayer.session.Stop();
@@ -257,6 +294,16 @@ public partial class BootstrapConfiguratorWindow
     {
         try
         {
+            if (serverRules is not { } rules)
+            {
+                OnMainThread.Enqueue(() =>
+                {
+                    saveUploadStatus = BootstrapTexts.NoRules;
+                    bootstrapSaveQueued = false;
+                });
+                return;
+            }
+
             var hostSettings = new ServerSettings
             {
                 gameName = settings.gameName,
@@ -265,8 +312,6 @@ public partial class BootstrapConfiguratorWindow
                 lan = false,
                 steam = false,
                 arbiter = false,
-                asyncTime = settings.asyncTime,
-                multifaction = settings.multifaction,
                 debugMode = settings.debugMode,
                 desyncTraces = settings.desyncTraces,
                 syncConfigs = settings.syncConfigs,
@@ -274,9 +319,12 @@ public partial class BootstrapConfiguratorWindow
                 devModeScope = settings.devModeScope,
                 pauseOnLetter = settings.pauseOnLetter,
                 pauseOnJoin = settings.pauseOnJoin,
-                pauseOnDesync = settings.pauseOnDesync,
-                timeControl = settings.timeControl
+                pauseOnDesync = settings.pauseOnDesync
             };
+
+            // Async time, multifaction and time control come from the server's settings. This game's remembered Host
+            // window choices do not reach the world.
+            rules.ApplyTo(hostSettings);
 
             if (!HostWindow.HostProgrammatically(hostSettings))
             {
@@ -430,6 +478,10 @@ public partial class BootstrapConfiguratorWindow
 
                 OnMainThread.Enqueue(() =>
                 {
+                    // A refusal that already arrived stays on the window.
+                    if (!isUploadingSave)
+                        return;
+
                     saveUploadProgress = 1f;
                     saveUploadStatus = "Upload finished. Waiting for server to confirm and shut down...";
                 });

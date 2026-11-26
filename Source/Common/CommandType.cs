@@ -17,4 +17,7 @@ public enum CommandType : byte
     MapTimeSpeed,
     Designator,
     PlayerCount,
+
+    // Global scope, server only: allowUnsafeActions, one byte (1 allowed, 0 not).
+    UnsafeActions,
 }

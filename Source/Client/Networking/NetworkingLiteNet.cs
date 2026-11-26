@@ -79,30 +79,43 @@ namespace Multiplayer.Client.Networking
                 GetConnection(peer).HandleReceiveRaw(new ByteReader(data), method == DeliveryMethod.ReliableOrdered);
             }
 
-            public void OnPeerDisconnected(NetPeer peer, DisconnectInfo info)
+            public void OnPeerDisconnected(NetPeer peer, DisconnectInfo netInfo)
             {
                 MpDisconnectReason reason;
                 ByteReader reader;
+                byte[] bytes = null; // the server's disconnect data; stays null when the disconnect carried none
 
-                if (info.AdditionalData.EndOfData)
+                if (netInfo.AdditionalData.EndOfData)
                 {
-                    if (info.Reason is DisconnectReason.DisconnectPeerCalled or DisconnectReason.RemoteConnectionClose)
+                    if (netInfo.Reason is DisconnectReason.DisconnectPeerCalled or DisconnectReason.RemoteConnectionClose)
                         reason = MpDisconnectReason.Generic;
                     else if (Multiplayer.Client == null)
                         reason = MpDisconnectReason.ConnectingFailed;
                     else
                         reason = MpDisconnectReason.NetFailed;
 
-                    reader = new ByteReader(ByteWriter.GetBytes(info.Reason));
+                    reader = new ByteReader(ByteWriter.GetBytes(netInfo.Reason));
                 }
                 else
                 {
-                    reader = new ByteReader(info.AdditionalData.GetRemainingBytes());
+                    bytes = netInfo.AdditionalData.GetRemainingBytes();
+                    reader = new ByteReader(bytes);
                     reason = reader.ReadEnum<MpDisconnectReason>();
                 }
 
-                GetConnection(peer).OnDisconnect(SessionDisconnectInfo.From(reason, reader));
-                MpLog.Log($"Net client disconnected {info.Reason}");
+                MpLog.Log($"Net client disconnected {netInfo.Reason}");
+                var conn = GetConnection(peer);
+                var info = SessionDisconnectInfo.From(reason, reader);
+                if (conn.StateObj is ClientJoiningState joining)
+                {
+                    // Each fills a line and a button of info; the disconnect goes on. A login button comes first.
+                    // OfferGetMods runs on every disconnect while joining (refusals, timeouts) on purpose.
+                    joining.OnLoginRefused(bytes, ref info);
+                    joining.OfferGetMods(ref info);
+                }
+                else if (bytes != null)
+                    ClientJoiningState.OnLoginResetInGame(bytes, ref info); // T12 in game: the Set up button
+                conn.OnDisconnect(info);
             }
 
             public void OnConnectionRequest(ConnectionRequest request)

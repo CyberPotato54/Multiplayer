@@ -19,14 +19,18 @@ namespace Multiplayer.Client
                 nameof(Zone_Fishing.targetCount),
                 nameof(Zone_Fishing.repeatCount),
                 nameof(Zone_Fishing.unpauseAtCount)
-            ).SetBufferChanges().PostApply((fishZone, _) => UpdateFishingTabTextfieldBuffers(fishZone, null));
+            ).SetBufferChanges().PostApply((fishZone, _) =>
+            {
+                UpdateFishingTabTextfieldBuffers(fishZone, null);
+                RecheckFishingZonePause(fishZone);
+            });
 
             SyncFishingZoneValues = Sync.Fields(
                 typeof(Zone_Fishing),
                 null,
                 nameof(Zone_Fishing.pauseWhenSatisfied),
                 nameof(Zone_Fishing.repeatMode)
-            );
+            ).PostApply((fishZone, _) => RecheckFishingZonePause(fishZone));
 
             SyncFishingZoneTargetPopulationPct = Sync.Field(typeof(Zone_Fishing), nameof(Zone_Fishing.targetPopulationPct)).SetBufferChanges();
         }
@@ -55,6 +59,13 @@ namespace Multiplayer.Client
             fishingTab.targetCountEditBuffer = fishingZone.targetCount.ToString();
             fishingTab.repeatCountEditBuffer = fishingZone.repeatCount.ToString();
             fishingTab.unpauseAtCountEditBuffer = fishingZone.unpauseAtCount.ToString();
+        }
+
+        // OD2-FISH-1: the interface no longer rechecks the zone's pause flag (Patches/FishingZonePause.cs), so a
+        // settings change rechecks it here. A PostApply runs in SyncField.Handle, inside the command, on every PC.
+        private static void RecheckFishingZonePause(object zone)
+        {
+            (zone as Zone_Fishing)?.RecheckPausedDueToResourceCount();
         }
 
         private static void WatchFishingFields(Zone_Fishing fishingZone)

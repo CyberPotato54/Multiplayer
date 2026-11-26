@@ -9,12 +9,42 @@ namespace Multiplayer.Common
         [PacketHandler(Packets.Client_WorldReady)]
         public void HandleWorldReady(ByteReader data)
         {
+            // A client sends this only after loading, which follows a join or a rejoin, and a rejoin makes the monitor
+            // forget the report. A player whose desync report still stands therefore stays as it is, so it cannot
+            // make itself eligible to issue join points or to become the reference again.
+            if (Server.IsStandaloneServer && Server.syncMonitor.IsReported(Player)) return;
+
+            if (Server.IsStandaloneServer && !Player.greeted)
+            {
+                Player.greeted = true;
+                JoinGreeting.Send(Server, Player);
+            }
+
             Player.UpdateStatus(PlayerStatus.Playing);
         }
 
         [PacketHandler(Packets.Client_RequestRejoin)]
         public void HandleRejoin(ByteReader data)
         {
+            if (!Server.playerManager.AdmitRejoin(Player)) return;
+
+            if (Server.IsStandaloneServer && Server.worldData.CreatingJoinPoint &&
+                Server.worldData.JoinPointIssuerId == Player.id)
+            {
+                Server.worldData.AbortJoinPointCreation();
+                ServerLog.Log($"Join point aborted: the issuer {Player.Username} is rejoining.");
+                Server.events.Raise("joinpoint.aborted", $"Join point aborted: the issuer {Player.Username} is rejoining.",
+                    Player.Username, new Dictionary<string, string> { ["reason"] = "issuer_rejoining" });
+            }
+
+            if (Server.IsStandaloneServer) Server.syncMonitor.Forget(Player);
+            Server.lagPolicy?.EndAdminSkip(Player);
+
+            // The client reloads and sends Client_WorldReady when it is done, as on a first join. Until then it skips
+            // the commands it is sent, so the server must not pick it to make a join point.
+            if (Server.IsStandaloneServer && Player.status == PlayerStatus.Playing)
+                Player.UpdateStatus(PlayerStatus.Simulating);
+
             connection.ChangeState(ConnectionStateEnum.ServerLoading);
             Player.ResetTimeVotes();
         }
@@ -26,6 +56,28 @@ namespace Multiplayer.Common
         [TypedPacketHandler]
         public void HandleTraces(ClientTracesPacket packet)
         {
+            if (Server.IsStandaloneServer)
+            {
+                // A standalone server has no host. Only in Report mode does the reference client answer trace
+                // requests, and only for a player that reported a desync; anything else is dropped as before.
+                if (Server.settings.standaloneDesyncCheck != StandaloneDesyncCheck.Report ||
+                    Server.syncMonitor.ReferenceId != Player.id) return;
+
+                var target = Server.GetPlayer(packet.playerId);
+                if (target is not { status: PlayerStatus.Desynced }) return;
+
+                target.SendPacket(ServerTracesPacket.Transfer(packet.rawTraces, packet.rawJittedMethods));
+
+                var record = Server.evidence?.AdmitTraces(target.id, Player.Username, packet.rawTraces,
+                    packet.rawJittedMethods);
+                if (record != null)
+                    Server.events.Raise("evidence.traces",
+                        $"Evidence: traces from {record.Reference} for incident {record.Incident} are queued.",
+                        data: new Dictionary<string, string> { ["incident"] = record.Incident },
+                        attachment: record);
+                return;
+            }
+
             if (!Player.IsHost) return;
             Server.GetPlayer(packet.playerId)?.SendPacket(ServerTracesPacket.Transfer(packet.rawTraces, packet.rawJittedMethods));
         }
@@ -33,6 +85,23 @@ namespace Multiplayer.Common
         [TypedPacketHandler]
         public void HandleClientCommand(ClientCommandPacket packet)
         {
+            if (Server.IsStandaloneServer && Server.lagPolicy is { } lag &&
+                !lag.Gate.Admit(Player, packet.type, packet.mapId, packet.data, out _))
+                return;
+
+            // A hosted game has no gate. Without this a guest's InitPlayerData would give the guest dev mode on every
+            // client (SEC1 N2, lane S review I-2).
+            if (!Server.IsStandaloneServer && CommandGate.IsServerOnly(packet.type))
+            {
+                if (!Player.serverOnlyRefusalLogged)
+                {
+                    Player.serverOnlyRefusalLogged = true;
+                    ServerLog.Log($"Command policy: dropped {packet.type} from {Player.Username}: " +
+                                  $"{LagTexts.ReasonServerOnly}. Later refusals for this player are not logged.");
+                }
+                return;
+            }
+
             int? mapToResync = null;
 
             if (packet.type == CommandType.PlayerCount)
@@ -50,7 +119,7 @@ namespace Multiplayer.Common
                     mapToResync = newMapId;
             }
 
-            // todo check if map id is valid for the player
+            // The map id: CommandHandler.AcceptsMapId (G2) and, for a held colony's assigned map, CommandGate G5.
 
             Server.commands.Send(packet.type, Player.FactionId, packet.mapId, packet.data, Player);
 
@@ -63,6 +132,8 @@ namespace Multiplayer.Common
         [TypedPacketHandler]
         public void HandleChat(ClientChatPacket packet)
         {
+            if (!Server.playerManager.AdmitRelay(Player, Relay.Chat)) return;
+
             Player.helpOnlyUsableCommands = packet.helpOnlyUsableCommands;
 
             string msg = packet.msg;
@@ -87,26 +158,52 @@ namespace Multiplayer.Common
         [PacketHandler(Packets.Client_WorldDataUpload, allowFragmented: true)]
         public void HandleWorldDataUpload(ByteReader data)
         {
-            // On standalone, accept from any playing client; otherwise only host/arbiter
-            if (!Server.IsStandaloneServer && (Server.ArbiterPlaying ? !Player.IsArbiter : !Player.IsHost))
+            if (Server.IsStandaloneServer)
+            {
+                // Only the issuer of the running join point may replace the stored world, so that the save always
+                // pairs with the command log that began at its CreateJoinPoint.
+                if (!Server.worldData.CreatingJoinPoint || Server.worldData.JoinPointIssuerId != Player.id)
+                {
+                    ServerLog.Detail($"Ignored a world upload from {Player.Username}: no join point by this player is in progress.");
+                    return;
+                }
+            }
+            else if (Server.ArbiterPlaying ? !Player.IsArbiter : !Player.IsHost)
                 return;
 
             ServerLog.Detail($"Got world upload {data.Left}");
 
-            Server.worldData.mapData = new Dictionary<int, byte[]>();
-
-            int maps = data.ReadInt32();
-            for (int i = 0; i < maps; i++)
+            // Read everything before touching WorldData, so a malformed upload leaves the stored world as it was.
+            var maps = new Dictionary<int, byte[]>();
+            int mapCount = data.ReadInt32();
+            if (Server.IsStandaloneServer && mapCount > HistoryLimits.MaxUploadMaps)
+                RefuseUpload($"it holds {mapCount} maps, more than {HistoryLimits.MaxUploadMaps}");
+            for (int i = 0; i < mapCount; i++)
             {
                 int mapId = data.ReadInt32();
-                Server.worldData.mapData[mapId] = data.ReadPrefixedBytes();
+                if (Server.IsStandaloneServer && mapId < 0)
+                    RefuseUpload($"it names map {mapId}");
+                maps[mapId] = data.ReadPrefixedBytes()!;
             }
 
-            Server.worldData.savedGame = data.ReadPrefixedBytes();
-            Server.worldData.sessionData = data.ReadPrefixedBytes();
+            var savedGame = data.ReadPrefixedBytes();
+            var sessionData = data.ReadPrefixedBytes();
+
+            if (Server.IsStandaloneServer && (savedGame == null || sessionData == null || maps.Values.Any(m => m == null)))
+                throw new ReaderException("World upload holds a missing save");
+
+            Server.worldData.mapData = maps;
+            Server.worldData.savedGame = savedGame;
+            Server.worldData.sessionData = sessionData;
 
             if (Server.worldData.CreatingJoinPoint)
                 Server.worldData.EndJoinPointCreation();
+        }
+
+        private void RefuseUpload(string reason)
+        {
+            ServerLog.Error($"World upload from {Player.Username} refused: {reason}.");
+            throw new ReaderException($"World upload refused: {reason}");
         }
 
         [TypedPacketHandler]
@@ -168,12 +265,18 @@ namespace Multiplayer.Common
         }
 
         [TypedPacketHandler]
-        public void HandleSelected(ClientSelectedPacket packet) =>
-            Server.SendToPlaying(new ServerSelectedPacket(Player.id, packet), excluding: Player);
+        public void HandleSelected(ClientSelectedPacket packet)
+        {
+            if (Server.playerManager.AdmitRelay(Player, Relay.Selected))
+                Server.SendToPlaying(new ServerSelectedPacket(Player.id, packet), excluding: Player);
+        }
 
         [TypedPacketHandler]
-        public void HandlePing(ClientPingLocPacket packet) =>
-            Server.SendToPlaying(new ServerPingLocPacket(Player.id, packet));
+        public void HandlePing(ClientPingLocPacket packet)
+        {
+            if (Server.playerManager.AdmitRelay(Player, Relay.Ping))
+                Server.SendToPlaying(new ServerPingLocPacket(Player.id, packet));
+        }
 
         [TypedPacketHandler]
         public void HandleClientKeepAlive(ClientKeepAlivePacket packet)
@@ -194,6 +297,15 @@ namespace Multiplayer.Common
         [TypedPacketHandler]
         public void HandleDesyncCheck(ClientSyncInfoPacket packet)
         {
+            if (Server.IsStandaloneServer)
+            {
+                var start = TimingClock.Timestamp();
+                Server.syncMonitor.HandleOpinion(Player, packet.rawSyncOpinion);
+                Server.timings?.Opinions.Add(TimingClock.Ms(start, TimingClock.Timestamp()),
+                    packet.rawSyncOpinion?.Length ?? 0);
+                return;
+            }
+
             var arbiter = Server.ArbiterPlaying;
             if (arbiter ? !Player.IsArbiter : !Player.IsHost) return; // policy
 
@@ -218,16 +330,44 @@ namespace Multiplayer.Common
         [TypedPacketHandler]
         public void HandleAutosaving(ClientAutosavingPacket packet)
         {
-            var forceJoinPoint = packet.reason == JoinPointRequestReason.Save;
+            var forceJoinPoint = packet.reason is JoinPointRequestReason.Save or JoinPointRequestReason.Created;
 
             ServerLog.Detail(
                 $"Received Client_Autosaving from {Player.Username}, standalone={Server.IsStandaloneServer}, " +
                 $"isHost={Player.IsHost}, reason={packet.reason}, force={forceJoinPoint}");
 
-            // On standalone, any playing client can trigger a join point (always, regardless of settings)
+            if (Server.IsStandaloneServer)
+            {
+                // A quit save is answered whatever the player's state, so the leaving game never waits for a reply
+                if (packet.reason == JoinPointRequestReason.Quit)
+                {
+                    if (Server.joinPointLimiter is { } quitLimiter)
+                        quitLimiter.Handle(Player, packet.reason);
+                    else
+                        Player.SendPacket(new ServerQuitSavePacket(QuitSaveAnswer.Refused, 0,
+                            JoinPointRequestLimiter.QuitNoJoinPoint));
+                    return;
+                }
+
+                // A desynced client's world is not one to build a join point from
+                if (Player.status == PlayerStatus.Desynced) return;
+
+                // Any playing client can ask for a join point, regardless of settings. The server picks the issuer
+                // (the reference, else the first eligible player), never the requester: the issuer's upload replaces
+                // the stored world. The limiter keeps a player from making the issuer save and reload over and over.
+                if (Server.joinPointLimiter is { } limiter)
+                    limiter.Handle(Player, packet.reason);
+                else
+                    Server.worldData.TryStartJoinPointCreation(sourcePlayer: null,
+                        cause: JoinPointCauses.Of(packet.reason));
+                return;
+            }
+
+            // A quit save is for a standalone server
+            if (packet.reason == JoinPointRequestReason.Quit) return;
+
             // On hosted, only the host can trigger and only if the Autosave flag is set
-            if (Server.IsStandaloneServer ||
-                (Player.IsHost && Server.settings.autoJoinPoint.HasFlag(AutoJoinPointFlags.Autosave)))
+            if (Player.IsHost && Server.settings.autoJoinPoint.HasFlag(AutoJoinPointFlags.Autosave))
                 Server.worldData.TryStartJoinPointCreation(forceJoinPoint, sourcePlayer: Player);
         }
 
@@ -239,6 +379,7 @@ namespace Multiplayer.Common
 
             Server.worldData.mapCmds.Clear();
             Server.gameTimer = Server.startingTimer;
+            Server.MarkCommandLogChanged();
 
             Server.SendToPlaying(new ServerDebugPacket());
         }
@@ -246,20 +387,129 @@ namespace Multiplayer.Common
         [TypedPacketHandler]
         public void HandleSetFaction(ClientSetFactionPacket packet)
         {
-            // todo restrict handling
-
             int playerId = packet.playerId;
             int factionId = packet.factionId;
+
+            // Only an admin may move another player; everyone may move themself.
+            if (!Player.IsAdmin && playerId != Player.id) return;
+
+            // Every faction id is 0 or more, and the player's later commands go out under it (final sweep M-3). The
+            // faction memory below checks the rest of the policy; without it (factions = "Off") any colony is open.
+            if (Server.IsStandaloneServer && factionId < 0) return;
 
             var player = Server.GetPlayer(playerId);
             if (player == null) return;
             if (player.FactionId == factionId) return;
 
+            // A player's own move into a faction the server does not know is the move into a colony they have just
+            // created; it opens the window for that colony's Created request. An admin's move of another player, and
+            // a move into a known faction, open none.
+            var newColony = playerId == Player.id && Server.joinPointLimiter is { } created &&
+                            created.IsUnknownFaction(player, factionId);
+
+            if (Server.factionMemory is { } memory && player.Identity is { } identity &&
+                !(playerId == Player.id ? AllowSelfMove(memory, identity, factionId) : AllowAdminMove(memory, player, identity, factionId)))
+                return;
+
             player.FactionId = factionId;
+            if (newColony)
+                Server.joinPointLimiter!.NoteNewColony(player, factionId);
             Server.SendToPlaying(new ServerSetFactionPacket(playerId, factionId));
         }
 
+        private bool AllowSelfMove(FactionMemory memory, PlayerIdentity identity, int factionId)
+        {
+            var key = identity.Key;
+            var verdict = memory.DecideSelfMove(key, factionId, Server.worldData.spectatorFactionId);
+
+            // Only a verified admin may enter the host faction while it has no member (spec 3.13, rulings A34 and A36).
+            // ClaimLimit and Full are the other answers for an empty faction, so they are refused the same way.
+            if (verdict is SelfMoveVerdict.Claim or SelfMoveVerdict.ClaimLimit or SelfMoveVerdict.Full &&
+                factionId == Server.worldData.hostFactionId && !Player.IsAdmin && memory.MembersOf(factionId).Count == 0)
+                verdict = SelfMoveVerdict.NotMember;
+            var limit = verdict switch
+            {
+                SelfMoveVerdict.ClaimLimit => "2 claims already",
+                SelfMoveVerdict.Full => "the colony list is full",
+                _ => null
+            };
+
+            if (memory.Mode == FactionMemoryMode.Remember && limit != null)
+            {
+                if (memory.ShouldLogRefusal(key))
+                    ServerLog.Log($"Not recorded: {Player.Username} in faction {factionId}: {limit}.");
+                return true;
+            }
+
+            if (verdict is SelfMoveVerdict.NotMember or SelfMoveVerdict.ClaimLimit or SelfMoveVerdict.Full)
+            {
+                Player.SendMsg(verdict switch
+                {
+                    SelfMoveVerdict.NotMember => FactionTexts.NotMember,
+                    SelfMoveVerdict.ClaimLimit => FactionTexts.ClaimLimit,
+                    _ => FactionTexts.Full
+                });
+                Player.SendPacket(new ServerSetFactionPacket(Player.id, Player.FactionId));
+
+                if (memory.ShouldLogRefusal(key))
+                {
+                    if (verdict == SelfMoveVerdict.NotMember)
+                        ServerLog.Log($"Refused: {Player.Username} tried to enter faction {factionId}. " +
+                                      (memory.MembersOf(factionId).Count == 0
+                                          ? "No members; an admin can use faction add."
+                                          : $"Members: {string.Join(", ", memory.MembersOf(factionId))}."));
+                    else
+                        ServerLog.Log($"Refused: {Player.Username} could not enter faction {factionId}: {limit}.");
+                }
+
+                return false;
+            }
+
+            memory.RecordSelfMove(key, Player.Username, factionId, verdict);
+            return true;
+        }
+
+        private bool AllowAdminMove(FactionMemory memory, ServerPlayer target, PlayerIdentity targetIdentity, int factionId)
+        {
+            var world = Server.worldData;
+            if (!memory.IsKnown(factionId, world.hostFactionId, world.spectatorFactionId))
+            {
+                Player.SendMsg($"Unknown faction id {factionId}.");
+                return false;
+            }
+
+            if (factionId == world.spectatorFactionId) return true;
+
+            if (!memory.AddMember(targetIdentity.Key, target.Username, factionId, Player.Username) &&
+                !memory.IsMember(targetIdentity.Key, factionId))
+            {
+                Player.SendMsg(FactionTexts.Full);
+                return false;
+            }
+
+            memory.SetHome(targetIdentity.Key, factionId);
+            return true;
+        }
+
         [TypedPacketHandler]
-        public void HandleFrameTime(ClientFrameTimePacket packet) => Player.frameTime = packet.frameTime;
+        public void HandleFrameTime(ClientFrameTimePacket packet)
+        {
+            // A NaN frame time would make the server's time per tick NaN, which the clamps in TickNet do not catch, and
+            // the game clock would stop for good. Honest clients send finite values, so anything else is ignored.
+            if (float.IsNaN(packet.frameTime) || float.IsInfinity(packet.frameTime))
+            {
+                Server.lagPolicy?.NoteIgnoredFrameTime(Player, packet.frameTime);
+                return;
+            }
+
+            // A negative frame time is a client's mistake or an attack. A hosted game stores it as it always did.
+            if (Server.IsStandaloneServer && packet.frameTime < 0)
+            {
+                Server.lagPolicy?.NoteIgnoredFrameTime(Player, packet.frameTime);
+                return;
+            }
+
+            Player.frameTime = packet.frameTime;
+        }
     }
 }

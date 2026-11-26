@@ -23,6 +23,7 @@ namespace Multiplayer.Client
             TryInit("SyncMethods", SyncMethods.Init);
             TryInit("SyncFields", SyncFields.Init);
             TryInit("SyncDelegates", SyncDelegates.Init);
+            TryInit("SyncAnomaly", SyncAnomaly.Init);
             TryInit("SyncActions", SyncActions.Init);
 
             SyncFieldUtil.ApplyWatchFieldPatches(typeof(SyncFields));

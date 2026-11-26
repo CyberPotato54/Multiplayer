@@ -1,3 +1,4 @@
+using Multiplayer.Client.AsyncTime;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -92,7 +93,11 @@ namespace Multiplayer.Client
         }
 
         [TypedPacketHandler]
-        public void HandleChat(ServerChatPacket packet) => Multiplayer.session.AddMsg(packet.msg, rawMessage: packet.rawMessage);
+        public void HandleChat(ServerChatPacket packet)
+        {
+            VisitLinkPanel.NoteServerChat(packet.msg);
+            Multiplayer.session.AddMsg(packet.msg, rawMessage: packet.rawMessage);
+        }
 
         [TypedPacketHandler]
         public void HandleCursor(ServerCursorPacket packet)
@@ -145,6 +150,8 @@ namespace Multiplayer.Client
             for (int j = 0; j < mapCmdsLen; j++)
                 mapCmds.Add(ScheduledCommand.Deserialize(new ByteReader(data.ReadPrefixedBytes())));
 
+            // Dead path (see below). These commands carry the server's send positions, which do not compare with the
+            // client's own numbers (CommandQueues.NumberInSendOrder); a revival must merge them into the held log first.
             Session.dataSnapshot.MapCmds[mapId] = mapCmds;
 
             byte[] mapData = GZipStream.UncompressBuffer(data.ReadPrefixedBytes());
@@ -152,6 +159,9 @@ namespace Multiplayer.Client
 
             OnMainThread.Enqueue(() =>
             {
+                // The server sends no map response today (MultiplayerServer.CanUseStandaloneMapStreaming is false). If
+                // that changes: this in-place reload runs on this client alone, and its Game.Dispose
+                // (SaveLoad.LoadInMainThread) resets SteadyEnvironmentEffects.lastDeterioratedTick on this client only.
                 var mapsToLoad = Find.Maps.Select(m => m.uniqueID).Append(mapId).Distinct().ToList();
                 Loader.ReloadGame(mapsToLoad, false, Multiplayer.game?.gameComp.asyncTime ?? false);
             });
@@ -208,6 +218,9 @@ namespace Multiplayer.Client
         public void HandleRequestRejoin(ServerRequestRejoinPacket _) => Rejoiner.DoRejoin();
 
         [TypedPacketHandler]
+        public void HandleQuitSave(ServerQuitSavePacket packet) => QuitSave.NotifyAnswer(packet);
+
+        [TypedPacketHandler]
         public void HandleSetFaction(ServerSetFactionPacket packet)
         {
             var playerId = packet.playerId;
@@ -216,8 +229,14 @@ namespace Multiplayer.Client
 
             if (Session.playerId == playerId)
             {
-                Multiplayer.game.ChangeRealPlayerFaction(factionId);
+                // The server counts a joiner as playing once it has sent the world, so this packet can arrive while
+                // the game loads: before the load has made Multiplayer.game (the packets of the scene change are all
+                // handled then), or while a worker thread fills it, when the faction manager, the maps and the faction
+                // context are that thread's. The faction is recorded first, and Loader.PostLoad sets it from the
+                // session when the load ends. Only a game that has its real faction installed takes the change here.
                 Session.myFactionId = factionId;
+                if (Multiplayer.game is { RealFactionInstalled: true } game)
+                    game.ChangeRealPlayerFaction(factionId);
             }
         }
     }

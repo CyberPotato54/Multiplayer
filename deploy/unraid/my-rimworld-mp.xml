@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>rimworld-mp</Name>
+  <Repository>ghcr.io/cyberpotato54/multiplayer:0.1.0</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project>https://github.com/CyberPotato54/Multiplayer</Project>
+  <Overview>RimWorld Multiplayer dedicated server (LordRevan fork). The image comes from ghcr.io; its tag must match the build of the Workshop mod, so change the tag only when the mod updates. World state lives in /data/Saved, seeded from /data/save.zip; settings are read from /data/settings.toml. The server runs as uid 99, gid 100 (nobody:users), which must own the appdata directory and everything in it; the root filesystem is read-only.</Overview>
+  <Category>GameServers:</Category>
+  <WebUI/>
+  <Icon/>
+  <ExtraParams>--restart unless-stopped --stop-timeout 10 --log-opt max-size=10m --log-opt max-file=3 --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777 --cap-drop ALL --security-opt no-new-privileges=true --memory 1g --memory-swap 1g --pids-limit 128</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <Config Name="Game port" Target="30502" Default="30502" Mode="udp" Description="RimWorld Multiplayer game port" Type="Port" Display="always" Required="true" Mask="false">30502</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/rimworld-mp" Mode="rw" Description="settings.toml, save.zip and Saved/" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/rimworld-mp</Config>
+  <TailscaleEnabled>false</TailscaleEnabled>
+</Container>

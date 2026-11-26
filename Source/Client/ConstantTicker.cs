@@ -109,27 +109,48 @@ namespace Multiplayer.Client
             }
         }
 
+        // The end of a timer tick: a boundary finishes the window in building (SyncOpinionPolicy.ClosesAtBoundary).
         private static void TickSyncCoordinator()
         {
-            if (TickPatch.Timer % 30 == 0)
+            var sync = Multiplayer.game.sync;
+            if (sync.OpenWindowStart is { } start && SyncOpinionPolicy.ClosesAtBoundary(start, TickPatch.Timer))
+                FinishSyncWindow(sync);
+        }
+
+        // A join point's long event, before the save and the reload (SyncOpinionPolicy.ClosesBeforeJoinPoint). Not for a
+        // reload that only this client runs: the other clients would hold a longer window with the same start tick.
+        public static void FinishSyncWindowBeforeJoinPoint()
+        {
+            // A client that asked to rejoin while this long event waited is in the loading state (Rejoiner.DoRejoin
+            // leaves a waiting join point in place). The server takes no opinion from it there and would close the
+            // connection, and a desync found now would stop the game the rejoin is about to load. Its window is
+            // dropped, as before.
+            if (Multiplayer.Client is not { State: ConnectionStateEnum.ClientPlaying }) return;
+
+            var sync = Multiplayer.game.sync;
+            if (sync.OpenWindowStart is { } start && SyncOpinionPolicy.ClosesBeforeJoinPoint(start, TickPatch.Timer))
+                FinishSyncWindow(sync);
+        }
+
+        private static void FinishSyncWindow(SyncCoordinator sync)
+        {
+            var opinion = sync.FinishLocalOpinion();
+            if (opinion == null) return;
+
+            try
             {
-                var sync = Multiplayer.game.sync;
-                var opinion = sync.FinishLocalOpinion();
-                if (opinion == null) return;
-
-                try
-                {
-                    if (!TickPatch.Simulating && (Multiplayer.LocalServer != null || Multiplayer.arbiterInstance))
-                        Multiplayer.Client.SendFragmented(
-                            new ClientSyncInfoPacket { SyncOpinion = opinion.ToNet() }.Serialize());
-                }
-                catch (Exception e)
-                {
-                    Log.Error($"Failed to send client sync info packet {e}");
-                }
-
-                sync.AddClientOpinionAndCheckDesync(opinion);
+                // A standalone server needs every client's opinions to pick a reference.
+                if (SyncOpinionPolicy.ShouldSend(TickPatch.Simulating, Multiplayer.LocalServer != null,
+                        Multiplayer.arbiterInstance, Multiplayer.session?.ConnectedToStandaloneServer == true))
+                    Multiplayer.Client.SendFragmented(
+                        new ClientSyncInfoPacket { SyncOpinion = opinion.ToNet() }.Serialize());
             }
+            catch (Exception e)
+            {
+                Log.Error($"Failed to send client sync info packet {e}");
+            }
+
+            sync.AddClientOpinionAndCheckDesync(opinion);
         }
 
         // Moved from RimWorld.ShipCountdown because the original one is called from Update

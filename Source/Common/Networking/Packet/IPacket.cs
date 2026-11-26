@@ -90,7 +90,14 @@ public static class BinderExtensions
         return obj;
     }
 
-    public static Binder<T> Gzipped<T>(this Binder<T> inner, int maxLength = PacketBuffer.DefaultMaxLength) =>
+    /// Largest inflated size a Gzipped value may have by default. A mod entry holds a few strings, a 64 bit id and its
+    /// files (about 100 bytes each, a few dozen per mod), so about 6 KiB raw. 16 MiB holds more than two thousand such
+    /// mods, or a 8 MiB config file (ModConfig.MaxConfigContentLen) next to a long list, and bounds what a small deflate
+    /// stream can make the reader allocate.
+    public const int DefaultMaxInflatedLength = 16 << 20;
+
+    public static Binder<T> Gzipped<T>(this Binder<T> inner, int maxLength = PacketBuffer.DefaultMaxLength,
+        int maxInflatedLength = DefaultMaxInflatedLength) =>
         (PacketBuffer buf, ref T obj) =>
         {
             if (buf.isWriting)
@@ -114,7 +121,14 @@ public static class BinderExtensions
                 using var outputStream = new MemoryStream();
                 using (var decompress = new DeflateStream(inputStream, CompressionMode.Decompress))
                 {
-                    decompress.CopyTo(outputStream);
+                    var chunk = new byte[81920];
+                    int read;
+                    while ((read = decompress.Read(chunk, 0, chunk.Length)) > 0)
+                    {
+                        if (outputStream.Length + read > maxInflatedLength)
+                            throw new ReaderException($"Inflated data is larger than {maxInflatedLength} bytes");
+                        outputStream.Write(chunk, 0, read);
+                    }
                 }
                 var reader = new ByteReader(outputStream.ToArray());
                 inner(new PacketReader(reader), ref obj);
@@ -212,9 +226,22 @@ public sealed class PacketReader(ByteReader reader) : PacketBuffer(false)
 
     public override void Bind(ref string obj, int maxLength = DefaultMaxLength) => obj = reader.ReadString(maxLength);
 
+    // Every item of a collection takes at least one byte on the wire, so a declared count beyond the bytes left is
+    // refused before anything is allocated for it.
+    // A list or dictionary claims its count before its items are read. The count is checked against the bytes left, but
+    // an item takes more memory than the byte it needs on the wire at least, so the capacity grows with the items.
+    private const int MaxPreallocatedItems = 1024;
+
+    private void CheckCount(int len)
+    {
+        if (len < 0 || len > reader.Left)
+            throw new ReaderException($"Declared count {len} exceeds the {reader.Left} bytes left");
+    }
+
     public override void BindBytes(ref byte[] obj, int maxLength = DefaultMaxLength)
     {
         int len = reader.ReadInt32();
+        if (maxLength != -1 && len > maxLength) throw new ReaderException($"Byte array too long ({len}>{maxLength})");
         obj = reader.ReadRaw(len);
     }
 
@@ -222,6 +249,7 @@ public sealed class PacketReader(ByteReader reader) : PacketBuffer(false)
     {
         int len = reader.ReadInt32();
         if (len > maxLength && maxLength != -1) throw new ReaderException($"Array too big ({len}>{maxLength})");
+        CheckCount(len);
 
         obj = new T[len];
         for (var i = 0; i < len; i++)
@@ -241,9 +269,10 @@ public sealed class PacketReader(ByteReader reader) : PacketBuffer(false)
     public override void Bind<T>(ref List<T> obj, Binder<T> bind, int maxLength = DefaultMaxLength)
     {
         int len = reader.ReadInt32();
-        if (len > maxLength) throw new ReaderException($"List too big ({len}>{maxLength})");
+        if (len > maxLength && maxLength != -1) throw new ReaderException($"List too big ({len}>{maxLength})");
+        CheckCount(len);
 
-        obj = new List<T>(len);
+        obj = new List<T>(Math.Min(len, MaxPreallocatedItems));
         for (var i = 0; i < len; i++)
         {
             var item = default(T);
@@ -257,8 +286,9 @@ public sealed class PacketReader(ByteReader reader) : PacketBuffer(false)
     {
         int len = reader.ReadInt32();
         if (len > maxLength && maxLength != -1) throw new ReaderException($"Dictionary too big ({len}>{maxLength})");
+        CheckCount(len);
 
-        obj = new Dictionary<K, V>(len);
+        obj = new Dictionary<K, V>(Math.Min(len, MaxPreallocatedItems));
         for (int i = 0; i < len; i++)
         {
             var key = default(K);

@@ -1,5 +1,6 @@
 using System;
 using LiteNetLib;
+using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using Multiplayer.Common.Networking.Packet;
 using Verse;
@@ -13,13 +14,14 @@ public struct SessionDisconnectInfo
     public string specialButtonTranslated;
     public Action specialButtonAction;
     public bool wideWindow;
+    public MpDisconnectReason? reason;
 
     public static SessionDisconnectInfo From(ServerDisconnectPacket goodbye) =>
         From(goodbye.reason, new ByteReader(goodbye.data));
 
     public static SessionDisconnectInfo From(MpDisconnectReason reason, ByteReader reader)
     {
-        var disconnectInfo = new SessionDisconnectInfo();
+        var disconnectInfo = new SessionDisconnectInfo { reason = reason };
         string titleKey = null;
         string descKey = null;
 
@@ -40,6 +42,19 @@ public struct SessionDisconnectInfo
                 disconnectInfo.descTranslated += "\n" + "MpWrongVersionUpdateInfoHost".Translate();
             else
                 disconnectInfo.descTranslated += "\n" + "MpWrongVersionUpdateInfo".Translate();
+
+            // A Workshop install behind the server can let Steam update it. An older server gets today's text, and so
+            // does a server build that Steam lacks (found at this session's start).
+            var serverBuild = WorkshopUpdate.ServerBuildOf(strVersion);
+            if (WorkshopUpdate.OffersUpdate(WorkshopInstall.IsWorkshop, proto, MpVersion.Protocol) &&
+                !UpdateNow.SteamLacks.Contains(serverBuild))
+            {
+                var connect = Multiplayer.session?.connector?.GetConnectionString();
+                disconnectInfo.descTranslated =
+                    WorkshopUpdate.ProtocolBehindText(strVersion, proto, MpVersion.Version, MpVersion.Protocol);
+                disconnectInfo.specialButtonTranslated = WorkshopTexts.UpdateNowButton;
+                disconnectInfo.specialButtonAction = UpdateNow.ActionFor(connect, serverBuild);
+            }
         }
 
         if (reason == MpDisconnectReason.ConnectingFailed)

@@ -612,8 +612,9 @@ static class IsActiveThreatToAnyPlayer
 {
     static void Postfix(IAttackTarget target, ref bool __result)
     {
+        // Not the temporary faction of the "Create faction" pawn page, which exists on the creating client only.
         foreach (var f in Find.FactionManager.AllFactions)
-            if (f.IsPlayer)
+            if (f.IsPlayer && !f.temporary)
                 __result |= GenHostility.IsActiveThreatTo(target, f);
     }
 }
@@ -637,10 +638,12 @@ static class TakeToBedGuestFactionPatch
 [HarmonyPatch(typeof(LetterStack), nameof(LetterStack.ReceiveLetter), typeof(Letter), typeof(string), typeof(int), typeof(bool))]
 static class LetterStackReceiveOnlyMyFaction
 {
-    // todo the letter might get culled from the archive if it isn't in the stack and Sync depends on the archive
+    // A letter left out of this PC's stack may be culled from this PC's archive. A letter with a synced choice stays in
+    // every archive of a multifaction game until it is answered (UnansweredChoiceLetterStaysArchived, W5), so its choice
+    // command resolves on every PC alike.
     static void Postfix(LetterStack __instance, Letter let)
     {
-        if (Multiplayer.RealPlayerFaction != Faction.OfPlayer)
+        if (!ArchiveRouting.KeepsLetter(Multiplayer.RealPlayerFaction))
             __instance.letters.Remove(let);
     }
 }
@@ -666,7 +669,7 @@ static class LetterStackReceiveSoundOnlyMyFaction
 
     static void PlaySoundReplacement(SoundDef sound, Map map)
     {
-        if (Multiplayer.RealPlayerFaction == Faction.OfPlayer)
+        if (ArchiveRouting.KeepsLetter(Multiplayer.RealPlayerFaction))
             sound.PlayOneShotOnCamera(map);
     }
 }

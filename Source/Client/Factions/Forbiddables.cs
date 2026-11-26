@@ -1,5 +1,6 @@
 using System.Linq;
 using HarmonyLib;
+using Multiplayer.Client.Exchange;
 using RimWorld;
 using Verse;
 
@@ -103,7 +104,16 @@ namespace Multiplayer.Client
             if (respawningAfterLoad) return;
             if (Multiplayer.Client == null) return;
 
-            if (ThingContext.stack.Any(p => p.Item1?.def == ThingDefOf.ActiveDropPod)) return;
+            if (ThingContext.stack.Any(p => p.Item1 is ActiveTransporter))
+            {
+                var owner = map.ParentFaction;
+                if (ExchangeFactions.IsReal(owner)
+                    && __instance is ThingWithComps podThing
+                    && podThing.GetComp<CompForbiddable>() is { forbiddenInt: false }
+                    && map.MpComp().customFactionData.TryGetValue(owner.loadID, out var data))
+                    data.unforbidden.Add(__instance);
+                return;
+            }
 
             if (__instance is ThingWithComps t && t.GetComp<CompForbiddable>() != null && !t.GetComp<CompForbiddable>().forbiddenInt)
                 map.MpComp().GetCurrentCustomFactionData().unforbidden.Add(__instance);

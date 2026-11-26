@@ -12,6 +12,9 @@ public class SaveGameWindow : Window
 {
     public override Vector2 InitialSize => new(400f, 500f);
 
+    /// <summary>What the window saves: the session's last snapshot, never the live game (OD2-SAVE-1).</summary>
+    public const string SnapshotNote = "Saves the game, including everything played since the last join point.";
+
     private string curText = "";
     private bool fileExists;
     private bool filesRead;
@@ -57,22 +60,16 @@ public class SaveGameWindow : Window
         UpdateText(ref curText, GUILayout.TextField(curText));
 
         using (MpStyle.Set(GameFont.Tiny))
-            GUILayout.Label(fileExists ? "MpWillOverwrite".Translate() : "");
+            GUILayout.Label(fileExists ? SnapshotNote + "\n" + "MpWillOverwrite".Translate() : SnapshotNote);
 
-        // Draw save buttons at the bottom of the window
+        // Draw the save button at the bottom of the window
         int buttonWidth = 120;
         int buttonHeight = 35;
-        int buttonGap = 5;
-        int button1x = Prefs.DevMode ?
-            (int)(windowRect.width / 2 - buttonWidth - buttonGap / 2) :
-            (int)(windowRect.width / 2 - buttonWidth / 2);
-        int button2x = (int)(windowRect.width / 2 + buttonGap / 2);
+        int buttonX = (int)(windowRect.width / 2 - buttonWidth / 2);
         int buttonY = (int)(windowRect.yMax - 10 - buttonHeight);
 
-        if (Widgets.ButtonText(new Rect(button1x, buttonY, buttonWidth, buttonHeight), "OK".Translate()))
-            Accept(false);
-        if (Prefs.DevMode && Widgets.ButtonText(new Rect(button2x, buttonY, buttonWidth, buttonHeight), "Dev: save replay"))
-            Accept(true);
+        if (Widgets.ButtonText(new Rect(buttonX, buttonY, buttonWidth, buttonHeight), "OK".Translate()))
+            Accept();
 
         // Draw save list
         windowRect.y += 8;
@@ -176,7 +173,7 @@ public class SaveGameWindow : Window
 
     public override void OnAcceptKeyPressed()
     {
-        Accept(false);
+        Accept();
     }
 
     private void UpdateText(ref string value, string newValue)
@@ -196,17 +193,12 @@ public class SaveGameWindow : Window
         value = newValue;
     }
 
-    private void Accept(bool currentReplay)
+    // OK and Enter write the session's last snapshot (Autosaving.SaveFromEscapeMenu), never the live game.
+    private void Accept()
     {
         if (curText.Length != 0)
         {
-            LongEventHandler.QueueLongEvent(() =>
-            {
-                if (!Autosaving.SaveGameToFile_Overwrite(curText, currentReplay))
-                    return;
-
-                Autosaving.SendAutosavingRequest(JoinPointRequestReason.Save);
-            }, "MpSaving", false, null);
+            Autosaving.SaveFromEscapeMenu(curText);
             Close();
         }
     }

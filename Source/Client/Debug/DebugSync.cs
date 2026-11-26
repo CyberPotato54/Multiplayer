@@ -248,8 +248,8 @@ namespace Multiplayer.Client
         static bool Prefix(ref Action<LocalTargetInfo> action)
         {
             if (Multiplayer.Client == null) return true;
-            if (!Multiplayer.GameComp.debugMode) return true;
             if (!Multiplayer.ExecutingCmdDebugTool) return true;
+            if (!DebugWindowPolicy.Wraps(Multiplayer.GameComp.debugMode, TickPatch.currentExecutingCmdType)) return true;
             if (!DebugSync.ShouldHandle()) return true;
 
             DebugSync.CurrentPlayerState.currentData = action;
@@ -310,7 +310,7 @@ namespace Multiplayer.Client
         {
             if (Multiplayer.Client == null) return true;
             if (!Multiplayer.ExecutingCmds) return true;
-            if (!Multiplayer.GameComp.debugMode) return true;
+            if (!DebugWindowPolicy.Wraps(Multiplayer.GameComp.debugMode, TickPatch.currentExecutingCmdType)) return true;
             if (!DebugSync.ShouldHandle()) return true;
 
             bool keepOpen = TickPatch.currentExecutingCmdIssuedBySelf;

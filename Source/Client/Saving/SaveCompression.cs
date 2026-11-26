@@ -1,4 +1,5 @@
 ﻿using HarmonyLib;
+using Multiplayer.Common;
 using RimWorld;
 using System;
 using System.Collections.Generic;
@@ -83,7 +84,7 @@ namespace Multiplayer.Client
                 writer.Write(thing.thingIDNumber);
                 writer.Write(thing.HitPoints);
 
-                byte growth = (byte)Math.Ceiling(thing.Growth * 255);
+                byte growth = PlantGrowthByte.ToByte(thing.Growth);
                 writer.Write(growth);
                 writer.Write(thing.Age);
 
@@ -209,7 +210,7 @@ namespace Multiplayer.Client
             int hitPoints = reader.ReadInt32();
 
             byte growthByte = reader.ReadByte();
-            float growth = growthByte / 255f;
+            float growth = PlantGrowthByte.ToGrowth(growthByte);
 
             int age = reader.ReadInt32();
 

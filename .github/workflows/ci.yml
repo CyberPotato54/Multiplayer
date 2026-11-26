@@ -1,0 +1,64 @@
+# Verifies each release snapshot: build, the full test suite, the release files test and a secret scan of the tree.
+# It builds and publishes nothing. The steps mirror the development repository's CI; actions are pinned by commit SHA
+# with the release in a trailing comment.
+
+name: ci
+
+on:
+  workflow_dispatch:
+  push:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  # A fixed build id, so GitHash_ComesFromMpGitHash_WhenSet runs. CI builds are not shipped.
+  MP_GIT_HASH: "c1c1c1c"
+
+jobs:
+  build:
+    name: build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@3951f0dfe7a07e2313ec93c75700083e2005cbab # v4.3.0
+        with:
+          global-json-file: global.json
+      - name: Restore
+        run: dotnet restore Source/
+      - name: Build
+        run: dotnet build Source/ -c Release --no-restore
+      - name: Test
+        run: dotnet test Source/ -c Release --no-build
+      - name: Release files test
+        run: bash tools/test/release-files-test.sh
+
+  gitleaks:
+    name: gitleaks (tree)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      # gitleaks is downloaded into the runner temp directory and checked against the checksum published with v8.30.1.
+      - name: Scan the tree for secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=8.30.1
+          archive="gitleaks_${version}_linux_x64.tar.gz"
+          expected="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          install_dir="${RUNNER_TEMP:?RUNNER_TEMP is required}/gitleaks-${version}"
+          mkdir -p "$install_dir"
+          curl --fail --location --silent --show-error \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${archive}" \
+            --output "$install_dir/$archive"
+          printf '%s  %s\n' "$expected" "$install_dir/$archive" | sha256sum --check -
+          tar -xzf "$install_dir/$archive" -C "$install_dir" gitleaks
+          "$install_dir/gitleaks" dir . --config .gitleaks.toml --redact --verbose

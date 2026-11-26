@@ -1,4 +1,5 @@
 using HarmonyLib;
+using Multiplayer.Client.Factions;
 using Multiplayer.Common;
 using RimWorld;
 using RimWorld.Planet;
@@ -91,7 +92,7 @@ namespace Multiplayer.Client.Comp
             if (Multiplayer.Client == null) return;
             if (!Multiplayer.GameComp.asyncTime) return;
 
-            __state = MultiplayerAsyncQuest.TryGetCachedQuestMap(__instance);
+            __state = MultiplayerAsyncQuest.ContextToSwitchTo(MultiplayerAsyncQuest.TryGetCachedQuestMap(__instance));
             __state?.PreContext();
         }
 
@@ -105,10 +106,15 @@ namespace Multiplayer.Client.Comp
         {
             if (Multiplayer.Client == null) return;
 
+            // Quest.Accept is a sync method. On a click in the interface its transpiled body only sends the command,
+            // and the command runs Accept, with this prefix, on every client. Caching here would add the quest on the
+            // clicking client alone.
+            if (Multiplayer.ShouldSync) return;
+
             //Make sure quest is accepted and async time is enabled and there are parts to this quest
             if (__instance.State != QuestState.NotYetAccepted || !Multiplayer.GameComp.asyncTime || __instance.parts == null) return;
 
-            __state = MultiplayerAsyncQuest.CacheQuest(__instance);
+            __state = MultiplayerAsyncQuest.ContextToSwitchTo(MultiplayerAsyncQuest.CacheQuest(__instance));
             __state?.PreContext();
         }
 
@@ -132,7 +138,7 @@ namespace Multiplayer.Client.Comp
         private static readonly List<Quest> worldQuestsCache = new List<Quest>();
 
         //List of quest parts that have mapParent as field
-        private static readonly List<Type> questPartsToCheck = new List<Type>()
+        internal static readonly List<Type> questPartsToCheck = new List<Type>()
         {
             typeof(QuestPart_DropPods),
             typeof(QuestPart_SpawnThing),
@@ -147,8 +153,24 @@ namespace Multiplayer.Client.Comp
             typeof(QuestPart_RequirementsToAcceptBedroom),
             typeof(QuestPart_MechCluster),
             typeof(QuestPart_DropMonumentMarkerCopy),
-            typeof(QuestPart_PawnsAvailable)
+            typeof(QuestPart_PawnsAvailable),
+            // HELD-d, owner answer A233 (4): these act on a map without an incident, so their quests wait with a held colony
+            typeof(QuestPart_Skyfaller),
+            typeof(QuestPart_BossgroupArrives),
+            typeof(QuestPart_SurpriseReinforcement)
         };
+
+        // The HELD-d parts count only in multifaction, where holds exist. A single faction async game keeps their quests
+        // on the world clock, as before. W3's stamp reads the whole list, and it runs in multifaction only.
+        private static readonly HashSet<Type> multifactionOnlyParts = new HashSet<Type>()
+        {
+            typeof(QuestPart_Skyfaller),
+            typeof(QuestPart_BossgroupArrives),
+            typeof(QuestPart_SurpriseReinforcement)
+        };
+
+        private static bool IsCheckedPart(Type type) =>
+            questPartsToCheck.Contains(type) && (Multiplayer.GameComp.multifaction || !multifactionOnlyParts.Contains(type));
 
         /// <summary>
         /// Tries to remove Map from cache, then moves all Quests cached to that map to WorldQuestsCache
@@ -172,7 +194,14 @@ namespace Multiplayer.Client.Comp
         /// <param name="quest">Quest to remove</param>
         /// <returns>If quest is found in cache</returns>
         public static bool TryRemoveCachedQuest(Quest quest)
-            => mapQuestsCache.SingleOrDefault(x => x.Value.Contains(quest)).Value?.Remove(quest) ?? false | worldQuestsCache.Remove(quest);
+        {
+            // Every entry in every list. The old one-line `?.Remove(quest) ?? false | worldQuestsCache.Remove(quest)`
+            // parsed as `?? (false | ...)`, so it skipped the world list whenever a map list held the quest.
+            var removed = worldQuestsCache.RemoveAll(q => q == quest) > 0;
+            foreach (var quests in mapQuestsCache.Values)
+                removed |= quests.RemoveAll(q => q == quest) > 0;
+            return removed;
+        }
 
         /// <summary>
         /// Attempts to get the MapAsyncTimeComp cached for that quest
@@ -186,7 +215,23 @@ namespace Multiplayer.Client.Comp
         }
 
         /// <summary>
-        /// Determines if a quest has a MapAsyncTimeComp, if it does it will cache it to the mapQuestsCache otherwise to worldQuestsCache
+        /// The map context a quest patch opens for the quest's map: null when the quest has no map, or when that map's
+        /// context is already the one in force (Multiplayer.MapContext, the ticking map or the command's map).
+        /// QuestManager.Add sorts by TicksSinceAppeared and Quest.End runs CleanupQuestParts inside the tick of the map
+        /// that generated or ends the quest. A second bracket there would re-seed Rand from the map's start-of-tick
+        /// state in the middle of its tick, and it once left the map's clock in the world clock (the A219 WMD report).
+        /// </summary>
+        /// <param name="questMap">MapAsyncTimeComp cached for the quest, or null</param>
+        /// <returns>The MapAsyncTimeComp whose PreContext the patch runs, or null for none</returns>
+        public static AsyncTimeComp ContextToSwitchTo(AsyncTimeComp questMap)
+        {
+            if (questMap == null || Multiplayer.MapContext == questMap.map) return null;
+            return questMap;
+        }
+
+        /// <summary>
+        /// Determines if a quest has a MapAsyncTimeComp, if it does it will cache it to the mapQuestsCache otherwise to worldQuestsCache.
+        /// A quest has one entry in one list: caching it again where it already is changes nothing.
         /// </summary>
         /// <param name="quest">Quest to Cache</param>
         /// <returns>MapAsyncTimeComp for that quest or Null if not found</returns>
@@ -197,18 +242,22 @@ namespace Multiplayer.Client.Comp
             //Check if quest targets players map
             var mapAsyncTimeComp = TryGetQuestMap(quest);
 
-            //if it does add it to the cache for that map
-            if (mapAsyncTimeComp != null)
+            //if it does add it to the cache for that map, if it doesn't add it to the world quest list
+            var quests = mapAsyncTimeComp != null ? MapQuests(mapAsyncTimeComp) : worldQuestsCache;
+
+            // Generation caches a quest and accepting it caches it again. Each entry is one QuestTick per tick, so the
+            // quest keeps its one entry, and its place in the tick order, when it already is in this list.
+            if (!quests.Contains(quest) || Entries(quest) != 1)
             {
-                UpsertQuestMap(mapAsyncTimeComp, quest);
-                if (MpVersion.IsDebug)
-                    Log.Message($"Info: Found AsyncTimeMap: '{mapAsyncTimeComp.map.Parent.Label}' for Quest: '{quest.name}'");
+                TryRemoveCachedQuest(quest);
+                quests.Add(quest);
             }
-            //if it doesn't add it to the world quest list
-            else
+
+            if (MpVersion.IsDebug)
             {
-                worldQuestsCache.Add(quest);
-                if (MpVersion.IsDebug)
+                if (mapAsyncTimeComp != null)
+                    Log.Message($"Info: Found AsyncTimeMap: '{mapAsyncTimeComp.map.Parent.Label}' for Quest: '{quest.name}'");
+                else
                     Log.Message($"Info: Could not find AsyncTimeMap for Quest: '{quest.name}'");
             }
 
@@ -257,18 +306,18 @@ namespace Multiplayer.Client.Comp
         }
 
         /// <summary>
-        /// Attempts to find the map the quest will target, via its Quest Parts. Filtering on Map.IsPlayerHome and then check if it contains a MapAsyncTimeComp
+        /// Attempts to find the map the quest will target, via its Quest Parts. Filtering on the faction-free colony rule (MapRouting) in multifaction, on Map.IsPlayerHome otherwise, and then check if it contains a MapAsyncTimeComp
         /// </summary>
         /// <param name="quest">Quest to check Map Parts on</param>
         /// <returns>MapAsyncTimeComp for that quest or Null if not found</returns>
         private static AsyncTimeComp TryGetQuestMap(Quest quest)
         {
             //Really terrible way to determine if any quest parts have a map which also has an async time
-            foreach (var part in quest.parts.Where(x => x != null && questPartsToCheck.Contains(x.GetType())))
+            foreach (var part in quest.parts.Where(x => x != null && IsCheckedPart(x.GetType())))
             {
                 if (part.GetType().GetField("mapParent")?.GetValue(part) is MapParent { Map: not null } mapParent)
                 {
-                    var mapAsyncTimeComp = mapParent.Map.IsPlayerHome ? mapParent.Map.AsyncTime() : null;
+                    var mapAsyncTimeComp = IsQuestHome(mapParent.Map) ? mapParent.Map.AsyncTime() : null;
                     if (mapAsyncTimeComp != null) return mapAsyncTimeComp;
                 }
             }
@@ -277,23 +326,30 @@ namespace Multiplayer.Client.Comp
         }
 
         /// <summary>
-        /// Attempts to update or insert a new cache for a Map and Quest, will always attempt to remove the quest before adding in case it existed on another map.
+        /// HELD-a (design 6.3): whether a quest naming the map lives with it. In multifaction, a colony map with a
+        /// routing owner: Map.IsPlayerHome answers for Faction.OfPlayer, which differs between the world tick, a
+        /// colony's tick and Game.FinalizeInit, so a colony's quest could turn world-cached after a reload and tick
+        /// while its colony is held. Keyed on ownership, not on hold: holding never moves a quest. Without multifaction
+        /// there is one player faction, so Map.IsPlayerHome is already stable and stays.
+        /// </summary>
+        private static bool IsQuestHome(Map map) =>
+            Multiplayer.GameComp.multifaction ? MapRouting.IsColonyMap(map) && MapRouting.OwnerOf(map) != null : map.IsPlayerHome;
+
+        /// <summary>
+        /// The quest list of a map, created on first use
         /// </summary>
         /// <param name="mapAsyncTimeComp">Map that will hold the quest</param>
-        /// <param name="quest">Quest for the map</param>
-        private static void UpsertQuestMap(AsyncTimeComp mapAsyncTimeComp, Quest quest)
+        private static List<Quest> MapQuests(AsyncTimeComp mapAsyncTimeComp)
         {
-            //if there is more then one map with the quest something went wrong - removes quest object in case it changes map
-            TryRemoveCachedQuest(quest);
-
-            if (mapQuestsCache.TryGetValue(mapAsyncTimeComp, out var quests))
-            {
-                quests.Add(quest);
-            }
-            else
-            {
-                mapQuestsCache[mapAsyncTimeComp] = new List<Quest> { quest };
-            }
+            if (!mapQuestsCache.TryGetValue(mapAsyncTimeComp, out var quests))
+                mapQuestsCache[mapAsyncTimeComp] = quests = new List<Quest>();
+            return quests;
         }
+
+        /// <summary>
+        /// How many entries the quest has in the world list and all map lists together
+        /// </summary>
+        private static int Entries(Quest quest)
+            => worldQuestsCache.Count(q => q == quest) + mapQuestsCache.Values.Sum(quests => quests.Count(q => q == quest));
     }
 }

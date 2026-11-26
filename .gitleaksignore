@@ -1,0 +1,5 @@
+# Reviewed gitleaks false positives (commit:file:rule:line fingerprints).
+# The fork's test fixtures with made-up passwords are allowlisted by path in .gitleaks.toml.
+# b9bb2f1 (upstream rwmt/Multiplayer, 2020, "Fetch mod compatibility from GSheet"):
+# a Google Sheets API key published in the public upstream history; not ours, removed upstream.
+b9bb2f192ee7e2f6fbe4039c4ca26fc97ff2e29f:Source/Client/Multiplayer.cs:gcp-api-key:164

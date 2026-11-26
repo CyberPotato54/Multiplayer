@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text;
 using HarmonyLib;
 using JetBrains.Annotations;
+using Multiplayer.Common;
 using Verse;
 
 namespace Multiplayer.Client.Desyncs;
@@ -34,7 +35,9 @@ public static class JittedMethods
 {
     private static Queue<JittedMethod> methodQueue = new();
     private static IntPtr profiler;
-    private static bool adding;
+    // Per thread: the load worker thread's JIT callbacks run while the main thread's do. A flag shared by both, cleared
+    // by the worker thread, would let a nested main-thread JIT callback reach methodQueue during an outer Enqueue.
+    [ThreadStatic] private static bool adding;
 
     public static void Init()
     {
@@ -54,7 +57,7 @@ public static class JittedMethods
                     {
                         method = methodBase,
                         from = new StackTrace().GetFrame(1)?.GetMethod(),
-                        mapTicks = Multiplayer.game?.asyncTimeComps.Select(c => c.mapTicks).ToArray(),
+                        mapTicks = MapTicksSnapshot.Take(Multiplayer.game?.asyncTimeComps, c => c.mapTicks),
                         worldTicks = Multiplayer.game?.asyncWorldTimeComp?.worldTicks ?? -1,
                         timer = TickPatch.Timer,
                         inInterface = Multiplayer.InInterface
@@ -63,6 +66,12 @@ public static class JittedMethods
                     if (methodQueue.Count > Multiplayer.settings.jittedMethodsInDesync)
                         methodQueue.Dequeue();
                 }
+            }
+            catch (Exception)
+            {
+                // The JIT runs this callback inside whatever code first calls the compiled method, and an exception
+                // let out here fails that code instead: a packet handler then stops the session (A182 D6 run 1, A186
+                // R1-red try 1; A190). The entry is diagnostic only, so it is dropped.
             }
             finally
             {

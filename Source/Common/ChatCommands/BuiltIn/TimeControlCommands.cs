@@ -7,6 +7,20 @@ public class PauseCommand : TimeControlCommand
 {
     public override void Execute(ChatCommandContext context)
     {
+        if (TimeControlCommandUtil.IsAsyncWorld(Server))
+        {
+            // PauseAll has no source player and passes no policy, so only an admin source may send it.
+            if (!CommandAuthority.Allows(CommandAccess.Admin, context.Source))
+            {
+                CommandReply.Fail(context, OfflineTexts.R23);
+                return;
+            }
+
+            Server.commands.PauseAll();
+            context.Source.SendMsg("Speed set to Paused.");
+            return;
+        }
+
         TimeControlCommandUtil.SetSpeed(Server, context.Source, TimeVote.Paused);
         context.Source.SendMsg("Speed set to Paused.");
     }
@@ -17,6 +31,12 @@ public class UnpauseCommand : TimeControlCommand
 {
     public override void Execute(ChatCommandContext context)
     {
+        if (TimeControlCommandUtil.IsAsyncWorld(Server))
+        {
+            CommandReply.Fail(context, OfflineTexts.R23);
+            return;
+        }
+
         TimeControlCommandUtil.SetSpeed(Server, context.Source, TimeVote.Normal);
         context.Source.SendMsg("Speed set to Normal.");
     }
@@ -27,6 +47,12 @@ public class SpeedCommand : TimeControlCommand<SpeedCommandArgs>
 {
     protected override void Execute(ChatCommandContext context, SpeedCommandArgs args)
     {
+        if (TimeControlCommandUtil.IsAsyncWorld(Server))
+        {
+            CommandReply.Fail(context, OfflineTexts.R23);
+            return;
+        }
+
         if (args.Speed is < 1 or > 4)
         {
             context.Source.SendRawMsg("Usage: speed <1-4>");
@@ -53,12 +79,12 @@ public abstract class TimeControlCommand<TArgs> : ChatCommand<TArgs>
 
 internal static class TimeControlCommandUtil
 {
-    public static bool CanUse(MultiplayerServer server, IChatSource source)
-    {
-        return server.settings.timeControl != TimeControl.HostOnly ||
-               source is not ServerPlayer { IsHost: false } ||
-               !server.PlayingPlayers.Any(player => player.IsHost);
-    }
+    public static bool CanUse(MultiplayerServer server, IChatSource source) =>
+        source is not ServerPlayer p || TimeControlPolicy.CanChangeGlobalTime(server, p);
+
+    /// <summary>A standalone server whose world has async time and whose offline policy knows it.</summary>
+    public static bool IsAsyncWorld(MultiplayerServer server) =>
+        server.IsStandaloneServer && server.offlinePolicy?.WorldIsAsync == true;
 
     public static void SetSpeed(MultiplayerServer server, IChatSource source, TimeVote speed)
     {

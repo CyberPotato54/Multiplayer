@@ -1,5 +1,6 @@
 ﻿using HarmonyLib;
 using Multiplayer.Client.Saving;
+using Multiplayer.Common;
 using Verse;
 using Verse.Profile;
 
@@ -44,9 +45,7 @@ namespace Multiplayer.Client
             {
                 LongEventHandler.ExecuteWhenFinished(() =>
                 {
-                    // Inits all caches
-                    foreach (ITickable tickable in TickPatch.AllTickables)
-                        tickable.Tick();
+                    TickAfterLoad();
 
                     if (!Current.Game.Maps.Any())
                     {
@@ -57,6 +56,20 @@ namespace Multiplayer.Client
             }
 
             return false;
+        }
+
+        // Inits all caches. The tick is part of the simulation (every client and every joiner takes it), so it follows
+        // the rule TickPatch.DoTick applies: a tickable that would not tick at the next timer tick (paused by a letter,
+        // held by the server or under a pausing session) takes none, and a paused map gets its caches without one.
+        public static void TickAfterLoad()
+        {
+            foreach (ITickable tickable in TickPatch.AllTickables)
+            {
+                if (LoadTickPolicy.TicksAfterLoad(tickable.ActualRateMultiplier(tickable.DesiredTimeSpeed)))
+                    tickable.Tick();
+                else if (tickable is AsyncTimeComp mapTime)
+                    mapTime.InitAfterLoad();
+            }
         }
     }
 }

@@ -1,20 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ModMetaData>
-  <packageId>rwmt.Multiplayer</packageId>
+  <packageId>LordRevan.Multiplayer</packageId>
   <name>Multiplayer</name>
   <supportedVersions>
     <li>1.6</li>
   </supportedVersions>
-  <author>RimWorld Multiplayer Team</author>
-  <url>https://github.com/rwmt/Multiplayer</url>
-  <modVersion></modVersion> <!-- filled out by workshop_bundler.sh -->
+  <author>LordRevan</author>
+  <url>https://github.com/CyberPotato54/Multiplayer</url>
+  <modVersion></modVersion> <!-- filled out by tools/package-mod.sh -->
   <description>&lt;b&gt;Important: This mod should be placed right below Core and expansions in the mod list to work properly!
 Requires RimWorld >= 1.6.4491&lt;/b&gt;\n
 Multiplayer mod for RimWorld.
-    
-FAQ - https://hackmd.io/@rimworldmultiplayer/docs/
-Discord - https://discord.gg/S4bxXpv
+
+A fork of Zetrith's Multiplayer mod, by Zetrith, NotFood, Sokyran and the RimWorld Multiplayer Team (MIT license).
+
+A fork of the Multiplayer mod for one friends' server. It replaces the Multiplayer mod (rwmt.Multiplayer). Keep only one of them active.
+
+Upstream: https://github.com/rwmt/Multiplayer
   </description>
+  <incompatibleWith>
+    <li>rwmt.Multiplayer</li>
+  </incompatibleWith>
   <modDependencies>
     <li>
       <packageId>zetrith.prepatcher</packageId>
@@ -35,5 +41,8 @@ Discord - https://discord.gg/S4bxXpv
   <loadBefore>
     <li>UnlimitedHugs.HugsLib</li>
     <li>OskarPotocki.VanillaFactionsExpanded.Core</li>
+    <li>rwmt.MultiplayerCompatibility</li>
+    <li>brrainz.achtung</li>
+    <li>adaptive.storage.framework</li>
   </loadBefore>
 </ModMetaData>

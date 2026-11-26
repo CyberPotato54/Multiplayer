@@ -1,0 +1,88 @@
+[h1]Multiplayer (LordRevan fork)[/h1]
+[b]One shared world. Every friend runs their own colony. The server keeps the world going between sessions.[/b]
+
+This is a fork of [url=https://steamcommunity.com/sharedfiles/filedetails/?id=2606448745]Multiplayer[/url], the RimWorld co-op mod by Zetrith and the RimWorld Multiplayer Team. It adds a dedicated server for a group of friends who play on one world at different times, each with their own colony.
+
+[b]Not affiliated with or endorsed by the original project.[/b] Bugs in this fork are mine. Please report them here, not to the upstream team.
+
+[h2]Thank you[/h2]
+None of this exists without the original mod. Years of work by [b]Zetrith[/b] (creator), [b]NotFood[/b], [b]Sokyran[/b], [b]Nebual[/b] and the rest of the [url=https://github.com/rwmt/Multiplayer]RimWorld Multiplayer Team[/url] made RimWorld playable together. This fork stands on their engine: syncing, desync detection and mod compatibility. It also includes their work since the last Workshop release, such as faction colours, the synced colonist bar and mod compatibility scores, and about 15 of their fixes. Thanks also to [b]Pardeike[/b] for Harmony and [b]RevenantX[/b] for LiteNetLib.
+
+If you enjoy multiplayer RimWorld, please support the people who built it:
+[list]
+[*][url=https://patreon.com/zetrith]Zetrith on Patreon[/url]
+[*][url=https://ko-fi.com/notfood]NotFood on Ko-fi[/url]
+[*][url=https://ko-fi.com/sokyran]Sokyran on Ko-fi[/url]
+[*][url=https://ko-fi.com/Nebual]Nebual on Ko-fi[/url]
+[/list]
+
+[h2]What's different from the original[/h2]
+[b]A server that keeps the world[/b]
+[list]
+[*]A dedicated server in a locked-down Docker container. Nobody has to host, and friends can play at different times.
+[*]The world saves every minute, when the last player leaves and when the server stops. Quitting from the menu or closing the window saves too. A half-written save is repaired at start.
+[*]The server keeps earlier copies of the world, and the owner can roll back to one.
+[*]Personal passwords, admins, bans and a join message. Admins get the host's powers, such as the storyteller and dev mode. Settings reload without a restart.
+[*]Timed autosaves, a scheduled shutdown with warnings, a server console, a status file, a health check and Discord webhooks for joins, desyncs, notes and server problems.
+[*]The server keeps the approved mod list. On a server that pins its mod list, [i]Get the server's mods[/i] subscribes to the mods you lack, waits for Steam and then runs [i]Sync with server[/i], which freezes your Steam copies at the server's versions. When the Sync window names a problem, it does not start.
+[*]The owner can plan the next mod list on the server. Once the owner's game has given the server the mods' Workshop ids, friends can download the new mods at their next join, before the world changes, and their active mods stay as they are.
+[/list]
+
+[b]Separate colonies on one world[/b]
+[list]
+[*]Each friend owns a colony. Only its players change its speed.
+[*]A colony is held, paused, while its players are away, and you're welcomed back when you return.
+[*]Colonies run on their own clocks. When colonists visit another colony, a visit link gives the two colonies one shared clock.
+[*]Drop-pod goods belong to the colony that owns the map. A stock view shows another colony's stockpiles even while it's paused.
+[*]Letters, quests and news land with the colony they belong to. Only the first answer to a letter counts.
+[*]In-game notes and mail ([i]/note[/i], [i]/mail[/i]) let you leave each other messages across time zones.
+[*]A new colony can pick a map size of 200, 225 or 250.
+[/list]
+
+[b]Staying connected[/b]
+[list]
+[*]After a dropped connection, the game reconnects by itself for up to 15 minutes.
+[*]After a desync, the game resyncs by itself. The server also checks for desyncs and keeps the evidence for the owner.
+[*]A slow player no longer holds the clock for everyone. The chat names them, and their game catches up.
+[*]Before you quit, a list shows the caravans, pods and open dialogs that keep going while you're away.
+[*]The server list and the connect screen show your build and the server's. A refusal names both builds and offers [i]Update now[/i] when Steam has the newer one. After the update, the game rejoins the server by itself.
+[*]Saved server passwords are encrypted on Windows.
+[/list]
+
+[h2]Bug fixes[/h2]
+This build fixes about 65 bugs that players of the original 0.11.5 release can hit: 25 desyncs, 11 DLC bugs, 14 security holes and a dozen crashes and join problems. The worst of them:
+[list]
+[*]A friend who joined or reconnected desynced soon after, because orders sent during loading were dropped or run twice.
+[*]Memory grew with every rejoin and resync, by up to 117 MB each time on a large map.
+[*]Every save and reload grew plants by one step, so joiners drifted out of sync.
+[*]After a rejoin, the storyteller could pick a different event on that PC.
+[*]A server with a long mod list let nobody join.
+[*]Two players could answer the same letter, for example paying a ransom twice.
+[*]An open void monolith investigation broke joins.
+[*]If the first player dropped while connecting, nobody could join until the server restarted.
+[*]An event queued for one colony could fire in another colony's time, which desynced the colonists' joy activities. Each colony's events now fire in its own time.
+[/list]
+
+DLC fixes include Biotech growth moments, ransom demands that name the same colonist for everyone, mechanoid-signal quests, Odyssey fishing zones and the Forage and Dig checkboxes in the Animals tab. DLC actions that can't stay in step yet are greyed out, so they can't desync the game. Every game in the world enforces this, so a modified client can't get around it.
+
+The server limits connection floods and password guessing, and refuses malformed commands. A hosted game ignores commands that only the server may send. A server can no longer make your game write files outside its config folder. Each build passes thousands of automated tests and two-client in-game test runs before release.
+
+[h2]Host your own server[/h2]
+The server is open source. The code is at [url=https://github.com/CyberPotato54/Multiplayer]github.com/CyberPotato54/Multiplayer[/url], and the Docker image of this build is [b]ghcr.io/cyberpotato54/multiplayer:0.1.0[/b]. See docs/hosting.md in the repository for the setup. The image tag must match the build of the mod your players run.
+
+[h2]Requirements[/h2]
+[list]
+[*]RimWorld 1.6
+[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077]Harmony[/url]
+[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=2934420800]Prepatcher[/url], also by Zetrith
+[*]Place it right below Core and the expansions, after Harmony and Prepatcher.
+[*][b]Replaces the original Multiplayer mod. Keep only one of them active.[/b] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=1629973374]Multiplayer Compatibility[/url] still works with it. Mods that list the original Multiplayer as a dependency load with this one.
+[*]Every player needs the same build, and the server tells you if yours differs. Steam keeps this item up to date.
+[*]This update (protocol 5709) replaces the first upload, build 0.1.0+135baeb (protocol 5708). The two can't play together, so the server and every player update at the same time.
+[/list]
+
+[h2]Known limits[/h2]
+Some DLC features don't stay in step yet. The game greys out the gravship launch and the void monolith's last step until they're fixed. Everything else should work as in the original mod.
+
+[h2]License[/h2]
+MIT, the same as the original. Copyright (c) 2018 Zetrith.

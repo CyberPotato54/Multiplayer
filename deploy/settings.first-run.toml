@@ -1,0 +1,40 @@
+# First-run settings: for the first world upload and the first admin only. docs/hosting.md walks through it.
+# A new server has no world and no admin yet. With accounts on, only an admin may connect while no world exists, so
+# this file keeps accounts off and the mod pin off until the first admin exists. Keep the port closed to the internet
+# while this file is in use, and test on the LAN.
+# Once you are an admin, switch to deploy/settings.example.toml (accounts, owned colonies and the mod pin on), with
+# the same world rules and your own password.
+gameName = "Example Rim"
+directAddress = "0.0.0.0:30502"
+maxPlayers = 8
+direct = true
+lan = false
+# asyncTime, multifaction and timeControl are the rules of the world. The game that creates the world takes them from
+# here, and they stay with the world. Set them as you want them before the first upload; see "The world rules come
+# from settings.toml" in docs/hosting-unraid.md.
+asyncTime = true
+multifaction = true
+hasPassword = true
+# Replace the placeholder with a password of your own: the server refuses to start with it.
+password = "SET_ON_THE_SERVER"
+devModeScope = "HostOnly"
+debugMode = false
+autosaveInterval = 1.0
+autosaveUnit = "Days"
+standaloneDesyncCheck = "Log"
+pauseOnJoin = false
+allowUnsafeActions = false
+
+# Off for the first upload. docs/hosting.md turns accounts on to make the first admin, then switches to
+# deploy/settings.example.toml, which also sets factions = "Owned".
+[identity]
+accounts = false
+maxAccounts = 16
+factions = "Off"
+
+[join]
+message = ["Welcome to Example Rim."]
+
+# Off until an admin exists: with pin = "On" and accounts off, a server that holds a world refuses every joiner.
+[mods]
+pin = "Off"

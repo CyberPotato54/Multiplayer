@@ -28,26 +28,73 @@ namespace Multiplayer.Client
     {
         static FieldInfo FrameCountField = AccessTools.Field(typeof(RealTime), nameof(RealTime.frameCount));
         static MethodInfo FrameCountReplacementMethod = AccessTools.Method(typeof(JobTrackerStartFixFrames), nameof(FrameCountReplacement));
+        static readonly MethodInfo PausedGetter = AccessTools.PropertyGetter(typeof(TickManager), nameof(TickManager.Paused));
+        static readonly MethodInfo PausedForMethod = AccessTools.Method(typeof(JobTrackerStartFixFrames), nameof(PausedFor));
 
         // Transpilers should be a last resort but there's no better way to patch this
         // and handling this case properly might prevent some crashes and help with debugging
         static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
         {
+            int patched = 0;
+            int pausedPatched = 0;
+
             foreach (var inst in insts)
             {
+                // JOB-1: Find.TickManager.Paused (decompile Verse.AI/Pawn_JobTracker.cs:258, the only read there) becomes
+                // PausedFor(tickManager, this). The TickManager stays on the stack as the first argument.
+                if (inst.Calls(PausedGetter))
+                {
+                    yield return new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(inst).MoveBlocksFrom(inst);
+                    yield return new CodeInstruction(OpCodes.Call, PausedForMethod);
+                    pausedPatched++;
+                    continue;
+                }
+
                 yield return inst;
 
-                if (inst.operand as FieldInfo == FrameCountField)
+                if (inst.opcode == OpCodes.Ldsfld && inst.operand as FieldInfo == FrameCountField)
                 {
                     yield return new CodeInstruction(OpCodes.Ldarg_0);
                     yield return new CodeInstruction(OpCodes.Call, FrameCountReplacementMethod);
+                    patched++;
                 }
             }
+
+            if (patched == 0)
+                Log.Error("MP: Couldn't find RealTime.frameCount in Pawn_JobTracker.StartJob. Was the original method changed?");
+
+            if (pausedPatched != 1)
+                Log.Error($"MP: Couldn't find TickManager.Paused in Pawn_JobTracker.StartJob once (found {pausedPatched}). Was the original method changed?");
+        }
+
+        // JOB-1. StartJob counts a job when the game is not paused or the job came in the same frame as the last one.
+        // TickManager.Paused answers for the map the PC views (TickManagerPausedPatch), so a PC that viewed a paused map
+        // counted differently, and reset its job loop check at another job, than the others. The pawn's own map pause
+        // (AsyncTimeComp.Paused: the map's synced speed, sessions and visit group) is the same on every PC. A pawn
+        // without a map reads the world's clock. Without a client, while a game loads before Multiplayer.game exists,
+        // and for a map without its time comp the vanilla getter answers, as before: the world's clock reads every
+        // map's comp and would throw there. MapSetup adds the comp before content generation and a load adds one to
+        // every map, so play does not reach that case.
+        internal static bool PausedFor(TickManager tickManager, Pawn_JobTracker tracker)
+        {
+            if (Multiplayer.Client == null || Multiplayer.game == null) return tickManager.Paused;
+
+            var mapHeld = tracker.pawn.MapHeld;
+            if (mapHeld != null)
+                return mapHeld.AsyncTime() is { } mapTime ? mapTime.Paused : tickManager.Paused;
+
+            var world = Multiplayer.game.asyncWorldTimeComp;
+            if (world == null) return tickManager.Paused;
+
+            return world.ActualRateMultiplier(world.DesiredTimeSpeed) == 0f;
         }
 
         static int FrameCountReplacement(int frameCount, Pawn_JobTracker tracker)
         {
-            return tracker.pawn.Map.AsyncTime()?.eventCount ?? frameCount;
+            if (Multiplayer.Client == null) return frameCount;
+
+            // The frame count differs between clients. Pawns without a map (caravans, world pawns) use the timer.
+            return tracker.pawn.MapHeld?.AsyncTime()?.eventCount ?? TickPatch.Timer;
         }
     }
 

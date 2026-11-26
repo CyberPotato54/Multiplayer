@@ -9,6 +9,10 @@ public class ChatCommandManager
 {
     private readonly MultiplayerServer server;
     private readonly IDictionary<string, ChatCommandRegistration> handlers = new Dictionary<string, ChatCommandRegistration>(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> replacedNames = [];
+
+    /// <summary>Every name that a registration took over from a different command object.</summary>
+    public IReadOnlyList<string> ReplacedNames => replacedNames;
 
     public ChatCommandManager(MultiplayerServer server)
     {
@@ -31,7 +35,22 @@ public class ChatCommandManager
             if (!registration.Info.CanUse(source))
                 source.SendMsg(registration.Info.PermissionDeniedMessage);
             else
-                registration.Command.Execute(new ChatCommandContext(source, parts[0], parts.Skip(1).ToArray()));
+            {
+                // The level is read before the command runs, so a command that changes its caller's rights still
+                // raises its event, and a command that promotes its caller raises none.
+                var level = CommandAuthority.Of(source);
+                var context = new ChatCommandContext(source, parts[0], parts.Skip(1).ToArray());
+                registration.Command.Execute(context);
+
+                if (level >= CommandAccess.Admin && (registration.Command as ChatCommand)?.RaisesRunEvent(context) != false)
+                {
+                    var who = CommandAuthority.SourceName(source);
+                    var name = registration.Info.PrimaryName;
+                    server.events.Raise("command.run", $"{who} ran {name}.",
+                        source is ServerPlayer player ? player.Username : null,
+                        new Dictionary<string, string> { ["command"] = name, ["source"] = who });
+                }
+            }
         }
         else
         {
@@ -68,7 +87,13 @@ public class ChatCommandManager
             chatCommand.ConfigurePermissions(info.RequiresHost);
 
         foreach (var name in names)
+        {
+            if (handlers.TryGetValue(name, out var existing) && !ReferenceEquals(existing.Command, command) &&
+                !replacedNames.Contains(name, StringComparer.OrdinalIgnoreCase))
+                replacedNames.Add(name);
+
             handlers[name] = new ChatCommandRegistration(command, info);
+        }
     }
 
     private static string GetDescription(IChatCommand command) =>

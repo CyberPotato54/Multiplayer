@@ -12,4 +12,7 @@ public record struct ClientUsernamePacket(string username, string? password = nu
         if (/* reading */ buf.DataRemaining || /* writing */ password != null)
             buf.Bind(ref password!);
     }
+
+    // The generated ToString printed the password.
+    public override string ToString() => $"ClientUsernamePacket {{ username = {username}, password = <hidden> }}";
 }

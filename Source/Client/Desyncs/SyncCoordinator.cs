@@ -26,10 +26,34 @@ namespace Multiplayer.Client
 
         private ClientSyncOpinion currentOpinion;
 
+        /// <summary>The timer value the window in building began at, or null when no window is open.</summary>
+        public int? OpenWindowStart => currentOpinion?.startTick;
+
         public int lastValidTick = -1;
         public bool arbiterWasPlayingOnLastValidTick;
 
         private const int MaxBacklog = 30;
+
+        // The coordinator of the previous MultiplayerGame instance, see the constructor
+        private static SyncCoordinator previous;
+        private readonly MultiplayerSession session;
+
+        public SyncCoordinator()
+        {
+            session = Multiplayer.session;
+
+            // Every reload (e.g. a join point) creates a new MultiplayerGame. Keep the opinions still waiting for
+            // their counterpart so that a desync right before the reload is still detected.
+            if (Multiplayer.reloading && previous is { } prev && prev != this && prev.session != null && prev.session == session)
+            {
+                knownClientOpinions.AddRange(prev.knownClientOpinions);
+                prev.knownClientOpinions.Clear();
+                lastValidTick = prev.lastValidTick;
+                arbiterWasPlayingOnLastValidTick = prev.arbiterWasPlayingOnLastValidTick;
+            }
+
+            previous = this;
+        }
 
         public ClientSyncOpinion FinishLocalOpinion()
         {
@@ -49,44 +73,23 @@ namespace Multiplayer.Client
             //If we've already desynced, don't even bother
             if (Multiplayer.session.desynced) return;
 
-            //If this is the first client opinion we have nothing to compare it with, so just add it
-            if (knownClientOpinions.Count == 0)
-            {
-                knownClientOpinions.Add(newOpinion);
-                return;
-            }
+            // The list's rules are in Common, where the tests can run them (KnownOpinionsTest).
+            var step = KnownOpinions.Add(knownClientOpinions, newOpinion, MaxBacklog, out var oldOpinion);
 
-            if (knownClientOpinions[0].isLocalClientsOpinion == newOpinion.isLocalClientsOpinion)
-            {
-                knownClientOpinions.Add(newOpinion);
-                if (knownClientOpinions.Count > MaxBacklog)
-                    RemoveAndClearFirst();
-                return;
-            }
+            // Nothing to compare it with yet
+            if (step == KnownOpinionStep.Held) return;
 
-            // Remove all opinions that started before this one, as it's the most up-to-date one
-            while (knownClientOpinions.Count > 0 && knownClientOpinions[0].startTick < newOpinion.startTick)
-                RemoveAndClearFirst();
-
-            // If there are none left, we don't need to compare this new one
-            if (knownClientOpinions.Count == 0)
-            {
-                knownClientOpinions.Add(newOpinion);
-                return;
-            }
-
-            if (knownClientOpinions.First().startTick != newOpinion.startTick)
+            if (step == KnownOpinionStep.NotAligned)
             {
                 // Ignore this opinion
+                MpLog.Log($"Sync opinion windows don't line up, skipping the check: {(newOpinion.isLocalClientsOpinion ? "local" : "remote")} " +
+                          $"starts at {newOpinion.startTick}, the oldest known one at {knownClientOpinions.First().startTick}");
                 newOpinion.Clear();
                 return;
             }
 
-            // If these two contain the same tick range - i.e., they start at the same time, because they should
-            // continue to the current tick, then do a comparison.
-            var oldOpinion = knownClientOpinions.RemoveFirst();
-
-            // Actually do the comparison to find any desync
+            // These two contain the same tick range - i.e., they start at the same time, because they should
+            // continue to the current tick. Actually do the comparison to find any desync
             var desyncMessage = oldOpinion.CheckForDesync(newOpinion);
 
             if (desyncMessage != null)
@@ -105,12 +108,6 @@ namespace Multiplayer.Client
                 // Return inner data to the pool
                 oldOpinion.Clear();
             }
-        }
-
-        private void RemoveAndClearFirst()
-        {
-            var opinion = knownClientOpinions.RemoveFirst();
-            opinion.Clear();
         }
 
         /// <summary>

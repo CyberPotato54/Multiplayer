@@ -5,6 +5,7 @@ using HarmonyLib;
 using Multiplayer.Client.Saving;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -108,13 +109,7 @@ namespace Multiplayer.Client
                     if (quitOSOptIndex is { } i2)
                     {
                         optList[i2].label = quitOSLabel;
-                        optList[i2].action = () =>
-                        {
-                            if (Multiplayer.LocalServer != null)
-                                Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(GetServerCloseConfirmation(), Root.Shutdown, true, layer: WindowLayer.Super));
-                            else
-                                Root.Shutdown();
-                        };
+                        optList[i2].action = AskQuitToOS;
                     }
 
                     optList.Insert(
@@ -125,11 +120,20 @@ namespace Multiplayer.Client
             }
         }
 
+        public static void AskQuitToOS()
+        {
+            if (Multiplayer.LocalServer != null)
+                Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(GetServerCloseConfirmation(), Root.Shutdown, true, layer: WindowLayer.Super));
+            else if (!LeavePath.Begin(QuitTarget.OS, LeaveEntry.Menu))
+                QuitSave.QuitToOs();
+        }
+
         public static void AskQuitToMainMenu()
         {
             if (Multiplayer.LocalServer == null)
             {
-                GenScene.GoToMainMenu();
+                if (!LeavePath.Begin(QuitTarget.MainMenu, LeaveEntry.Menu))
+                    GenScene.GoToMainMenu();
                 return;
             }
 

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -5,6 +6,8 @@ using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
+using Multiplayer.Client.Persistent;
 using RimWorld;
 using RimWorld.Planet;
 using UnityEngine;
@@ -26,12 +29,19 @@ public static class TimeControlPatch
             ? Find.CurrentMap.AsyncTime()
             : Multiplayer.AsyncWorldTime;
 
+    // The map the controls show; null when they show the world tickable. The visit link routes a map's speed input
+    // and reads its votes over its group (TimeControlRouting, Task 20); the world view is not routed.
+    private static Map ViewedMap => (Tickable as AsyncTimeComp)?.map;
+
     private static TimeVote CurTimeSpeedGame =>
         (TimeVote)(Multiplayer.IsReplay ? TickPatch.replayTimeSpeed : Tickable.DesiredTimeSpeed);
 
+    // Under LowestWins: the local player's vote for the id their input names.
     private static TimeVote? CurTimeSpeedUI =>
         Multiplayer.IsReplay ? (TimeVote?)TickPatch.replayTimeSpeed :
-        Multiplayer.GameComp.IsLowestWins ? Multiplayer.GameComp.LocalPlayerDataOrNull?.GetTimeVoteOrNull(Tickable.TickableId) : (TimeVote?)Tickable.DesiredTimeSpeed;
+        Multiplayer.GameComp.IsLowestWins
+            ? Multiplayer.GameComp.LocalPlayerDataOrNull?.GetTimeVoteOrNull(TimeControlRouting.TargetFor(ViewedMap))
+            : (TimeVote?)Tickable.DesiredTimeSpeed;
 
     static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
     {
@@ -70,7 +80,7 @@ public static class TimeControlPatch
         Widgets.BeginGroup(timerRect);
         Rect rect = new Rect(0f, 0f, TimeControls.TimeButSize.x, TimeControls.TimeButSize.y);
 
-        if (AnyVotes(Tickable.TickableId))
+        if (AnyVotes(TimeControlRouting.VoteIdsFor(ViewedMap)))
         {
             var descRect = rect.Down(TimeControls.TimeButSize.y).Width(timerRect.width);
 
@@ -170,33 +180,37 @@ public static class TimeControlPatch
         }
     }
 
-    static bool AnyVotes(int tickableId)
+    // The vote display reads the votes stored under any of the ids (the viewed map's visit link group, Task 20) and
+    // counts each player once, at their lowest vote over them.
+    static bool AnyVotes(IReadOnlyList<int> ids)
     {
-        return Multiplayer.GameComp.playerData.Values.Any(p => p.GetTimeVoteOrNull(tickableId) != null);
+        return Multiplayer.GameComp.playerData.Values
+            .Any(p => VisitLinkRouting.PlayerVote(p.AllTimeVotes, ids) != null);
     }
 
-    static IEnumerable<string> PlayerVotes(int tickableId, TimeVote vote)
+    static IEnumerable<string> PlayerVotes(IReadOnlyList<int> ids, TimeVote vote)
     {
         return Multiplayer.GameComp.playerData
-            .Where(p => p.Value.GetTimeVoteOrNull(Tickable.TickableId) == vote)
+            .Where(p => VisitLinkRouting.PlayerVote(p.Value.AllTimeVotes, ids) == vote)
             .Select(p => Multiplayer.session.GetPlayerInfo(p.Key)?.username)
             .AllNotNull();
     }
 
     static string VoteCountLabel(TimeVote speed)
     {
-        int votes = PlayerVotes(Tickable.TickableId, speed).Count();
+        int votes = PlayerVotes(TimeControlRouting.VoteIdsFor(ViewedMap), speed).Count();
         if (votes == 0) return "";
         return (CurTimeSpeedUI == speed ? $"{votes} ▲" : $"{votes}");
     }
 
     static string VoteCountDetailed()
     {
-        if (!AnyVotes(Tickable.TickableId)) return "";
+        var ids = TimeControlRouting.VoteIdsFor(ViewedMap);
+        if (!AnyVotes(ids)) return "";
         var result = "\n";
         for (var speed = TimeVote.Paused; speed <= TimeVote.Ultrafast; speed++)
         {
-            var players = PlayerVotes(Tickable.TickableId, speed).JoinStringsAtMost();
+            var players = PlayerVotes(ids, speed).JoinStringsAtMost();
             if (!players.NullOrEmpty())
                 result += $"\n{speed}: {players}";
         }
@@ -237,11 +251,13 @@ public static class TimeControlPatch
         if (Multiplayer.IsReplay)
             TickPatch.replayTimeSpeed = (TimeSpeed)vote;
 
+        // Task 20: while the viewed map is linked, the button and the hotkeys name the player's own map of its group.
+        var target = TimeControlRouting.TargetFor(ViewedMap);
         if (vote != CurTimeSpeedUI)
             if (Multiplayer.GameComp.IsLowestWins)
-                Multiplayer.Client.SendCommand(CommandType.TimeSpeedVote, ScheduledCommand.Global, (byte)vote, Tickable.TickableId);
+                Multiplayer.Client.SendCommand(CommandType.TimeSpeedVote, ScheduledCommand.Global, (byte)vote, target);
             else
-                MpTimeControls.SendTimeChange(Tickable, (TimeSpeed)vote);
+                MpTimeControls.SendTimeChange(Tickable, target, (TimeSpeed)vote);
 
         if (Event.current.type == EventType.KeyDown)
             Event.current.Use();
@@ -391,9 +407,32 @@ public static class ColonistBarTimeControl
 
     static List<FloatMenuOption> GetBlockingWindowOptions(ColonistBar.Entry entry, ITickable tickable)
     {
-        return Multiplayer.WorldComp.sessionManager.AllSessions
-            .ConcatIfNotNull(entry.map?.MpComp().sessionManager.AllSessions)
-            .Select(s => s.GetBlockingWindowOptions(entry)).AllNotNull().ToList();
+        var result = new List<FloatMenuOption>();
+
+        foreach (var s in Multiplayer.WorldComp.sessionManager.AllSessions
+                     .ConcatIfNotNull(entry.map?.MpComp().sessionManager.AllSessions))
+        {
+            try
+            {
+                var open = s.GetBlockingWindowOptions(entry);
+                if (open == null) continue;
+
+                result.Add(open);
+
+                if (SessionCancel.RowFor(s).Entry == SessionCancelEntry.Cancel)
+                {
+                    var label = open.Label;
+                    result.Add(new FloatMenuOption(SessionCancelRules.MenuLabel(label),
+                        () => SessionCancel.AskCancel(s, label)));
+                }
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce($"Dialogs menu: {s.GetType().Name} failed: {e}", s.GetType().FullName.GetHashCode());
+            }
+        }
+
+        return result;
     }
 
     static void SwitchToMapOrWorld(Map map)
@@ -469,16 +508,26 @@ static class MpTimeControls
         if (Widgets.ButtonImage(button, TexButton.SpeedButtonTextures[speed]))
         {
             int dir = Event.current.button == 0 ? 1 : -1;
-            SendTimeChange(tickable, (TimeSpeed)GenMath.PositiveMod(speed + dir, (int)TimeSpeed.Ultrafast));
+            SendTimeChange(tickable, TimeControlRouting.TargetFor((tickable as AsyncTimeComp)?.map),
+                (TimeSpeed)GenMath.PositiveMod(speed + dir, (int)TimeSpeed.Ultrafast));
             Event.current.Use();
         }
     }
 
-    public static void SendTimeChange(ITickable tickable, TimeSpeed newSpeed)
+    // target is the id the input names, TimeControlRouting.TargetFor of the tickable's map (Task 20). Under LowestWins
+    // a linked map's input is a vote for it, so all speed input of a linked group goes through votes (addendum 3.4
+    // step 3). The world tickable ignores it.
+    public static void SendTimeChange(ITickable tickable, int target, TimeSpeed newSpeed)
     {
         if (tickable is AsyncWorldTimeComp)
             Multiplayer.Client.SendCommand(CommandType.GlobalTimeSpeed, ScheduledCommand.Global, (byte)newSpeed);
         else if (tickable is AsyncTimeComp comp)
-            Multiplayer.Client.SendCommand(CommandType.MapTimeSpeed, comp.map.uniqueID, (byte)newSpeed);
+        {
+            if (Multiplayer.GameComp.IsLowestWins && TimeControlRouting.IsLinked(comp.map))
+                Multiplayer.Client.SendCommand(CommandType.TimeSpeedVote, ScheduledCommand.Global, (byte)newSpeed,
+                    target);
+            else
+                Multiplayer.Client.SendCommand(CommandType.MapTimeSpeed, target, (byte)newSpeed);
+        }
     }
 }

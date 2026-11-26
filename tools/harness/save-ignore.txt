@@ -1,0 +1,12 @@
+# Elements of a canonical save that may differ between two instances, one per line: <why> | <regex over the element path>
+# The path is the one G60 gives: game/<child>, world/<child>, maps/<uniqueID>/<child> or session. A person reviews every
+# addition, as for known-errors.txt. Never add a path that holds simulation state.
+The current map index is local to each instance (SaveLoad.cs:198-199). | ^game/currentMapIndex$
+# The camera of each instance (SaveLoad.cs:205, Find.CameraDriver.Expose): camRootPos, desiredSize and the screen
+# shaker; no tick reads it.
+The camera position and zoom are each instance's own view (CameraDriver.Expose, SaveLoad.cs:205). | ^game/cameraMap$
+# The remembered camera of each map (Verse.Map.rememberedCameraPos: rootPos and rootSize), the view the instance last
+# had on that map.
+The remembered camera of a map is each instance's own view (Verse.RememberedCameraPos). | ^maps/\d+/rememberedCameraPos$
+# game/letterStack is not listed: its letterQueue (delayed letters) is simulation state. Its `letters` field, the list
+# each client shows, is removed by SaveElements.DropLocalFields.

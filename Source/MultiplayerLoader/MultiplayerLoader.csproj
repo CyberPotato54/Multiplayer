@@ -34,4 +34,9 @@
   <PropertyGroup Label="Normalise stack trace file locations">
     <PathMap>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)'))=$(AssemblyName)/</PathMap>
   </PropertyGroup>
+
+  <!-- Content files from NuGet packages (Krafs.Publicizer) would put the builder's home path into the pdb. -->
+  <PropertyGroup Label="Normalise NuGet file locations" Condition="'$(NuGetPackageRoot)' != ''">
+    <PathMap>$(PathMap),$([System.IO.Path]::GetFullPath('$(NuGetPackageRoot)'))=nuget/</PathMap>
+  </PropertyGroup>
 </Project>

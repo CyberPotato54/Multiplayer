@@ -1,3 +1,5 @@
+using System;
+using Multiplayer.Common;
 using UnityEngine;
 using Verse;
 
@@ -13,6 +15,13 @@ namespace Multiplayer.Client
         private float height;
         protected SessionDisconnectInfo info;
         public bool returnToServerBrowser;
+        public ReconnectOffer reconnect;
+
+        private readonly float openedAt = Time.realtimeSinceStartup;
+        private bool autoCancelled;
+        private bool attemptStarted;
+
+        private bool AutoShown => reconnect.Advice == ReconnectAdvice.Auto && !autoCancelled && !attemptStarted;
 
         public DisconnectedWindow(SessionDisconnectInfo info)
         {
@@ -40,8 +49,14 @@ namespace Multiplayer.Client
                 ? info.titleTranslated
                 : $"<b>{info.titleTranslated}</b>\n{info.descTranslated}";
 
+            var extraLine = ReconnectLine();
+            if (extraLine != null)
+                text += "\n" + extraLine;
+
             var buttonHeight = ButtonHeight + ButtonSpacing;
             if (info.specialButtonTranslated != null)
+                buttonHeight += ButtonHeight + ButtonSpacing;
+            if (AutoShown)
                 buttonHeight += ButtonHeight + ButtonSpacing;
             var textHeight = Text.CalcHeight(text, inRect.width);
             height = textHeight + buttonHeight + Margin * 2;
@@ -54,6 +69,34 @@ namespace Multiplayer.Client
             DrawButtons(inRect);
         }
 
+        private string ReconnectLine()
+        {
+            if (AutoShown)
+            {
+                var left = Math.Max(0, (int)Math.Ceiling(reconnect.DelaySeconds - (Time.realtimeSinceStartup - openedAt)));
+                return $"Reconnecting in {left} s (attempt {reconnect.Attempt}).";
+            }
+
+            if (reconnect.Advice == ReconnectAdvice.Manual && reconnect.GaveUp)
+                return "Automatic reconnect stopped. The server did not come back within " +
+                       $"{Multiplayer.settings.autoReconnectMinutes} minutes.";
+
+            return null;
+        }
+
+        public override void WindowUpdate()
+        {
+            base.WindowUpdate();
+
+            if (AutoShown && Time.realtimeSinceStartup - openedAt >= reconnect.DelaySeconds)
+            {
+                attemptStarted = true;
+                returnToServerBrowser = false;
+                Close();
+                Reconnector.StartAttempt();
+            }
+        }
+
         private void DrawButtons(Rect inRect)
         {
             var isPlaying = Current.ProgramState != ProgramState.Entry;
@@ -64,6 +107,10 @@ namespace Multiplayer.Client
 
             if (Widgets.ButtonText(buttonRect, buttonText.Translate()))
             {
+                Reconnector.End();
+                // The window may keep updating while the scene unloads; the countdown must not start an attempt.
+                autoCancelled = true;
+
                 if (isPlaying)
                     GenScene.GoToMainMenu();
                 else
@@ -81,8 +128,24 @@ namespace Multiplayer.Client
             if (Widgets.ButtonText(connectAsBtn, info.specialButtonTranslated))
             {
                 returnToServerBrowser = false;
+                attemptStarted = true;
                 info.specialButtonAction();
                 Close();
+                return;
+            }
+
+            if (AutoShown)
+            {
+                var cancelBtn = connectAsBtn;
+                cancelBtn.y -= ButtonHeight + ButtonSpacing;
+                cancelBtn.width = 120f;
+                cancelBtn = cancelBtn.CenteredOnXIn(buttonRect);
+
+                if (Widgets.ButtonText(cancelBtn, "Cancel"))
+                {
+                    Reconnector.CancelAuto();
+                    autoCancelled = true;
+                }
             }
         }
 

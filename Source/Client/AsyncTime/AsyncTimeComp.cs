@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using HarmonyLib;
+using Multiplayer.Client.AsyncTime;
 using Multiplayer.Client.Comp;
 using Multiplayer.Client.Factions;
 using Multiplayer.Client.Patches;
 using Multiplayer.Client.Saving;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
 using RimWorld;
 using RimWorld.Planet;
 using Verse;
@@ -18,6 +20,9 @@ namespace Multiplayer.Client
         public static Map tickingMap;
         public static Map executingCmdMap;
 
+        // A pausing session on the map or the world stops the map. Otherwise it ticks at its own rate, and while async
+        // time is on and the map is in a visit link group, at the lowest own rate of the group's live maps (addendum
+        // 3.4). The others' rates have no session check, so a blocking session on another map stops that map only.
         public float TickRateMultiplier(TimeSpeed speed)
         {
             var comp = map.MpComp();
@@ -28,6 +33,38 @@ namespace Multiplayer.Client
             if (enforcePause)
                 return 0f;
 
+            var own = OwnRate(speed);
+
+            if (Multiplayer.game?.gameComp?.asyncTime == true)
+            {
+                var group = Multiplayer.game?.worldComp?.visitLinks?.GroupOf(map.uniqueID);
+                if (group is { Length: > 1 })
+                {
+                    var others = othersRates ??= new List<float>();
+                    others.Clear();
+                    foreach (var id in group)
+                    {
+                        if (id == map.uniqueID) continue;
+                        var other = Find.Maps.GetById(id)?.AsyncTime();
+                        if (other == null) continue;
+                        others.Add(other.OwnRate(speed));
+                    }
+
+                    return VisitLinkRules.GroupRate(own, others);
+                }
+            }
+
+            return own;
+        }
+
+        // The others' own rates for GroupRate, reused so that a linked map allocates nothing on each read of its rate
+        // (about 32 reads per map and Timer value at Ultrafast, and every UI frame). One buffer per thread; OwnRate
+        // never reads a rate, so nothing refills it while it is in use.
+        [ThreadStatic] private static List<float> othersRates;
+
+        // The rate of this map alone: the time slower's forced Normal, then the speed. No session check.
+        public float OwnRate(TimeSpeed speed)
+        {
             if (mapTicks < slower.forceNormalSpeedUntil)
                 return speed == TimeSpeed.Paused ? 0 : 1;
 
@@ -50,11 +87,56 @@ namespace Multiplayer.Client
             }
         }
 
+        // Speed propagation (addendum 3.5): while async time is on, a write to a map of a visit link group also writes
+        // every other live map of the group, alone. The flag stops a write from propagating again. A map in no group (a
+        // new map in its initializer included) writes only itself, and the load path writes the field directly and
+        // never propagates.
+        // Inside a map command (ruling A150) the write of a map that lies in an edge of the record, a suspended edge
+        // included, is the map's speed request of the command's Timer value, which TickPatch.Timer holds while a
+        // command runs, and the map's current group takes the speed ApplySetterWrite returns, as a MapTimeSpeed takes
+        // it. The only writer there is the letter pause, which writes Paused, so the group ends at Paused in every
+        // order with a MapTimeSpeed or a vote of that Timer value. The rule decides by the edges, which only the census
+        // changes, so a map that a hold pause of the same Timer value cut off records the write too (the Task 21 round
+        // 3 review), and a map in no edge gets its value back. A write outside a command reaches no rule: a tick's
+        // letter pause runs in one order on every client, and the gravship landing's write from a frame update is a
+        // residual the plan names.
         public TimeSpeed DesiredTimeSpeed
         {
             get => timeSpeedInt;
-            set => timeSpeedInt = value;
+            set
+            {
+                var speed = value;
+                if (!propagatingSpeed && Multiplayer.game?.gameComp?.asyncTime == true)
+                {
+                    var group = Multiplayer.game?.worldComp?.visitLinks?.GroupOf(map.uniqueID);
+                    if (executingCmdMap != null && group != null)
+                        speed = (TimeSpeed)VisitLinkRules.ApplySetterWrite(Multiplayer.WorldComp.visitLinks.State,
+                            group, map.uniqueID, TickPatch.Timer, (byte)value);
+
+                    if (group is { Length: > 1 })
+                    {
+                        propagatingSpeed = true;
+                        try
+                        {
+                            foreach (var id in group)
+                                if (id != map.uniqueID)
+                                    Find.Maps.GetById(id)?.AsyncTime()?.SetSpeedNoPropagation(speed);
+                        }
+                        finally
+                        {
+                            propagatingSpeed = false;
+                        }
+                    }
+                }
+
+                timeSpeedInt = speed;
+            }
         }
+
+        private static bool propagatingSpeed;
+
+        // Writes this map's speed alone: the setter's propagation, the MapTimeSpeed handler and the census.
+        internal void SetSpeedNoPropagation(TimeSpeed speed) => timeSpeedInt = speed;
 
         public bool Paused => this.ActualRateMultiplier(DesiredTimeSpeed) == 0f;
 
@@ -111,9 +193,13 @@ namespace Multiplayer.Client
         public void Tick()
         {
             tickingMap = map;
+            int randDepth = Rand.stateStack.Count;
             PreContext();
 
             //SimpleProfiler.Start();
+
+            // The count behind VTR changes only through commands, which run before DoTick, so it is stable here.
+            var viewed = VTR == VTRSync.MinimumVtr;
 
             try
             {
@@ -125,11 +211,17 @@ namespace Multiplayer.Client
                 //ForeCompeleScheduledJobs here can prevent all Multithread Races,
                 //but also force pathfinder to be done before tick runing
                 //PathFinderPatch is the other way try to snapshot everything worker threads are using
+                var pathStart = TimingClock.Timestamp();
                 map.pathFinder.ForceCompleteScheduledJobs();
+                var listsStart = TimingClock.Timestamp();
 
                 tickListNormal.Tick();
                 tickListRare.Tick();
                 tickListLong.Tick();
+
+                var listsEnd = TimingClock.Timestamp();
+                ClientTiming.Ticks.AddMapParts(map.uniqueID, viewed, TimingClock.Ms(pathStart, listsStart),
+                    TimingClock.Ms(listsStart, listsEnd));
 
                 TickMapSessions();
 
@@ -148,12 +240,34 @@ namespace Multiplayer.Client
             }
             finally
             {
+                RestoreRandStack(randDepth + 1, this);
                 PostContext();
                 Multiplayer.game.sync.TryAddMapRandomState(map.uniqueID, randState);
                 eventCount++;
                 tickingMap = null;
 
                 //SimpleProfiler.Pause();
+            }
+        }
+
+        // What the post-load tick sets up that later frames read, for a map that takes no tick after the load (see
+        // LoadTickPolicy): the manager updates that CancelMapManagersUpdate blocks in MapUpdate, and the cached
+        // nothing-happening flag that TickRateMultiplier reads. No counter, tick list, storyteller or map tick runs.
+        public void InitAfterLoad()
+        {
+            // The same context the tick gave these steps (Multiplayer.Ticking), so they behave as they did after it.
+            tickingMap = map;
+            PreContext();
+
+            try
+            {
+                UpdateManagers();
+                CacheNothingHappening();
+            }
+            finally
+            {
+                PostContext();
+                tickingMap = null;
             }
         }
 
@@ -174,7 +288,12 @@ namespace Multiplayer.Client
             map.glowGrid.GlowGridUpdate_First();
         }
 
-        private TimeSnapshot? prevTime;
+        // The clocks to put back, one for each open bracket of this map. Brackets nest on one map: a quest cached with
+        // this map that is read or cleaned up inside the map's own tick opens the bracket again (SetContextForQuest).
+        // A single field let the inner PreContext save the map's clock over the clock the outer one had saved, and the
+        // outer PostContext then left the map's tick count in ticksGameInt, which world-context code reads as the world
+        // clock (the A219 WMD report). The faction and Rand pushes are already one per bracket and stay balanced.
+        private readonly ContextValueStack<TimeSnapshot?> savedTimes = new();
 
         public void PreContext()
         {
@@ -184,7 +303,7 @@ namespace Multiplayer.Client
                     : Multiplayer.WorldComp.spectatorFaction,
                 force: true);
 
-            prevTime = TimeSnapshot.GetAndSetFromMap(map);
+            savedTimes.Save(TimeSnapshot.GetAndSetFromMap(map));
 
             Rand.PushState();
             Rand.StateCompressed = randState;
@@ -195,12 +314,26 @@ namespace Multiplayer.Client
 
         public void PostContext()
         {
-            prevTime?.Set();
+            if (savedTimes.TryRestore(out var saved))
+                saved?.Set();
 
             randState = Rand.StateCompressed;
             Rand.PopState();
 
             map.PopFaction();
+        }
+
+        // A Rand push left unpopped by an exception would otherwise be saved as the context's state, orphan the
+        // context's own entry and keep the stack too deep (which disables desync traces) for the rest of the session
+        public static void RestoreRandStack(int depth, object context)
+        {
+            int count = Rand.stateStack.Count;
+            if (count == depth) return;
+
+            Log.ErrorOnce($"Multiplayer: unbalanced Rand push/pop in {context}: stack depth {count}, expected {depth}", 0x5A3D17 ^ depth);
+
+            while (Rand.stateStack.Count > depth)
+                Rand.PopState();
         }
 
         public void ExposeData()
@@ -220,9 +353,31 @@ namespace Multiplayer.Client
 
         public void FinalizeInit()
         {
-            cmds = new Queue<ScheduledCommand>(
-                Multiplayer.session.dataSnapshot?.MapCmds.GetValueSafe(map.uniqueID) ?? new List<ScheduledCommand>()
-            );
+            // An asynchronous long event runs this on a worker thread while the main thread handles packets: a load
+            // that changes the scene (Loader.ReloadGame), or a map that a tick generates (the labyrinth). The held
+            // commands and the world queue are the main thread's. The main thread appends every arriving command to the
+            // held lists and adds lists to their dictionary (MultiplayerSession.ScheduleCommand), and a lookup while
+            // that dictionary grows can return another map's list or throw; an exception here ends
+            // Map.FinalizeLoading before the map's time is put back. So this thread reads neither. The queue is taken
+            // on the main thread when the long event ends, and after a load Loader.PostLoad then sets every queue.
+            if (!UnityData.IsInMainThread)
+            {
+                cmds = new Queue<ScheduledCommand>();
+                LongEventHandler.ExecuteWhenFinished(TakeHeldCommands);
+                return;
+            }
+
+            TakeHeldCommands();
+        }
+
+        // On the main thread only. A held command that the world queue already holds runs from there
+        // (CommandQueues.ForNewMap).
+        private void TakeHeldCommands()
+        {
+            cmds = new Queue<ScheduledCommand>(CommandQueues.ForNewMap(
+                Multiplayer.session?.dataSnapshot?.MapCmds.GetValueSafe(map.uniqueID),
+                Multiplayer.game?.asyncWorldTimeComp?.cmds ?? new Queue<ScheduledCommand>()
+            ));
 
             Log.Message($"Init map with cmds {cmds.Count}");
         }
@@ -246,6 +401,7 @@ namespace Multiplayer.Client
             TickPatch.currentExecutingCmdIssuedBySelf = cmd.IsIssuedBySelf() && !TickPatch.Simulating;
             TickPatch.currentExecutingCmdType = cmdType;
 
+            int randDepth = Rand.stateStack.Count;
             PreContext();
             map.PushFaction(cmd.GetFaction(), force: true);
 
@@ -276,7 +432,19 @@ namespace Multiplayer.Client
                 if (cmdType == CommandType.MapTimeSpeed && Multiplayer.GameComp.asyncTime)
                 {
                     TimeSpeed speed = (TimeSpeed)data.ReadByte();
-                    DesiredTimeSpeed = speed;
+
+                    // The hold marker, the speed request of this Timer value and the group write (Task 17b, ruling
+                    // A132). Each listed map takes its speed alone, and an id with no live map is skipped.
+                    var suspended = VisitLinkRules.SuspendedKeys(Multiplayer.WorldComp.visitLinks.State);
+                    var writes = VisitLinkRules.ApplyMapSpeed(Multiplayer.WorldComp.visitLinks.State, map.uniqueID,
+                        cmd.ticks, (byte)speed, cmd.playerId == ScheduledCommand.NoPlayer);
+                    foreach (var write in writes)
+                        Find.Maps.GetById(write.Key)?.AsyncTime()?.SetSpeedNoPropagation((TimeSpeed)write.Value);
+
+                    // The server's hold pause suspends the edges of its map at once: one VL3 line for each edge it
+                    // suspended (Task 22). A reassert of a held map suspends nothing new and logs nothing.
+                    VisitLinkCensus.LogNewSuspensions(suspended,
+                        VisitLinkRules.SuspendedKeys(Multiplayer.WorldComp.visitLinks.State));
 
                     MpLog.Debug("Set map time speed " + speed);
                 }
@@ -304,8 +472,11 @@ namespace Multiplayer.Client
                 Find.Selector.selected = prevSelected;
                 prevSelected = null;
 
-                Find.MainButtonsRoot.tabs.Notify_SelectedObjectDespawned();
+                // Local UI, depends on the local selection
+                using (LocalOnlyScope.Enter())
+                    Find.MainButtonsRoot.tabs.Notify_SelectedObjectDespawned();
 
+                RestoreRandStack(randDepth + 1, this);
                 map.PopFaction();
                 PostContext();
 
@@ -327,16 +498,31 @@ namespace Multiplayer.Client
             }
         }
 
+        // ExecuteCmd points the game's map index at the command's map, so the view is put back here. A CurrentMap
+        // property set made while the index still points at the command's map makes MapSwitchPatch report that map as
+        // the previous one, and the report is a synced PlayerCount command that the player never made. A player who
+        // viewed no map therefore goes back to index -1 directly. The render mode goes back to Planet there as well:
+        // while a map is current, the getter of CurrentWorldRenderMode returns a mode other than Planet (wantedMode,
+        // or Background for a map whose generator asks for the world), so a wantedMode left at None would be stored by
+        // WorldRenderModePatch during a command and then read as a switch to the planet view, which sends a WorldTravel
+        // autosaving request. A command that sets wantedMode itself, such as a gravship launch, can still cause one
+        // such request. Like KeepMap, NoMap puts the view back without a report, so a PlayerCount sent inside the
+        // command stays out of step with the restored view.
         private static void TrySetCurrentMap(Map map)
         {
-            if (!Find.Maps.Contains(map))
+            switch (ViewRestorePolicy.Decide(map != null, map != null && Find.Maps.Contains(map)))
             {
-                Current.Game.CurrentMap = Find.Maps.Any() ? Find.Maps[0] : null;
-                Find.World.renderer.wantedMode = WorldRenderMode.Planet;
-            }
-            else
-            {
-                Current.Game.currentMapIndex = (sbyte)map.Index;
+                case ViewRestore.NoMap:
+                    Current.Game.currentMapIndex = -1;
+                    Find.World.renderer.wantedMode = WorldRenderMode.Planet;
+                    break;
+                case ViewRestore.KeepMap:
+                    Current.Game.currentMapIndex = (sbyte)map.Index;
+                    break;
+                case ViewRestore.MapRemoved:
+                    Current.Game.CurrentMap = Find.Maps.Any() ? Find.Maps[0] : null;
+                    Find.World.renderer.wantedMode = WorldRenderMode.Planet;
+                    break;
             }
         }
 

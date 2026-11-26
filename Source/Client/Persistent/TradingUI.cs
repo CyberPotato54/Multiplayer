@@ -68,9 +68,11 @@ namespace Multiplayer.Client
             }
 
             Faction factionContext = session.NegotiatorFaction;
+            var pushed = false;
             try
             {
                 factionContext = FactionContext.Push(factionContext);
+                pushed = true;
                 MpTradeSession.SetTradeSession(session);
                 drawingTrade = this;
 
@@ -113,21 +115,16 @@ namespace Multiplayer.Client
                     Text.Anchor = TextAnchor.UpperLeft;
                 }
 
-                if (cancelPressed)
-                {
-                    CancelTradeSession(session);
-                    cancelPressed = false;
-                }
-
                 session.giftMode = TradeSession.giftMode;
             }
             finally
             {
+                var pressed = cancelPressed;
+                cancelPressed = false;
                 drawingTrade = null;
                 MpTradeSession.SetTradeSession(null);
-                if (factionContext != null) {
-                    FactionContext.Pop();
-                }
+                if (pushed) FactionContext.Pop();
+                if (pressed && Multiplayer.ShouldSync) CancelTradeSession(session);
             }
         }
 
@@ -194,10 +191,14 @@ namespace Multiplayer.Client
                 Close();
         }
 
+        // Vanilla's Cancel closes Dialog_Trade, and that Close gives a quest-carrying trader's quest. Here the quest is
+        // given inside the command, so every PC gives it (TRADE-1).
         [SyncMethod]
-        static void CancelTradeSession(MpTradeSession session)
+        internal static void CancelTradeSession(MpTradeSession session)
         {
+            if (session == null) return;
             Multiplayer.WorldComp.RemoveTradeSession(session);
+            session.GiveTraderQuest();
         }
 
         private bool RemoveCachedTradeable(Tradeable t)
@@ -337,13 +338,19 @@ namespace Multiplayer.Client
         }
     }
 
+    // The inner Dialog_Trade is never on the window stack, so its Close runs only from the Cancel button while a trade
+    // window draws, on the clicking PC alone. The original Close would give a quest-carrying trader's quest on that PC
+    // only (TRADE-1), so the prefix skips it and the synced CancelTradeSession gives the quest on every PC.
     [HarmonyPatch(typeof(Dialog_Trade), nameof(Dialog_Trade.Close))]
     static class HandleCancelTrade
     {
-        static void Prefix()
+        static bool Prefix()
         {
-            if (TradingWindow.drawingTrade != null)
-                TradingWindow.cancelPressed = true;
+            if (TradingWindow.drawingTrade == null) return true;
+
+            TradingWindow.cancelPressed = true;
+            DragSliderManager.ForceStop();
+            return false;
         }
     }
 

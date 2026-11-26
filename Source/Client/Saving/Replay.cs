@@ -76,6 +76,9 @@ namespace Multiplayer.Client
             if (worldCmds != null)
                 mapCmdsDict[ScheduledCommand.Global] = ScheduledCommand.DeserializeCmds(worldCmds.GetBytes());
 
+            // The lists are stored by map id; their commands run in the order the recording client held them.
+            MultiplayerSession.nextCmdOrder = CommandQueues.NumberInSendOrder(mapCmdsDict, MultiplayerSession.nextCmdOrder);
+
             foreach (var mapSave in zip.GetEntries($"maps/{sectionIdStr}_*_save"))
             {
                 int mapId = int.Parse(mapSave.Name.Split('_')[1]);

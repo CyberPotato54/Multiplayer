@@ -64,6 +64,7 @@ public enum Packets : byte
     Server_Traces,
     Server_SetFaction,
     Server_RequestRejoin,
+    Server_QuitSave,
 
     // All states (Joining, Loading, Playing)
     Server_Disconnect,
@@ -72,6 +73,10 @@ public enum Packets : byte
     Client_BootstrapSettings,
     Client_BootstrapSave,
     Server_Bootstrap,
+
+    // Planned mod list
+    Server_PlannedModList,
+    Client_PlannedModIds,
 
     Count,
     Max = 63 // max packet id

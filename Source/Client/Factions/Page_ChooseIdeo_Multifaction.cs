@@ -7,14 +7,47 @@ using Verse;
 
 namespace Multiplayer.Client.Factions;
 
+// Every call of the window stack and of the page's buttons runs inside CreationScenario's scope: the structure list
+// reads the scenario picked on the Create Faction tab, and the game keeps the world's scenario (design-sync 2a).
 public class Page_ChooseIdeo_Multifaction : Page
 {
     public override string PageTitle => "ChooseYourIdeoligion".Translate();
 
     public Page_ChooseIdeoPreset pageChooseIdeo = new();
 
+    public override void PreOpen()
+    {
+        using var scenarioScope = CreationScenario.Enter();
+        base.PreOpen();
+    }
+
+    public override void PostOpen()
+    {
+        using var scenarioScope = CreationScenario.Enter();
+        base.PostOpen();
+    }
+
+    public override void DoNext()
+    {
+        using var scenarioScope = CreationScenario.Enter();
+        base.DoNext();
+    }
+
+    public override void DoBack()
+    {
+        using var scenarioScope = CreationScenario.Enter();
+        base.DoBack();
+    }
+
+    public override void PostClose()
+    {
+        using var scenarioScope = CreationScenario.Enter();
+        base.PostClose();
+    }
+
     public override void DoWindowContents(Rect inRect)
     {
+        using var scenarioScope = CreationScenario.Enter();
         DrawPageTitle(inRect);
         float totalHeight = 0f;
         Rect mainRect = GetMainRect(inRect);
@@ -51,6 +84,7 @@ public class Page_ChooseIdeo_Multifaction : Page
 
     public override bool CanDoNext()
     {
+        using var scenarioScope = CreationScenario.Enter();
         if (pageChooseIdeo.selectedIdeo == null)
         {
             Messages.Message("Please select a preset.", MessageTypeDefOf.RejectInput, historical: false);

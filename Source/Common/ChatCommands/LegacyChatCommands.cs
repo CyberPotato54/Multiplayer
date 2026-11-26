@@ -25,10 +25,10 @@ public abstract class ChatCmdHandler : IChatCommand, IChatCommandMetadata
     bool IChatCommandMetadata.RequiresHost => requiresHost;
     public virtual string PermissionDeniedMessage => "No permission";
 
-    public virtual bool CanUse(IChatSource source)
-    {
-        return !requiresHost || source is not ServerPlayer { IsHost: false };
-    }
+    /// Who may run the command. A handler with requiresHost needs an admin.
+    public virtual CommandAccess Access => requiresHost ? CommandAccess.Admin : CommandAccess.Everyone;
+
+    public virtual bool CanUse(IChatSource source) => CommandAuthority.Allows(Access, source);
 
     public void Execute(ChatCommandContext context)
     {

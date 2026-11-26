@@ -9,11 +9,15 @@ using Verse;
 namespace Multiplayer.Client
 {
 
-    public class ClientSyncOpinion(int startTick)
+    public class ClientSyncOpinion(int startTick) : ISyncWindow
     {
         public bool isLocalClientsOpinion;
 
         public int startTick = startTick;
+
+        int ISyncWindow.StartTick => startTick;
+        bool ISyncWindow.IsLocal => isLocalClientsOpinion;
+
         public List<uint> commandRandomStates = new();
         public List<uint> worldRandomStates = new();
         public List<MapRandomStateData> mapStates = new();

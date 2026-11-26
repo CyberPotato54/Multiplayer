@@ -23,11 +23,12 @@ static class UIRootPrefix
         )
             Find.WindowStack.ImmediateWindow(
                 "MpWindowFaction".GetHashCode(),
-                new Rect(0, UI.screenHeight / 2f - 400 / 2f, 332, 370),
+                new Rect(0, UI.screenHeight / 2f - (FactionSidebar.WindowHeight + 30f) / 2f, 332,
+                    FactionSidebar.WindowHeight),
                 WindowLayer.GameUI,
                 () =>
                 {
-                    FactionSidebar.DoFactionSidebarContents(new Rect(0, 0, 332, 370));
+                    FactionSidebar.DoFactionSidebarContents(new Rect(0, 0, 332, FactionSidebar.WindowHeight));
                 }
             );
     }

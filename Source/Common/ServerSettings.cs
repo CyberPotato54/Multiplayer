@@ -31,6 +31,9 @@ namespace Multiplayer.Common
         public bool pauseOnJoin = true;
         public bool pauseOnDesync = true;
         public TimeControl timeControl;
+        public StandaloneDesyncCheck standaloneDesyncCheck = StandaloneDesyncCheck.Log;
+        // Lets players use the actions the client greys out as not safe in multiplayer yet. For tests; stays false on a played world.
+        public bool allowUnsafeActions;
 
         public string? TryParseEndpoints(out IPEndPoint[] endpoints)
         {
@@ -73,8 +76,11 @@ namespace Multiplayer.Common
             ScribeLike.Look(ref pauseOnJoin, "pauseOnJoin", true);
             ScribeLike.Look(ref pauseOnDesync, "pauseOnDesync", true);
             ScribeLike.Look(ref timeControl, "timeControl");
+            ScribeLike.Look(ref standaloneDesyncCheck, "standaloneDesyncCheck", StandaloneDesyncCheck.Log);
+            ScribeLike.Look(ref allowUnsafeActions, "allowUnsafeActions");
         }
 
+        // allowUnsafeActions is left out: only settings.toml sets it.
         public static readonly Binder<ServerSettings> Binder = (PacketBuffer buf, ref ServerSettings settings) =>
         {
             settings ??= new ServerSettings();
@@ -102,6 +108,13 @@ namespace Multiplayer.Common
             buf.Bind(ref settings.pauseOnDesync);
             buf.BindEnum(ref settings.timeControl);
         };
+    }
+
+    public enum StandaloneDesyncCheck
+    {
+        Off,
+        Log,
+        Report
     }
 
     public enum AutosaveUnit

@@ -1,8 +1,11 @@
 using RimWorld;
+using UnityEngine;
 using Verse;
 
 namespace Multiplayer.Client.Factions
 {
+    // Every call of the window stack and of the page's buttons runs inside CreationScenario's scope, so the page reads
+    // the scenario picked on the Create Faction tab and the game keeps the world's scenario (design-sync 2a).
     internal class Page_ConfigureStartingPawns_Multifaction : Page_ConfigureStartingPawns
     {
         Faction _temporaryFactionForPawnCreation;
@@ -10,6 +13,7 @@ namespace Multiplayer.Client.Factions
 
         public override void PreOpen()
         {
+            using var scenarioScope = CreationScenario.Enter();
             base.PreOpen();
 
             _scenario = Find.Scenario;
@@ -18,8 +22,27 @@ namespace Multiplayer.Client.Factions
             GeneratePawnsForConfigurePage();
         }
 
+        public override void PostOpen()
+        {
+            using var scenarioScope = CreationScenario.Enter();
+            base.PostOpen();
+        }
+
+        public override void DoWindowContents(Rect rect)
+        {
+            using var scenarioScope = CreationScenario.Enter();
+            base.DoWindowContents(rect);
+        }
+
+        public override bool CanDoNext()
+        {
+            using var scenarioScope = CreationScenario.Enter();
+            return base.CanDoNext();
+        }
+
         public override void PostClose()
         {
+            using var scenarioScope = CreationScenario.Enter();
             base.PostClose();
 
             CleanUpTemporaryFaction();
@@ -27,16 +50,23 @@ namespace Multiplayer.Client.Factions
 
         public override void DoNext()
         {
+            using var scenarioScope = CreationScenario.Enter();
             CleanUpTemporaryFaction();
 
             base.DoNext();
+        }
+
+        public override void DoBack()
+        {
+            using var scenarioScope = CreationScenario.Enter();
+            base.DoBack();
         }
 
         private void CleanUpTemporaryFaction()
         {
             if (_temporaryFactionForPawnCreation == null) return;
 
-            Find.FactionManager.Remove(_temporaryFactionForPawnCreation);
+            Find.FactionManager.RemoveKeepingOfPlayer(_temporaryFactionForPawnCreation);
             Find.FactionManager.toRemove.Remove(_temporaryFactionForPawnCreation);
 
             Current.Game.InitData.playerFaction = null;
@@ -48,7 +78,9 @@ namespace Multiplayer.Client.Factions
             _temporaryFactionForPawnCreation = FactionGenerator.NewGeneratedFaction(new FactionGeneratorParms(_scenario.playerFaction.factionDef));
             _temporaryFactionForPawnCreation.temporary = true;
 
-            Find.FactionManager.Add(_temporaryFactionForPawnCreation);
+            // Keeps Faction.OfPlayer: the pawn generation's faction pops would otherwise make the first player
+            // faction's world data current on this PC, and pawn events would change that colony (A157).
+            Find.FactionManager.AddKeepingOfPlayer(_temporaryFactionForPawnCreation);
         }
 
         private void GeneratePawnsForConfigurePage()

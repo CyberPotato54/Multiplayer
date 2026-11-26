@@ -15,7 +15,15 @@ public class TestNetListener(Type joiningStateType) : INetEventListener
         conn = new LiteNetConnection(peer);
         conn.username = "test1";
 
-        MpConnectionState.SetImplementation(ConnectionStateEnum.ClientJoining, joiningStateType);
+        // SetImplementation stores the type first and then registers the handlers, and registering a second time
+        // throws. The handlers of an earlier test class are then still in place, which is all these tests need.
+        try
+        {
+            MpConnectionState.SetImplementation(ConnectionStateEnum.ClientJoining, joiningStateType);
+        }
+        catch (Exception e) when (e.Message.Contains("already has a handler"))
+        {
+        }
         conn.ChangeState(ConnectionStateEnum.ClientJoining);
 
         Console.WriteLine("TestNetListener: OnPeerConnected");

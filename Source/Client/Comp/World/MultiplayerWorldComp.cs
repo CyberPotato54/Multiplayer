@@ -3,9 +3,11 @@ using RimWorld.Planet;
 using System.Collections.Generic;
 using System.Linq;
 using Verse;
+using Multiplayer.Client.Factions;
 using Multiplayer.Client.Persistent;
 using Multiplayer.Client.Saving;
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
 
 namespace Multiplayer.Client;
 
@@ -19,6 +21,20 @@ public class MultiplayerWorldComp : IHasSessionData
     public TileTemperaturesComp uiTemperatures;
     public List<MpTradeSession> trading = new(); // Should only be modified from MpTradeSession in PostAdd/Remove and ExposeData
     public SessionManager sessionManager = new(null);
+    public VisitLinkComp visitLinks = new();
+    public QuestOwnerComp questOwners = new();
+
+    // The spectator-only marks (spec 6.8, W5), written by ArchiveRouting.TryRedirect inside ticks and commands.
+    public SpectatorNewsMarks spectatorOnlyNews = new();
+
+    // The saved marks. The list holds values only while ExposeSpectatorOnlyNews runs.
+    private List<string> savedSpectatorOnlyNews;
+
+    // The answered letters (W5 safety, lead ruling 2a), written only by letter-choice commands (LetterAnswers).
+    public AnsweredLetters answeredLetters = new();
+
+    // The saved ids. The list holds values only while ExposeAnsweredLetters runs.
+    private List<int> savedAnsweredLetters;
 
     public Faction spectatorFaction;
 
@@ -34,6 +50,10 @@ public class MultiplayerWorldComp : IHasSessionData
     public void ExposeData()
     {
         ExposeFactionData();
+        visitLinks.Expose();
+        questOwners.Expose();
+        ExposeSpectatorOnlyNews();
+        ExposeAnsweredLetters();
 
         sessionManager.ExposeSessions();
         // Ensure a pause lock session exists if there's any pause locks registered
@@ -41,6 +61,43 @@ public class MultiplayerWorldComp : IHasSessionData
             sessionManager.AddSession(new PauseLockSession(null));
 
         DoBackCompat();
+    }
+
+    // Saved right after the quest owners, under the label "spectatorOnlyNews". The world comp is read with Scribe_Deep in
+    // LoadingVars, so this also runs in ResolvingCrossRefs and PostLoadInit. A list reads empty there, so only Saving
+    // writes the marks and only LoadingVars reads them, as QuestOwnerComp does. A save without the node has no marks.
+    private void ExposeSpectatorOnlyNews()
+    {
+        if (Scribe.mode != LoadSaveMode.Saving && Scribe.mode != LoadSaveMode.LoadingVars)
+            return;
+
+        if (Scribe.mode == LoadSaveMode.Saving)
+            savedSpectatorOnlyNews = spectatorOnlyNews.ToSaved();
+
+        Scribe_Collections.Look(ref savedSpectatorOnlyNews, "spectatorOnlyNews", LookMode.Value);
+
+        if (Scribe.mode == LoadSaveMode.LoadingVars)
+            spectatorOnlyNews = SpectatorNewsMarks.FromSaved(savedSpectatorOnlyNews);
+
+        savedSpectatorOnlyNews = null;
+    }
+
+    // Saved right after the spectator-only marks, under the label "answeredLetters", in the same way: only Saving writes
+    // the ids and only LoadingVars reads them. A save without the node has no answered letters.
+    private void ExposeAnsweredLetters()
+    {
+        if (Scribe.mode != LoadSaveMode.Saving && Scribe.mode != LoadSaveMode.LoadingVars)
+            return;
+
+        if (Scribe.mode == LoadSaveMode.Saving)
+            savedAnsweredLetters = answeredLetters.ToSaved();
+
+        Scribe_Collections.Look(ref savedAnsweredLetters, "answeredLetters", LookMode.Value);
+
+        if (Scribe.mode == LoadSaveMode.LoadingVars)
+            answeredLetters = AnsweredLetters.FromSaved(savedAnsweredLetters);
+
+        savedAnsweredLetters = null;
     }
 
     private void DoBackCompat()

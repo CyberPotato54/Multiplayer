@@ -17,6 +17,8 @@ namespace Multiplayer.Client
     {
         public string gameName;
         public int playerId;
+        // "Server: <build> · You: <build>", set when the join data arrives. Null before. Shown by the connecting window.
+        public string buildsLine;
 
         public int receivedCmds;
         public int remoteTickUntil;
@@ -55,6 +57,9 @@ namespace Multiplayer.Client
         public bool isStandaloneServer;
         public float autosaveInterval;
         public AutosaveUnit autosaveUnit;
+        // From Server_ProtocolOk. Kept for compatibility; the client no longer reads it. The shared value is
+        // MultiplayerGameComp.unsafeActionsAllowed.
+        public bool allowUnsafeActions;
         public bool ConnectedToStandaloneServer => client != null && isStandaloneServer;
 
         public void Stop()
@@ -112,10 +117,13 @@ namespace Multiplayer.Client
 
         public void Disconnected(SessionDisconnectInfo info)
         {
+            var offer = Reconnector.Offer(ref info, this);
+
             MpUI.ClearWindowStack();
 
             Find.WindowStack.Add(new DisconnectedWindow(info)
             {
+                reconnect = offer,
                 returnToServerBrowser = Multiplayer.Client?.State != ConnectionStateEnum.ClientPlaying
             });
         }
@@ -131,10 +139,18 @@ namespace Multiplayer.Client
                 TickPatch.tickUntil = remoteTickUntil;
         }
 
+        // The number the next held command takes in the send order (ScheduledCommand.order). It only grows, across
+        // sessions too, so a command that arrives is always numbered after every command the client already holds,
+        // also after the ones of a log it numbered on loading (CommandQueues.NumberInSendOrder).
+        public static long nextCmdOrder;
+
+        // Debug only. Off, a live client queues map commands on their maps, while a loading client still runs every
+        // command from the world queue in send order (Loader.PostLoad), so live and loaded clients can run apart.
         [TweakValue("Multiplayer")] public static bool consistentCommandOrder = true;
         public void ScheduleCommand(ScheduledCommand cmd)
         {
             MpLog.Debug(cmd.ToString());
+            cmd.order = nextCmdOrder++;
             dataSnapshot.MapCmds.GetOrAddNew(cmd.mapId).Add(cmd);
 
             if (Current.ProgramState != ProgramState.Playing) return;

@@ -11,6 +11,7 @@ using System.Text;
 using HarmonyLib;
 using LudeonTK;
 using Multiplayer.Client.Desyncs;
+using Multiplayer.Common;
 using Multiplayer.Client.Util;
 using Multiplayer.Client.Windows;
 using RimWorld;
@@ -335,17 +336,31 @@ namespace Multiplayer.Client
         [DebugAction(MultiplayerCategory, allowedGameStates = AllowedGameStates.Playing)]
         static void LogAllPatch()
         {
+            var logger = new HarmonyMethod(typeof(MpDebugActions), nameof(MultiplayerMethodCallLogger));
+            var refused = 0;
+
             foreach (var method in Assembly.GetExecutingAssembly().DefinedTypes.SelectMany(t => t.DeclaredMethods))
-                if (method.Name != "MultiplayerMethodCallLogger" &&
-                    !method.Name.StartsWith("get_") &&
-                    !method.IsGenericMethod &&
-                    method.DeclaringType?.IsGenericType is false &&
-                    method.DeclaringType?.BaseType != typeof(MulticastDelegate) &&
-                    !method.IsAbstract)
-                    Multiplayer.harmony.Patch(
-                        method,
-                        prefix: new HarmonyMethod(typeof(MpDebugActions), nameof(MultiplayerMethodCallLogger))
-                    );
+            {
+                if (!InstrumentationTargets.ShouldInstrument(method))
+                    continue;
+
+                try
+                {
+                    Multiplayer.harmony.Patch(method, prefix: logger);
+                }
+                catch (Exception e)
+                {
+                    // The filter cannot anticipate every reason Harmony may refuse a method, and a trace
+                    // missing one entry is worth far more than no trace at all. Counted rather than logged
+                    // per method, so a systematic refusal does not bury the trace this action exists for.
+                    refused++;
+                    if (refused == 1)
+                        Log.Warning($"MP: could not instrument {method.FullDescription()}: {e.GetBaseException().Message}");
+                }
+            }
+
+            if (refused > 0)
+                Log.Warning($"MP: {refused} method(s) could not be instrumented; the trace below is incomplete");
         }
 
         [DebugAction(MultiplayerCategory, allowedGameStates = AllowedGameStates.Entry)]
@@ -456,7 +471,9 @@ namespace Multiplayer.Client
 
             object FieldValue(FieldInfo field)
             {
-                var value = field.GetValue(null);
+                if (!StaticFieldDump.TryReadStaticValue(field, out var value, out var failure))
+                    return $"[unreadable: {failure}]";
+
                 if (value is ICollection col)
                     return col.Count;
                 if (field.Name.ToLowerInvariant().Contains("path") && value is string path && (path.Contains("/") || path.Contains("\\")))
@@ -464,7 +481,7 @@ namespace Multiplayer.Client
                 return value;
             }
 
-            foreach (var type in asm.GetTypes())
+            foreach (var type in StaticFieldDump.TypesOf(asm))
                 if (!type.IsGenericTypeDefinition && type.Namespace != null && typeValidator(type) && !type.HasAttribute<DefOf>() && !type.HasAttribute<CompilerGeneratedAttribute>())
                     foreach (var field in type.GetFields(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly))
                         if (!field.IsLiteral && !field.IsInitOnly && !field.HasAttribute<CompilerGeneratedAttribute>())

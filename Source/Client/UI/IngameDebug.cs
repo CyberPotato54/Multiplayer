@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Text;
 using Multiplayer.Client.Desyncs;
+using Multiplayer.Client.Factions;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using RimWorld;
@@ -135,7 +136,13 @@ public static class IngameDebug
                 SyncFieldUtil.ClearAllBufferedChanges();
             }
 
-            return BtnHeight * 3;
+            y += 30f;
+            using (MpStyle.Set(GameFont.Tiny))
+                if (Widgets.ButtonText(new Rect(x, y, BtnWidth, BtnHeight),
+                        $"Incidents ({IncidentDiagnostics.Tally.Rows.Count})"))
+                    Find.WindowStack.Add(new IncidentTallyWindow());
+
+            return BtnHeight * 3 + 30f;
         }
 
         return 0;

@@ -1,7 +1,8 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
+using Multiplayer.Client.Factions;
 using RimWorld;
 using RimWorld.Planet;
 using Verse;
@@ -104,14 +105,20 @@ static class MapContextIncidentParms
 [HarmonyPatch(typeof(IncidentWorker), nameof(IncidentWorker.TryExecute))]
 static class MapContextIncidentExecute
 {
-    static void Prefix(IncidentParms parms, ref Map __state)
+    static bool Prefix(IncidentWorker __instance, IncidentParms parms, ref Map __state, ref bool __result)
     {
+        // Design 6.2 rule 3: an incident that a world-ticked quest fires at a held map is dropped, not queued. Every PC
+        // drops the same ones: the hold is synced state. The context is not entered, so the finalizer pops nothing.
+        if (HeldMaps.SkipsWorldIncident(__instance.def, parms)) { __result = false; return false; }
+
         if (AsyncWorldTimeComp.tickingWorld && parms.target is Map map)
         {
             AsyncTimeComp.tickingMap = map;
             map.AsyncTime().PreContext();
             __state = map;
         }
+
+        return true;
     }
 
     static void Finalizer(Map __state)
