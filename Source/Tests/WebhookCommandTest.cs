@@ -73,7 +73,7 @@ public class WebhookCommandTest
     {
         var source = Run("webhook status");
         Assert.That(source.Lines, Is.EqualTo(new[]
-            { "Webhook: discord to 127.0.0.1, 12 kinds, queued 0, sent 0, failed 0, dropped 0, last none." }));
+            { "Webhook: discord to 127.0.0.1, 13 kinds, queued 0, sent 0, failed 0, dropped 0, last none." }));
         Assert.That(string.Join("\n", source.Lines), Does.Not.Contain("SECRETPATH"));
     }
 
@@ -89,7 +89,7 @@ public class WebhookCommandTest
         var source = Run("webhook status");
 
         Assert.That(source.Lines, Is.EqualTo(new[]
-            { "Webhook: discord to 127.0.0.1, 12 kinds, queued 0, sent 1, failed 0, dropped 0, last ok 5 s ago." }));
+            { "Webhook: discord to 127.0.0.1, 13 kinds, queued 0, sent 1, failed 0, dropped 0, last ok 5 s ago." }));
     }
 
     [Test]

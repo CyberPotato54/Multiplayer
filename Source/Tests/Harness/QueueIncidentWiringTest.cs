@@ -90,6 +90,35 @@ public class QueueIncidentWiringTest
         Assert.That(value, Is.GreaterThan(0).And.LessThan(int.MaxValue / 2), "TicksGame + delay stays in range");
     }
 
+    // harbinger-check (R-INCIDENT-ROUTE): one debug-only synced method without arguments, so it travels as a world
+    // command. It only moves the world's next harbinger check; the check runs in the world's own tick under the
+    // spectator, so the row sees the same picker and queue as a natural check. The driver reads the picker's cursor by
+    // name, so a control build without the field reads none and still builds.
+    [Test]
+    public void HarbingerCheck_IsADebugOnlySyncMethod_ThatOnlyMovesTheCheckTick()
+    {
+        const string file = "AsyncTime/HarbingerCheckDebug.cs";
+        var method = ClientSource.Method(file, "HarbingerCheckDebug", "CheckNow");
+        var attribute = method.AttributeLists.SelectMany(a => a.Attributes).Single(a => a.Name.ToString() == "SyncMethod");
+        Assert.That(Squash(attribute), Is.EqualTo("SyncMethod(debugOnly=true)"));
+        Assert.That(method.Modifiers.Select(m => m.Text), Is.EquivalentTo(new[] { "public", "static" }));
+        Assert.That(method.ParameterList.Parameters, Is.Empty);
+
+        var body = Squash(method.Body!);
+        Assert.That(body, Does.Contain("anomaly.nextHarbingerTreeCheckTick=Find.TickManager.TicksGame-1;"));
+        Assert.That(body, Does.Not.Contain("TrySpawnHarbingerTrees"));
+        Assert.That(body, Does.Not.Contain("incidentQueue"));
+
+        var mp = DriverFile("Mp.cs");
+        Assert.That(mp, Does.Contain("Multiplayer.Client.AsyncTime.HarbingerCheckDebug.CheckNow()"));
+        Assert.That(mp, Does.Contain("GetField(\"incidentRouteCursor\")"));
+        Assert.That(mp, Does.Not.Contain(".incidentRouteCursor"), "read by name only");
+        var verbs = DriverFile("DevActionVerbs.cs");
+        Assert.That(verbs, Does.Contain("Mp.ForceHarbingerCheck();"));
+        Assert.That(verbs, Does.Contain("case \"route-cursor\":"));
+        Assert.That(DriverFile("Verbs.cs"), Does.Contain("[\"harbinger-check\"] = runner => new HarbingerCheckVerb(runner)"));
+    }
+
     // The driver reaches the method only through Mp, and its verb sends it once per step.
     [Test]
     public void Driver_SendsThroughTheSyncedMethod_AndReadsTheQueue()

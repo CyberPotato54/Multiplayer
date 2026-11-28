@@ -8,12 +8,31 @@ using Multiplayer.Server.Modules;
 // A command line client mode (a control or health call) runs and exits before the server touches its data directory.
 if (OpsModule.TryRunClient(args)) return;
 
+// The folder's game line, read only: a folder this server refuses gets no probe file of the check below. A missing or
+// unreadable folder passes here and is the check's to report.
+var lineRefusal = ServerDataLine.CheckBeforeUse(ServerDataDir.Value, args);
+if (lineRefusal != null)
+{
+    ServerLog.Error(lineRefusal);
+    Environment.ExitCode = 1;
+    return;
+}
+
 // Creates the data directory when it is missing, and stops here with one clear line when the server's user cannot use
 // it (for example files left owned by root after the image moved to a non-root user).
 var dataDirError = ServerDataDirCheck.Check(ServerDataDir.Value, ServerDataDirCheck.ProcessUser());
 if (dataDirError != null)
 {
     ServerLog.Error(dataDirError);
+    Environment.ExitCode = 1;
+    return;
+}
+// The folder's game line: a new folder is marked for this line, and a folder of the 1.7 line stops the start. An
+// unmarked folder with a server's state is a 1.6 folder. This server carries nothing, so the carry options are ignored.
+var lineError = ServerDataLine.Prepare(ServerDataDir.Value, args);
+if (lineError != null)
+{
+    ServerLog.Error(lineError);
     Environment.ExitCode = 1;
     return;
 }
@@ -207,7 +226,11 @@ try
     // A throw here would leave the foreground server thread running, so a module failure in these two phases is
     // logged (type and stack trace, never the message) and the server keeps running.
     RunLate(ServerPhase.Started);
-    server.Enqueue(() => server.events.Raise("server.started", "The server started."));
+    server.Enqueue(() =>
+    {
+        if (server.readySignal is { } ready) ready.RaiseStarted();
+        else server.events.Raise("server.started", ReadySignal.StartedText(false));
+    });
 
     serverThread.Join();
 

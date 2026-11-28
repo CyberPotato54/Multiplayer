@@ -22,6 +22,8 @@ namespace Multiplayer.Client
         public int jittedMethodsInDesync = 1500;
         public int desyncTracesRadius = 40;
         public string serverAddress = "127.0.0.1";
+        public string rejoinConnect = "";
+        public string rejoinName = "";
         public bool appendNameToAutosave;
         public bool showModCompatibility = true;
         public bool hideTranslationMods = true;
@@ -74,6 +76,8 @@ namespace Multiplayer.Client
             Scribe_Values.Look(ref jittedMethodsInDesync, "jittedMethodsInDesync", 1500);
             Scribe_Values.Look(ref desyncTracesRadius, "desyncTracesRadius", 40);
             Scribe_Values.Look(ref serverAddress, "serverAddress", "127.0.0.1");
+            Scribe_Values.Look(ref rejoinConnect, "rejoinConnect", "");
+            Scribe_Values.Look(ref rejoinName, "rejoinName", "");
             Scribe_Values.Look(ref showModCompatibility, "showModCompatibility", true);
             Scribe_Values.Look(ref hideTranslationMods, "hideTranslationMods", true);
             Scribe_Values.Look(ref enablePings, "enablePings", true);

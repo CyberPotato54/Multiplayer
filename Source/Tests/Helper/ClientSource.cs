@@ -36,6 +36,11 @@ internal static class ClientSource
         return declarations[0];
     }
 
+    public static List<MethodDeclarationSyntax> Methods(string relativePath, string type) =>
+        Root(relativePath).DescendantNodes().OfType<MethodDeclarationSyntax>()
+            .Where(m => m.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.Text == type)
+            .ToList();
+
     public static List<string> Calls(SyntaxNode node) =>
         node.DescendantNodes().OfType<InvocationExpressionSyntax>().Select(i => i.Expression.ToString()).ToList();
 }

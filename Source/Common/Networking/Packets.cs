@@ -78,6 +78,12 @@ public enum Packets : byte
     Server_PlannedModList,
     Client_PlannedModIds,
 
+    // Login (protocol 5710): the challenge and proof that replace the password in Client_Username
+    Client_LoginStart,
+    Server_LoginChallenge,
+    Client_LoginProof,
+    Server_LoginResult,
+
     Count,
     Max = 63 // max packet id
 }

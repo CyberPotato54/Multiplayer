@@ -87,20 +87,31 @@ public class ServerBootstrapState(ConnectionBase connection) : MpConnectionState
         connection.Send(new ServerBootstrapPacket(true, false, true) { rules = RulesOf(Server) });
     }
 
+    public const string PasswordNotAVerifier = "the server password must arrive as a verifier";
+
     /// Writes the settings unless settings.toml exists (false). Throws a FormatException, writing nothing, when the
-    /// settings hold a value the server would refuse to load at every start, such as an undefined flag bit.
+    /// settings hold a value the server would refuse to load at every start, such as an undefined flag bit. The server
+    /// password must arrive as a well-formed verifier, and a plain password is refused whether hasPassword is on or
+    /// off, so the password never reaches the disk.
     public static bool TryWriteSettings(string settingsPath, ServerSettings settings)
     {
         if (File.Exists(settingsPath))
             return false;
+
+        if (settings.password is { Length: > 0 } ||
+            settings.hasPassword && !ScramVerifier.TryParse(settings.passwordVerifier, out _))
+            throw new FormatException(PasswordNotAVerifier);
+
+        if (ServerPasswordSetting.Check(settings) is { } problem)
+            throw new FormatException(problem.Render());
 
         var text = TomlSettings.Serialize(settings);
         TomlSettings.Parse(text);
 
         var tempPath = settingsPath + ".tmp";
 
-        // The file holds the server password: owner-only from its first byte, as players.toml. File.Move never
-        // replaces a settings.toml that appeared in the meantime.
+        // The file holds the server password's verifier: owner-only from its first byte, as players.toml. File.Move
+        // never replaces a settings.toml that appeared in the meantime.
         AtomicFile.WriteText(tempPath, text, secret: true);
         File.Move(tempPath, settingsPath);
         return true;

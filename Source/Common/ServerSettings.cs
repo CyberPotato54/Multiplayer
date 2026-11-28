@@ -27,6 +27,7 @@ namespace Multiplayer.Common
         public DevModeScope devModeScope;
         public bool hasPassword;
         public string password = "";
+        public string passwordVerifier = "";
         public PauseOnLetter pauseOnLetter = PauseOnLetter.AnyThreat;
         public bool pauseOnJoin = true;
         public bool pauseOnDesync = true;
@@ -34,6 +35,9 @@ namespace Multiplayer.Common
         public StandaloneDesyncCheck standaloneDesyncCheck = StandaloneDesyncCheck.Log;
         // Lets players use the actions the client greys out as not safe in multiplayer yet. For tests; stays false on a played world.
         public bool allowUnsafeActions;
+
+        /// <summary>A copy with every setting. Each field is a value or a string, so nothing is shared.</summary>
+        public ServerSettings Copy() => (ServerSettings)MemberwiseClone();
 
         public string? TryParseEndpoints(out IPEndPoint[] endpoints)
         {
@@ -72,6 +76,7 @@ namespace Multiplayer.Common
             ScribeLike.Look(ref devModeScope, "devModeScope");
             ScribeLike.Look(ref hasPassword, "hasPassword");
             ScribeLike.Look(ref password!, "password", "");
+            ScribeLike.Look(ref passwordVerifier!, "passwordVerifier", "");
             ScribeLike.Look(ref pauseOnLetter, "pauseOnLetter", PauseOnLetter.AnyThreat);
             ScribeLike.Look(ref pauseOnJoin, "pauseOnJoin", true);
             ScribeLike.Look(ref pauseOnDesync, "pauseOnDesync", true);
@@ -80,7 +85,7 @@ namespace Multiplayer.Common
             ScribeLike.Look(ref allowUnsafeActions, "allowUnsafeActions");
         }
 
-        // allowUnsafeActions is left out: only settings.toml sets it.
+        // allowUnsafeActions and password are left out: only settings.toml sets them.
         public static readonly Binder<ServerSettings> Binder = (PacketBuffer buf, ref ServerSettings settings) =>
         {
             settings ??= new ServerSettings();
@@ -102,7 +107,8 @@ namespace Multiplayer.Common
             buf.BindEnum(ref settings.autoJoinPoint);
             buf.BindEnum(ref settings.devModeScope);
             buf.Bind(ref settings.hasPassword);
-            buf.Bind(ref settings.password, maxLength: 256);
+            // The bootstrap upload carries the server password as its verifier. The password itself never crosses.
+            buf.Bind(ref settings.passwordVerifier, maxLength: ScramVerifier.MaxTextLength);
             buf.BindEnum(ref settings.pauseOnLetter);
             buf.Bind(ref settings.pauseOnJoin);
             buf.Bind(ref settings.pauseOnDesync);

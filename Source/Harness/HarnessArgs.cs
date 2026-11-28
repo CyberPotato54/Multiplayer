@@ -11,7 +11,7 @@ public static class ExitCodes
 public sealed class HarnessArgs
 {
     public static readonly IReadOnlySet<string> ValueOptions =
-        new HashSet<string> { "root", "ticks", "speed", "mode", "seed", "older", "saved", "out", "colonies", "sample", "out-seed", "checkpoints", "save-every", "reload-every", "dense", "roundtrip", "devmode", "save-seed", "cycles", "stretch", "gap", "restart-every", "kill-every", "idle-gap", "factions", "hold", "autosave", "speed-b", "build", "modset", "workshop", "scenario", "ideo", "structure", "cancel-first", "map-size", "server-autosave" };
+        new HashSet<string> { "root", "ticks", "speed", "mode", "seed", "older", "saved", "out", "colonies", "sample", "out-seed", "checkpoints", "save-every", "reload-every", "dense", "roundtrip", "devmode", "save-seed", "cycles", "stretch", "gap", "restart-every", "kill-every", "idle-gap", "factions", "hold", "autosave", "speed-b", "build", "modset", "workshop", "scenario", "ideo", "structure", "cancel-first", "map-size", "server-autosave", "culture-b" };
 
     private readonly Dictionary<string, string> options = new();
     private readonly HashSet<string> flags = new();
@@ -27,9 +27,15 @@ public sealed class HarnessArgs
 
     /// The harness root as an absolute, canonical path, so a game image the OS reads back (which has no "." or ".."
     /// segments) compares against the same spelling as the root.
-    public string Root => Path.GetFullPath(RootOption()
-                          ?? RootEnvironment()
-                          ?? RunLayout.DefaultRoot);
+    public string Root => ResolveRoot(RootOption(), RootEnvironment(), AppContext.BaseDirectory);
+
+    /// The first of: --root, MP_HARNESS_ROOT, the root of the build this mp-harness runs from
+    /// (RunLayout.InstalledRoot), and RunLayout.DefaultRoot.
+    public static string ResolveRoot(string? option, string? environment, string baseDirectory) =>
+        Path.GetFullPath(option
+                         ?? environment
+                         ?? RunLayout.InstalledRoot(baseDirectory)
+                         ?? RunLayout.DefaultRoot);
 
     private string? RootOption()
     {
@@ -38,7 +44,7 @@ public sealed class HarnessArgs
         return root;
     }
 
-    /// An unset or empty MP_HARNESS_ROOT means the default root; one of only spaces is an error.
+    /// An unset or empty MP_HARNESS_ROOT names no root; one of only spaces is an error.
     private static string? RootEnvironment()
     {
         var root = NonEmpty(Environment.GetEnvironmentVariable("MP_HARNESS_ROOT"));

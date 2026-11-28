@@ -32,7 +32,7 @@ namespace Multiplayer.Client
                 SetupGameFromSingleplayer();
 
             // Server already pre-inited in HostWindow
-            PrepareLocalServer(settings, fromReplay);
+            var serverVerifier = PrepareLocalServer(settings, fromReplay);
 
             var serverConn = CreateLocalClient(settings);
             PrepareGame();
@@ -45,6 +45,10 @@ namespace Multiplayer.Client
             // todo handle sending cmds for hosting from loaded replay?
             SaveLoad.SendGameData(Multiplayer.session.dataSnapshot, false);
 
+            // The derivation ran on a worker while the game data was saved, which takes longer, so this rarely waits.
+            // Friends can log in only once the server thread runs, and the verifier is in place before it starts.
+            Multiplayer.LocalServer.serverVerifier = serverVerifier.GetAwaiter().GetResult();
+
             StartLocalServer();
         }
 
@@ -56,10 +60,15 @@ namespace Multiplayer.Client
                 dataSnapshot = Multiplayer.session?.dataSnapshot // This is the case when hosting from a replay
             };
 
-        private static void PrepareLocalServer(ServerSettings settings, bool fromReplay)
+        // Gives the verifier of the host's password, derived on a worker (one derivation takes about 0.7 s on
+        // RimWorld's Mono), or null for a game without a password.
+        private static Task<ScramVerifier> PrepareLocalServer(ServerSettings settings, bool fromReplay)
         {
             var localServer = Multiplayer.LocalServer;
             MultiplayerServer.instance = Multiplayer.LocalServer;
+
+            // A new login secret for this session: the salt of the host's password comes from it.
+            var serverVerifier = ServerPasswordSetting.ResolveForHostedGame(localServer, Pbkdf2Hasher.Instance);
 
             localServer.hostUsername = Multiplayer.username;
             localServer.worldData.hostFactionId = Faction.OfPlayer.loadID;
@@ -73,6 +82,7 @@ namespace Multiplayer.Client
 
             var initData = ClientJoiningState.CreateInitDataPacket(settings.syncConfigs);
             localServer.StartInitData().SetResult(ServerInitData.FromNet(initData));
+            return serverVerifier;
         }
 
         private static void PrepareGame()

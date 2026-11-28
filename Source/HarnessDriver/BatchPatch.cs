@@ -3,8 +3,9 @@ using Verse;
 
 namespace Multiplayer.Harness.Driver
 {
-    /// <summary>The only Harmony patch of S0 (rule 6). In batch mode nothing is drawn, so a synchronous long event
-    /// that shows a window never starts (LongEventHandler waits for the window's first repaint).</summary>
+    /// <summary>The Harmony patch of S0 (rule 6). In batch mode nothing is drawn, so a synchronous long event that shows
+    /// a window never starts (LongEventHandler waits for the window's first repaint). The driver has two more Harmony
+    /// patches: TickHook and the culture override of -mpculture (CultureOverride).</summary>
     internal static class BatchPatch
     {
         public static void Apply()

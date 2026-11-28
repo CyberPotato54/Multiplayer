@@ -943,8 +943,11 @@ namespace Multiplayer.Client
         static bool DoSyncBookcaseTryDrop(Building_Bookcase bookcase, Thing thing, IntVec3 dropLoc, Map map, ThingPlaceMode mode, int count, out Thing resultingThing)
         {
             ThingOwner owner = bookcase.GetDirectlyHeldThings();
-            return owner.TryDrop(thing, dropLoc, map, mode, count, out resultingThing,
+            bool dropped = owner.TryDrop(thing, dropLoc, map, mode, count, out resultingThing,
                null, null);
+            if (dropped && resultingThing != null && resultingThing.TryGetComp(out CompForbiddable comp))
+                comp.Forbidden = true;
+            return dropped;
         }
     }
 }

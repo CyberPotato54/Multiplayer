@@ -14,11 +14,11 @@ public enum LoginForm { Plain, Set, Change }
 /// </summary>
 public readonly record struct LoginLayout(bool ShowLinks, string PasswordLabel, string? HintLine, string Title);
 
-/// <summary>Field: the password field to send, for Saved and Retry.</summary>
-public readonly record struct LoginStart(LoginSend Send, string? Field = null)
+/// <summary>Secrets: what a Saved or Retry login proves with. Null for Bare and Window.</summary>
+public readonly record struct LoginStart(LoginSend Send, LoginSecrets? Secrets = null)
 {
-    // For Saved and Retry the field holds the saved password and the device key, so it is never printed.
-    public override string ToString() => $"LoginStart {{ Send = {Send}, Field = <redacted> }}";
+    // For Saved and Retry the secrets hold the saved key or a password and the device key, so they are never printed.
+    public override string ToString() => $"LoginStart {{ Send = {Send}, Secrets = <redacted> }}";
 }
 
 public enum NewPasswordCheck
@@ -53,7 +53,11 @@ public sealed class ClientLoginPolicy
     public const string ForgetConfirm = "Forget every saved password? You type them again at the next join.";
 
     public const string PasswordAdviceLine =
-        "Use 12 to 128 characters. A phrase of several words works well. The password is sent to the server as you type it and is not encrypted on the way, so use one that you use nowhere else.";
+        "Use 12 to 128 characters. A phrase of several words works well. Use a password that you use nowhere else.";
+
+    /// <summary>The line the game shows when it leaves because the server's signature did not check.</summary>
+    public const string ServerNotProvedLine =
+        "The server did not prove that it holds this password. The game left without logging in.";
 
     public const string TooShortLine = "Use at least 12 characters.";
     public const string TooLongLine = "Use at most 128 characters.";
@@ -71,8 +75,8 @@ public sealed class ClientLoginPolicy
         public bool Standalone;
         public SendKind Kind;
         public LoginForm Form;
-        public string Password = "";   // the password that would become the account's
-        public string SentText = "";   // the text a plain send carried, for the T1 fill
+        public string Password = "";   // the password a window send would make the account's, for the T3 retry
+        public string SentText = "";   // the text a plain window send carried, for the T1 fill
         public bool Remember = true;
         public string? Key;
         public bool KeyIsNew;
@@ -174,7 +178,7 @@ public sealed class ClientLoginPolicy
         var entry = Store.Find(server, user);
         attempt.Key = entry?.Key;
 
-        var requested = windowRequested && (requestServer == null || (requestServer == server && requestUser == user));
+        var requested = WindowRequestCovers(server, user);
         if (shiftHeld || requested)
         {
             if (requested)
@@ -206,25 +210,48 @@ public sealed class ClientLoginPolicy
 
         if (retryPassword != null)
         {
+            // The text goes to the exchange only; the attempt keeps no copy.
             var password = retryPassword;
             retryPassword = null;
             attempt.Kind = SendKind.Retry;
-            attempt.Password = attempt.SentText = password;
             attempt.Remember = retryRemember;
             return new LoginStart(LoginSend.Retry, BuildPlain(password));
         }
 
-        if (entry != null && entry.Password.Length > 0)
+        if (entry is { HasSavedLogin: true })
         {
+            // The login key when the entry has one. A text v0.1.0 saved goes along when present, and the exchange
+            // uses it where the key does not fit. A saved send never fills the set-up window.
             attempt.Kind = SendKind.Saved;
-            attempt.Password = attempt.SentText = entry.Password;
-            return new LoginStart(LoginSend.Saved, BuildPlain(entry.Password));
+            return new LoginStart(LoginSend.Saved, new LoginSecrets(
+                Password: entry.Password.Length > 0 ? entry.Password : null,
+                Saved: entry.LoginKey,
+                DeviceKey: DeviceKeyForLogin()));
         }
 
         WindowMode = LoginWindowMode.LogIn;
         ServerPasswordFill = null;
         attempt.Kind = SendKind.Window;
         return new LoginStart(LoginSend.Window);
+    }
+
+    // A window request opens the login window at the next connect to its server and name, or at any connect when it
+    // names none. server and user are lower case.
+    private bool WindowRequestCovers(string server, string user) =>
+        windowRequested && (requestServer == null || (requestServer == server && requestUser == user));
+
+    /// <summary>
+    /// True when the next connect to this server and name logs in without the window: the server asks for no
+    /// password, or a saved login proves itself with its key and no window request covers the pair. Keep trying
+    /// offers only such a login. It reads no secret and changes nothing.
+    /// </summary>
+    public bool LogsInUnattended(string server, string user, bool hasPassword)
+    {
+        if (!hasPassword) return true;
+        server = server.ToLowerInvariant();
+        user = user.ToLowerInvariant();
+        if (WindowRequestCovers(server, user)) return false;
+        return Store.Find(server, user) is { HasSavedLogin: true };
     }
 
     private SavedLogin? AttemptEntry => attempt.Server.Length == 0 ? null : Store.Find(attempt.Server, attempt.User);
@@ -241,23 +268,35 @@ public sealed class ClientLoginPolicy
     }
 
     /// <summary>
-    /// The field for a typed or saved password. An accounts server and a standalone server with one shared password
-    /// get the key form, which carries this device's key: the shared-password server keeps a reserve of checks for
-    /// devices that logged in before, which a stranger guessing under the player's name cannot spend. Other servers
-    /// get the plain password.
+    /// The device key a login carries, sealed in the proof. An accounts server and a standalone server with one shared
+    /// password get this device's key: the server keeps a reserve of checks for devices that logged in before, which
+    /// a stranger guessing under the player's name cannot spend. Other servers get none.
     /// </summary>
-    public string BuildPlain(string password)
+    private string? DeviceKeyForLogin()
     {
         var entry = AttemptEntry;
         var withKey = entry is { Accounts: true } || (attempt.Standalone && ServerMode == LoginMode.SharedPassword);
-        return withKey ? LoginField.BuildKey(EnsureKey(), password) : LoginField.BuildPlain(password);
+        return withKey ? EnsureKey() : null;
     }
 
-    public string BuildSet(string serverPassword, string newPassword) =>
-        LoginField.BuildSet(serverPassword, newPassword, EnsureKey());
+    /// <summary>The secrets of a typed password: the password and the device key as <see cref="DeviceKeyForLogin"/> says.</summary>
+    public LoginSecrets BuildPlain(string password) => new(Password: password, DeviceKey: DeviceKeyForLogin());
 
-    public string BuildChange(string current, string newPassword) =>
-        LoginField.BuildChange(current, newPassword, EnsureKey());
+    /// <summary>The secrets of a set-up: the server password, the new password and this device's key.</summary>
+    public LoginSecrets BuildSet(string serverPassword, string newPassword) =>
+        new(ServerPassword: serverPassword, NewPassword: newPassword, DeviceKey: EnsureKey());
+
+    /// <summary>The secrets of a change: the current password, the new password and this device's key.</summary>
+    public LoginSecrets BuildChange(string current, string newPassword) =>
+        new(Password: current, NewPassword: newPassword, DeviceKey: EnsureKey());
+
+    /// <summary>The exchange's intent for what the window sends.</summary>
+    public static LoginIntent IntentOf(LoginForm form) => form switch
+    {
+        LoginForm.Set => LoginIntent.SetPassword,
+        LoginForm.Change => LoginIntent.ChangePassword,
+        _ => LoginIntent.Login
+    };
 
     public static NewPasswordCheck CheckNewPassword(string name, string? serverPassword, string newPassword,
         string repeat)
@@ -285,12 +324,22 @@ public sealed class ClientLoginPolicy
         attempt.Remember = remember;
     }
 
-    public void OnAccepted()
+    /// <summary>
+    /// The server accepted the login. key is the proved exchange's key to save, null when no exchange ran. A typed
+    /// login with Remember on saves the key and no text; with Remember off it saves no key. A saved login saves a key
+    /// that differs from the one it holds, which replaces a text v0.1.0 saved. The attempt, with any typed text, is
+    /// dropped.
+    /// </summary>
+    public void OnAccepted(SavedKey? key)
     {
         var a = attempt;
         attempt = new Attempt();
         if (!a.Standalone) return;
+        SaveAccepted(a, key);
+    }
 
+    private void SaveAccepted(Attempt a, SavedKey? key)
+    {
         var entry = Store.Find(a.Server, a.User);
         switch (a.Kind)
         {
@@ -300,7 +349,7 @@ public sealed class ClientLoginPolicy
                 var accounts = a.Form != LoginForm.Plain || a.Kind == SendKind.Retry || entry is { Accounts: true };
                 if (a.Remember)
                 {
-                    Store.Save(new SavedLogin(a.Server, a.User, a.Password, "", a.Key, accounts));
+                    Store.Save(new SavedLogin(a.Server, a.User, "", "", a.Key, accounts, key));
                 }
                 else if (entry != null || a.Key != null || accounts)
                 {
@@ -310,17 +359,45 @@ public sealed class ClientLoginPolicy
                 break;
             }
             case SendKind.Saved:
-                if (a.KeyIsNew && entry != null)
-                    Store.Save(entry with { Key = a.Key });
+            {
+                if (entry == null) break;
+                var next = entry;
+                if (a.KeyIsNew) next = next with { Key = a.Key };
+                if (key != null && (next.Password.Length > 0 || next.LoginKey == null ||
+                                    next.LoginKey.Format() != key.Format()))
+                    next = next with { Password = "", LoginKey = key };
+                if (!ReferenceEquals(next, entry)) Store.Save(next);
                 break;
+            }
         }
     }
 
-    public RefusalOutcome OnRefused(MpDisconnectReason reason, string? text)
+    /// <summary>
+    /// The game left because the server did not prove that it holds the password. Drops the attempt with any typed
+    /// text and changes no entry.
+    /// </summary>
+    public void OnNotProved()
+    {
+        attempt = new Attempt();
+    }
+
+    /// <summary>
+    /// The server refused the join. provedKey is the key of a login the server proved (ClientLoginSteps.TakeKeyToSave),
+    /// null when none was proved. A proved login that the server then refused with one of the two texts of a server
+    /// that waits for an admin (<see cref="PinWaitSequence.IsPinWait"/>) was accepted, so its key is saved as
+    /// <see cref="OnAccepted"/> saves it, only when the player kept Remember on. Keep trying then logs in with it.
+    /// </summary>
+    public RefusalOutcome OnRefused(MpDisconnectReason reason, string? text, SavedKey? provedKey = null)
     {
         var a = attempt;
         attempt = new Attempt();
         if (!a.Standalone) return RefusalOutcome.ShowAsUsual;
+
+        if (provedKey != null && a.Remember && PinWaitSequence.IsPinWait(reason, text))
+        {
+            SaveAccepted(a, provedKey);
+            return RefusalOutcome.ShowAsUsual;
+        }
 
         if (reason == MpDisconnectReason.BadGamePassword)
         {
@@ -353,7 +430,8 @@ public sealed class ClientLoginPolicy
         {
             var plain = (a.Kind == SendKind.Window && a.Form == LoginForm.Plain) || a.Kind == SendKind.Saved;
             if (!plain) return RefusalOutcome.ShowAsUsual;
-            RequestWindowAfterRefusal(a, LoginWindowMode.SetUp, a.SentText);
+            // Only a typed text fills the server password. A saved login holds a key, so the player types it once.
+            RequestWindowAfterRefusal(a, LoginWindowMode.SetUp, a.SentText.Length > 0 ? a.SentText : null);
             return RefusalOutcome.OfferSetUp;
         }
 
@@ -383,7 +461,7 @@ public sealed class ClientLoginPolicy
 
     /// <summary>
     /// The server reset this player's login (T12) after the login was accepted, so no attempt is in progress. Marks
-    /// the entry as an accounts server, forgets its password and makes the Set up request, bound to this server and
+    /// the entry as an accounts server, forgets its saved login and makes the Set up request, bound to this server and
     /// name. It always acts: an entry that does not exist yet is created, so there is no case to decline.
     /// </summary>
     public void OnResetWhileJoined(string server, string user)

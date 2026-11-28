@@ -1,3 +1,4 @@
+using System;
 using JetBrains.Annotations;
 using Multiplayer.Client.Desyncs;
 using Multiplayer.Client.Util;
@@ -9,7 +10,7 @@ namespace Multiplayer.Client
 {
     public class DesyncedWindow : Window
     {
-        const int NumButtons = 5;
+        const int NumButtons = 6;
         const float ButtonsWidth = 120 * NumButtons + 10 * (NumButtons - 1);
 
         // The line of automatic resync text exists on a standalone server only; a hosted game keeps its old height.
@@ -112,6 +113,28 @@ namespace Multiplayer.Client
 
             x += 120 + 10;
 
+            var makeReport = MpUI.ButtonTextWithTip(
+                new Rect(x, 0, 120, 35),
+                ReportTexts.Button,
+                infoWritten ? null : "MpDesyncedWaiting".Translate() + MpUI.FixedEllipsis(), !infoWritten, 9793022
+            );
+            if (makeReport)
+            {
+                autoResync.Cancel();
+                ReportFile.Make(new ReportFacts(
+                    DateTime.UtcNow,
+                    ReportKind.Desync,
+                    MpVersion.Version,
+                    Multiplayer.session?.serverBuild,
+                    null,
+                    null,
+                    desyncInfo.local.startTick,
+                    ConnectionText.HostOf(Multiplayer.session?.connector?.GetConnectionString())), true,
+                    Multiplayer.session?.connector?.GetConnectionString());
+            }
+
+            x += 120 + 10;
+
             if (Widgets.ButtonText(new Rect(x, 0, 120, 35), "Quit".Translate()))
             {
                 autoResync.Cancel();
@@ -136,8 +159,8 @@ namespace Multiplayer.Client
 
             return autoResync.StopReason switch
             {
-                ResyncStop.QuickRepeat => "Automatic resync is off: two desyncs within 10 minutes. Tell the server owner.",
-                ResyncStop.Cap => "Automatic resync is off: it ran 3 times in this game session. Tell the server owner.",
+                ResyncStop.QuickRepeat => ReportTexts.QuickRepeatLine,
+                ResyncStop.Cap => ReportTexts.CapLine,
                 _ => null
             };
         }

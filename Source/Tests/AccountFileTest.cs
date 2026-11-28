@@ -103,6 +103,43 @@ public class AccountFileTest
         }
     }
 
+    private static string ScramText() =>
+        ScramVerifier.FromSaltedPassword(300000, new byte[16], new byte[32]).Format();
+
+    [Test]
+    public void Parse_AcceptsAScramHash()
+    {
+        var text = ScramText();
+        Assert.That(Parse(Entry($"hash = \"{text}\"")), Is.Null);
+        AccountFile.Parse(Entry($"hash = \"{text}\""), out var accounts);
+        Assert.That(accounts.Single().Hash, Is.EqualTo(text));
+    }
+
+    [Test]
+    public void Parse_AcceptsAPbkdf2Hash()
+    {
+        Assert.That(Parse(Entry($"hash = \"{HashA}\"")), Is.Null);
+    }
+
+    [Test]
+    public void Parse_RefusesABrokenScramHash()
+    {
+        var broken = ScramText().Replace("$300000$", "$12$");
+        var problem = Parse(Entry($"hash = \"{broken}\""));
+        Assert.That(problem?.Kind, Is.EqualTo(SettingsProblemKind.HashDoesNotParse));
+        Assert.That(problem!.Key, Is.EqualTo("hash"));
+    }
+
+    [Test]
+    public void Serialize_KeepsTheHashText()
+    {
+        var text = ScramText();
+        var back = AccountFile.Serialize([new Account("bob", "Bob", text)]);
+        Assert.That(back, Does.Contain($"hash = \"{text}\""));
+        AccountFile.Parse(back, out var accounts);
+        Assert.That(accounts.Single().Hash, Is.EqualTo(text));
+    }
+
     [Test]
     public void NameThatDoesNotMatchItsTable_IsAProblem()
     {

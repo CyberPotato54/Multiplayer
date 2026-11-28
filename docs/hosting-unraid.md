@@ -1,6 +1,6 @@
 # Hosting the dedicated server on Unraid
 
-Status: this runbook describes the release image of v0.1.0, `ghcr.io/cyberpotato54/multiplayer:0.1.0`.
+Status: this runbook describes the release image of v0.1.1, `ghcr.io/cyberpotato54/multiplayer:0.1.1`.
 
 This runbook runs the fork's dedicated server as a Docker container on an Unraid server `<server>` (`<server-ip>`).
 It is also the deeper reference for every host: `docs/hosting.md` is the short guide for Linux Docker and Docker
@@ -22,13 +22,13 @@ and "close the tunnel" switching it off.
 The release image is on the GitHub container registry. Pull it on the server:
 
 ```bash
-docker pull ghcr.io/cyberpotato54/multiplayer:0.1.0
+docker pull ghcr.io/cyberpotato54/multiplayer:0.1.1
 ```
 
-The image's tag names the mod's build. Image `0.1.0` is the server of the Workshop build of version 0.1.0 (protocol
-5709, build id in `deploy/release-build.txt`), and a client joins only a server of its own build. Use the tag that
-matches the mod your players run, never `latest`. When the Workshop mod updates, move to the image of the new build
-(see "Updating to a new main"). The image is about 206 MB.
+The image's tag names the mod's build. Image `0.1.1` is the server of the Workshop build of version 0.1.1 (protocol
+5710, build id in `deploy/release-build.txt`), and a client joins only a server of its own build. Version 0.1.0 ran
+protocol 5709 with the old login, and its games cannot join a 0.1.1 server. Use the tag that matches the mod your players run, never `latest`. When the Workshop
+mod updates, move to the image of the new build (see "Updating to a new main"). The image is about 206 MB.
 
 ### Building the image yourself
 
@@ -36,8 +36,8 @@ A local build is the same server only when it builds the same source with the re
 tag and build from `Source/` with the id in `deploy/release-build.txt`:
 
 ```bash
-git checkout v0.1.0
-docker build --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t ghcr.io/cyberpotato54/multiplayer:0.1.0 -f Source/Server/Dockerfile Source
+git checkout v0.1.1
+docker build --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t ghcr.io/cyberpotato54/multiplayer:0.1.1 -f Source/Server/Dockerfile Source
 ```
 
 The Dockerfile needs BuildKit. `docker build` uses it when the buildx plugin is installed (`docker buildx version`
@@ -45,7 +45,7 @@ prints a version), and the legacy builder stops at the first `FROM`. `docker bui
 works.
 
 The id goes in by hand because the Docker context has no `.git` directory, and `Common.csproj` would otherwise take it
-from `git describe`. The server reports it as its build (`0.1.0+` and the id), and a client with `sameBuildOnly` (the
+from `git describe`. The server reports it as its build (`0.1.1+` and the id), and a client with `sameBuildOnly` (the
 default) joins only a server whose build string equals its own. The id is the short hash of the commit the Workshop mod
 was built from, in the fork's development repository. This repository receives each release as one snapshot commit
 with another hash, so `git rev-parse` gives a build string that no released client accepts. Use the id in
@@ -79,7 +79,7 @@ Each release keeps its own tag, so an older release can be put back by running i
 | Setting | Value |
 | --- | --- |
 | Name | `rimworld-mp` |
-| Repository | `ghcr.io/cyberpotato54/multiplayer:0.1.0` |
+| Repository | `ghcr.io/cyberpotato54/multiplayer:0.1.1` |
 | Network | `bridge` |
 | Port | `30502` UDP to `30502` |
 | Path | `/data` to `/mnt/user/appdata/rimworld-mp` |
@@ -125,28 +125,29 @@ bounded scratch directory: it holds the diagnostics files if someone turns diagn
 more than 8 MB or run code. Its contents count toward the memory limit. With diagnostics off, `dotnet-counters`,
 `dotnet-trace` and `dotnet-dump` cannot attach; the runtime image does not ship them anyway.
 
-The memory limit. The idle container uses about 17 MiB (docker stats on the server). On the PC the idle process has
-50 MiB resident, of which 9 MiB is its own memory and the rest is the runtime's mapped files. The server keeps the
-world as it is stored: loading a `Saved/` with 96 MiB of save data raised the resident size to 146 MiB. A world packet
-is capped at 32 MiB, so the stored world and maps stay under that. A busy session adds the command log (about 23 MB
-measured with 8 players and 8 maps), a join point upload in reassembly next to the old join point (up to 32 MiB each),
-and the world packet for each player who is joining. The server builds that packet (up to 32 MiB, about 100 MiB while
-it grows and is copied) and hands it to LiteNetLib as fragments, and LiteNetLib keeps its own copy of them (about
-35 MiB) until the client has acknowledged them, which through the tunnel takes tens of seconds. The worst case in
-normal play is every player rejoining at once after a restart or an update. With a 32 MiB world and 8 players that is
-about 50 (runtime) + 32 (stored world) + 23 (command log) + 8 x 35 (queued fragments) + 100 (the packet being built), so
-about 485 MiB. .NET reads the limit and keeps its heap under 75% of it (768 MiB), so that case fits with about 1.6 times
-the room, and smaller worlds or fewer players leave much more. World history adds to that: a stored set of up to
-64 MiB is held while a join point is written, a second copy of it is held while a generation is applied to `Saved/`,
-and the evidence writer queues two entries of up to 20 MiB each. These figures are arithmetic from the measurements
-above; real play has not been measured. In the server's own protocol only a password holder can send the large
-packets: before login a connection can send only the protocol and username packets, each at most 64 KiB. A password
-holder who deliberately sends more than the limit allows (8 large uploads at once, or many
-oversized sync opinions, see "Desync checks") makes the server fail. Usually that is an out-of-memory error inside the
-heap limit, and Docker restarts the server, which loses the play since the last save of the command log, up to about a
-minute. If the kernel kills the process at the limit while a join point is being written, `Saved/joinpoint.incomplete`
-stays and the next start refuses `Saved/` until it is restored (see "What a stop loses"). Either way the rest of the
-server is protected. `--memory-swap` equal to `--memory` keeps the container out of swap.
+The memory limit. The idle container uses about 17 MiB (docker stats on the server). On the PC the idle process has 50
+MiB resident, of which 9 MiB is its own memory and the rest is the runtime's mapped files. The server keeps the world as
+it is stored: loading a `Saved/` with 96 MiB of save data raised the resident size to 146 MiB. A world packet is capped
+at 32 MiB, so the stored world and maps stay under that. A busy session adds the command log (about 23 MB measured with
+8 players and 8 maps), a join point upload in reassembly next to the old join point (up to 32 MiB each), and the world
+packet for each player who is joining. The server builds that packet (up to 32 MiB, about 100 MiB while it grows and is
+copied) and hands it to LiteNetLib as fragments, and LiteNetLib keeps its own copy of them (about 35 MiB) until the
+client has acknowledged them, which through the tunnel takes tens of seconds. The worst case in normal play is every
+player rejoining at once after a restart or an update. With a 32 MiB world and 8 players that is about 50 (runtime) + 32
+(stored world) + 23 (command log) + 8 x 35 (queued fragments) + 100 (the packet being built), so about 485 MiB. .NET
+reads the limit and keeps its heap under 75% of it (768 MiB), so that case fits with about 1.6 times the room, and
+smaller worlds or fewer players leave much more. World history adds to that: a stored set of up to 64 MiB is held while
+a join point is written, a second copy of it is held while a generation is applied to `Saved/`, and the evidence writer
+queues two entries of up to 20 MiB each. These figures are arithmetic from the measurements above; real play has not
+been measured. In the server's own protocol only a password holder can send the large packets: before login a connection
+can send only the protocol packet and then, on a server with a password or accounts, the login start and the proof (on a
+server with neither, the username packet), each at most 64 KiB. A password holder who deliberately sends more than the
+limit allows (8 large uploads at once, or many oversized sync opinions, see "Desync checks") makes the server fail.
+Usually that is an out-of-memory error inside the heap limit, and Docker restarts the server, which loses the play since
+the last save of the command log, up to about a minute. If the kernel kills the process at the limit while a join point
+is being written, `Saved/joinpoint.incomplete` stays and the next start refuses `Saved/` until it is restored (see "What
+a stop loses"). Either way the rest of the server is protected. `--memory-swap` equal to `--memory` keeps the container
+out of swap.
 
 The pids limit. The idle server runs 9 threads (12 with diagnostics on) and 10 with a loaded world, plus its four
 operations threads (control channel, status file, webhook and the evidence writer). It starts no other process of its
@@ -164,7 +165,8 @@ The container keeps everything under `/data`, which is `/mnt/user/appdata/rimwor
 | `settings.toml` | Server settings. You place it. `deploy/settings.example.toml` is the starting point. |
 | `save.zip` | The uploaded world. The server writes it during first-time seeding. |
 | `Saved/` | The live world state. The server creates it from `save.zip` on its first start with that file, then loads from it on every later start. |
-| `players.toml` | The accounts: names, password hashes, device key hashes and admin flags, mode 600. Present only with accounts on. See "Accounts and admins". |
+| `players.toml` | The accounts: names, password verifiers, device key hashes and admin flags, mode 600. Present only with accounts on. See "Accounts and admins". |
+| `server-secret.bin` | 32 random bytes that the server makes at its first start, mode 600. It keeps the login challenge of a name that does not exist looking like a real one, and it salts a plain `password` of `settings.toml`. Keep it in backups. A start with a file of another length stops with `server-secret.bin in the data directory must hold 32 bytes. Restore it from your backup, or delete it and the server makes a new one.` A file the server cannot read or write stops the start with a line that says the user the server runs as must own the data directory and everything in it. |
 | `Saved/factions.toml` | Who belongs to which colony. The server writes it, and it belongs to the world in `Saved/`. |
 | `history/` | The stored generations of the world: one directory per join point, each with the world files and a `generation.toml`. The server writes it and keeps it inside the budget of `[history]`. See "Rolling back the world". |
 | `restore.request` | A one-line file `id = "<generation id>"` that you write to roll the world back. The next start applies it and deletes it. |
@@ -176,7 +178,7 @@ The container keeps everything under `/data`, which is `/mnt/user/appdata/rimwor
 | `mailbox.toml` | The notes and mail of the friends, mode 600, outside `Saved/`. The server writes it. A rollback and a world reset leave it alone. See "Notes and mail". |
 | `mailbox.toml.bad` | A `mailbox.toml` the server could not parse or read, kept for you to inspect. The server then starts with no notes and no mail. |
 | `modlist-planned.xml` | The planned mod list. You place it: a list exported from RimPy, the game's `ModsConfig.xml` or an `.rml` file from the Mods page. The server only reads it, at start, on `reload` and on `mods plan reload`, and `mods plan clear` deletes it. A file it refuses or cannot read leaves the planned list empty, and the log says why in a line that starts with `Mods:`. See "The planned list" in `docs/hosting.md`. |
-| `modlist-planned.ids` | The Workshop ids of the planned mods, one line per mod, each marked as supplied by an admin's game or not. The server writes it when a game that it asks reports its mods' ids, and drops the ids of mods that the list no longer names. `mods plan clear` deletes it. A file it cannot read stays as it is, and the server does not write it until a later read succeeds. |
+| `modlist-planned.ids` | The Workshop ids of the planned mods, one line per mod, each marked as supplied by an admin's game or not. The server writes it when a game that it asks reports its mods' ids, and drops the ids of mods that the list no longer names. A comment line in it marks the planned list that a pin matched, so the server stops offering that list after a later pin of another list, also across a restart. To offer the same list again, delete the line that starts with `# pinned` and run `mods plan reload`; the Workshop ids stay. `mods plan clear` deletes it. A file it cannot read stays as it is, and the server does not write it until a later read succeeds. |
 | `desyncs/` | One directory per desync incident with the opinions, the mismatch and the command log around it. The server writes it and keeps it inside the budget of `[evidence]`. See "Desync evidence". |
 | `status.json` | The server's state, written by the server every 5 or 60 seconds. See "Status file and health". |
 | `run/` | The control socket's directory when `MP_CTL_SOCKET` is unset. The image sets it to `/tmp/rimworld-mp/ctl.sock`, so the directory stays empty or absent there. |
@@ -184,11 +186,12 @@ The container keeps everything under `/data`, which is `/mnt/user/appdata/rimwor
 In this image a missing `settings.toml` stops the server: the Dockerfile sets `MP_REQUIRE_SETTINGS=1`, and the server
 logs an error and exits with code 1 (see "If settings.toml is missing"). In a plain `dotnet Server.dll` run without that
 variable, a missing `settings.toml` starts bootstrap mode, and the first client to connect uploads both settings and
-save. That case is open: the defaults have no password, so anyone who reaches the port first configures the server.
-With `settings.toml` present, the server loads it first. If it has `hasPassword = true`, a connecting client must enter
-the password, and that includes the client that uploads the world. With `settings.toml` but no `save.zip` and no
-`Saved/`, the server waits for that upload. The uploaded world takes its async time, multifaction and time control
-from `settings.toml` (see "The world rules come from settings.toml").
+save. That case is open: the defaults have no password, so anyone who reaches the port first configures the server. With
+`settings.toml` present, the server loads it first. If it has `hasPassword = true`, a connecting client must enter the
+password, and that includes the client that uploads the world. The configurator of an open bootstrap sends the server
+password as a verifier, and the server writes `passwordVerifier` to the new `settings.toml`. With `settings.toml` but no
+`save.zip` and no `Saved/`, the server waits for that upload. The uploaded world takes its async time, multifaction and
+time control from `settings.toml` (see "The world rules come from settings.toml").
 
 Through a UDP tunnel service every player arrives from one source address, so the limits below that count per address
 are set far above what a group of friends needs. The limits are constants in the server; `settings.toml` has no keys for them.
@@ -216,15 +219,17 @@ are set far above what a group of friends needs. The limits are constants in the
   seconds, plus 2 for each device that logged in through it since the start, so the tunnel's share grows with the
   friends who use it and a stranger on an address of their own leaves the rest to them. Nothing locks a name, so a
   stranger who guesses under a friend's name cannot keep that friend out; a correct password passes as soon as the
-  budget allows a check. The game sends the device key it keeps for the server with the password, and a device that
-  logged in since the start draws on a reserved pool that a stranger, who lacks the key, cannot touch. A first login
-  on a device waits while a flood lasts and gets in seconds after it stops. The log says
-  `Shared password checks are over budget ...`,
-  `5 wrong server passwords in a row for {name} from {address}.` and, once a minute, the count of wrong passwords.
-  Use a long shared password, or turn accounts on.
+  budget allows a check. The game sends the device key it keeps for the server sealed inside the proof, and a device
+  that logged in since the start draws on a reserved pool that a stranger, who lacks the key, cannot touch. A device key
+  opens only after a correct proof, so a mistyped password never names a device and counts toward the `5 wrong server
+  passwords in a row` line of the name. A first login on a device waits while a flood lasts and gets in seconds after it
+  stops. The log says `Shared password checks are over budget ...`, `5 wrong server passwords in a row for {name} from
+  {address}.` and, once a minute, the count of wrong passwords. Use a long shared password, or turn accounts on.
 - **Accounts:** the password checks keep their budget of 10, then one a second. One address takes at most 6 of them at
   once, then one every 2 seconds, so a stranger on another address cannot use them all up. Logins from a known device
-  use their own reserved pool.
+  use their own reserved pool. A known device bypasses the lock of a name only with a correct password. A mistyped
+  password counts on the name's lock record even from a known device, because the device key opens only after a correct
+  proof. The friend whose device is known still gets in with the right password.
 - **Logged-in players:** a rejoin sends the whole world, so a connection may rejoin once every 15 seconds and not while
   its last world is still queued; a refused rejoin closes the connection. Commands are cut at 600 at once, then 100 a
   second, and at 4 MiB at once, then 64 KiB a second. The log line `Command policy: dropped ... over the command
@@ -247,13 +252,28 @@ Copy the example from the repo. In PowerShell:
 scp <repo path>\deploy\settings.example.toml root@<server-ip>:/mnt/user/appdata/rimworld-mp/settings.toml
 ```
 
-Then generate the password on the server so it never leaves it, and lock the file down. Open an interactive session
-with `ssh root@<server-ip>` and run this block there. Do not wrap it in `ssh root@<server-ip> "..."` from
-PowerShell, because `$pw` would expand on the PC:
+Then make the server password on the server, so it never leaves it. The server keeps only a verifier of it, never the
+password, so you write the password into your own notes now. Open an interactive session with `ssh root@<server-ip>` and
+run these commands there. The first prints a password of 24 characters. Copy it into your password manager:
+
+```bash
+tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24; echo
+```
+
+The second asks for that password without showing it, and prints the line that `settings.toml` holds in place of
+`password`. Type the password (or paste it) at its prompt:
+
+```bash
+docker run --rm -it ghcr.io/cyberpotato54/multiplayer:0.1.1 --server-password
+```
+
+The output is a line `passwordVerifier = "scram-sha256$..."`. A password of fewer than 12 characters, or a common one,
+is refused with a line that says so. Open the file, replace the line `password = "SET_ON_THE_SERVER"` with the printed
+line, and lock the file down:
 
 ```bash
 cd /mnt/user/appdata/rimworld-mp
-pw=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24); sed -i "s/SET_ON_THE_SERVER/$pw/" settings.toml; unset pw
+nano settings.toml
 chown 99:100 /mnt/user/appdata/rimworld-mp /mnt/user/appdata/rimworld-mp/settings.toml
 chmod 700 /mnt/user/appdata/rimworld-mp
 chmod 600 /mnt/user/appdata/rimworld-mp/settings.toml
@@ -269,12 +289,11 @@ password SET_ON_THE_SERVER. Set password in settings.toml to a password of your 
 exits with code 1. A reload to that password fails with `Reload by <source> failed: settings.toml, password: still the
 example's placeholder. Nothing was changed.`
 
-Read the password in your own terminal and store it in your password manager. It never goes into the repository, a
-commit message or a chat:
-
-```bash
-ssh root@<server-ip> "grep ^password /mnt/user/appdata/rimworld-mp/settings.toml"
-```
+A plain `password` line still loads, so an older file keeps working. The server then logs `settings.toml holds the
+server password in plain text. Replace it with passwordVerifier (dotnet Server.dll --server-password).` and, for a
+password of fewer than 12 characters or a common one, `The server password is shorter than 12 characters or a common
+password. Choose a new one.` A file with both `password` and `passwordVerifier` stops the start. The server never shows
+the password again, so there is nothing to read back from the file: the verifier is all it holds.
 
 Install the template, then create the container. Either use the Unraid Docker page (Add Container, pick
 `my-rimworld-mp`), or create it from the command line with the template's values.
@@ -295,7 +314,7 @@ docker run -d --name rimworld-mp --restart unless-stopped --stop-timeout 10 \
   --memory 1g --memory-swap 1g --pids-limit 128 \
   -l net.unraid.docker.managed=dockerman -e TZ=<server-timezone> -e HOST_OS=Unraid \
   -e HOST_CONTAINERNAME=rimworld-mp -p 30502:30502/udp -v /mnt/user/appdata/rimworld-mp:/data \
-  ghcr.io/cyberpotato54/multiplayer:0.1.0
+  ghcr.io/cyberpotato54/multiplayer:0.1.1
 ```
 
 Replace `<server-timezone>` with the timezone the server uses. This command shows the value Unraid sets on its own
@@ -354,9 +373,9 @@ accounts on with the steps of "Accounts and admins", set `pin = "On"` once you a
 tunnel.
 
 1. In RimWorld, open Multiplayer, Connect, and enter `<server-ip>:30502`.
-2. Enter the password from `settings.toml` when asked. The bootstrap window appears. It lists the world rules the
-   server's settings give the new world (async time, multifaction and time control). Check them, then press
-   `Create game and upload save` and create the colony.
+2. Enter the server password from your notes when asked. The bootstrap window appears. It lists the world rules the
+   server's settings give the new world (async time, multifaction and time control). Check them, then press `Create game
+   and upload save` and create the colony.
 3. The server logs `Bootstrap: wrote save.zip. Configuration complete; stopping server.` and exits. Docker restarts
    it because of `--restart unless-stopped`.
 
@@ -417,9 +436,11 @@ anything but the tunnel.
 
 ## Changing the password
 
-Edit `password` in `/mnt/user/appdata/rimworld-mp/settings.toml` and reload, so that no restart is needed:
+Make the verifier of the new password, put its line in `settings.toml` in place of the old `passwordVerifier` line and
+reload, so that no restart is needed. The command asks for the password without showing it:
 
 ```bash
+docker exec -it rimworld-mp mpctl server-password
 nano /mnt/user/appdata/rimworld-mp/settings.toml
 docker kill --signal=HUP rimworld-mp
 ```
@@ -427,20 +448,21 @@ docker kill --signal=HUP rimworld-mp
 A restart works too (`docker stop rimworld-mp`, edit, `docker start rimworld-mp`). With accounts on, the server password
 only serves first logins, and each player's own password is unaffected by the change. See "The server password's life".
 
-Share the new password with players. nano rewrites the file in place, so it keeps its owner `99:100` and mode 600;
-`stat -c '%a %u:%g' /mnt/user/appdata/rimworld-mp/settings.toml` must still print `600 99:100`.
+Share the new password with players from your own notes. nano rewrites the file in place, so it keeps its owner `99:100`
+and mode 600; `stat -c '%a %u:%g' /mnt/user/appdata/rimworld-mp/settings.toml` must still print `600 99:100`.
 
 ## Accounts and admins
 
 With `[identity] accounts = true` every player logs in with a name and a personal password. The player chooses the
-password in the join window at the first login, and the game can remember it. `players.toml` holds a salted hash of each
+password in the join window at the first login, and the game can remember it. `players.toml` holds a verifier of each
 password, up to 8 hashes of device keys and the admin flag. It never holds a password, so the owner never sees one.
 Without accounts the server keeps today's shared password and has no admins.
 
-**The server password's new role.** The `password` in `settings.toml` stays where it is. With accounts on it admits
-nobody by itself. It proves that a person was invited, and a player needs it once, to set a first password for a listed
-name. It may hold at most 127 characters when accounts are on; a longer one stops the start and fails a reload.
-"The server password's life" below says when to change it.
+**The server password's new role.** The server password in `settings.toml` stays where it is, as a `passwordVerifier`
+line. With accounts on it admits nobody by itself. It proves that a person was invited, and a player needs it once, to
+set a first password for a listed name. It may hold at most 127 characters; `mpctl server-password` refuses a longer
+one, and a plain `password` of more than 127 characters stops the start and fails a reload when accounts are on. "The
+server password's life" below says when to change it.
 
 **Turning accounts on.** Do the steps in this order.
 
@@ -455,25 +477,27 @@ name. It may hold at most 127 characters when accounts are on; a longer one stop
 
 2. In `settings.toml`, set `accounts = true` in the `[identity]` table. A `settings.toml` made from
    `deploy/settings.example.toml` already holds that table, with `accounts = false` for the first upload or from an
-   example of a release before v0.1.0. One made before that example has no table: add `[identity]` with
-   `accounts = true` after the flat keys. Keep the `password` line. Restart the container, or reload with
-   `docker kill --signal=HUP rimworld-mp`.
-3. Join on the LAN. A game that saved the shared password sends it, and the server answers that the name has no
-   password yet. A game that holds no saved password (a game that came from the release build, for one) opens the Log
-   in window: type the server password there, the server answers the same way and the disconnect window offers the
-   button. Choose `Set up my login`, type the server password and choose your own password. Use a phrase of several
-   words that you use nowhere else. Ask every admin to do the same, because an admin's password carries more than a
-   player's. With `[mods] pin = "On"` and no pinned reference yet (the example's values), the server stores your
-   password and then answers `The server has no mod reference yet. An admin must join first.` That is expected: the
-   next step makes you the admin, and your next join pins the reference.
+   example of a release before v0.1.0. One made before that example has no table: add `[identity]` with `accounts =
+   true` after the flat keys. Keep the `passwordVerifier` line. Restart the container, or reload with `docker kill
+   --signal=HUP rimworld-mp`.
+3. Join on the LAN. A game that saved the shared password proves it, and the server answers that the name has no
+   password yet. A game that holds no saved password (a game that came from the release build, for one) opens the Log in
+   window: type the server password there, the server answers the same way and the disconnect window offers the button.
+   Choose `Set up my login`, type the server password and choose your own password. Use a phrase of several words that
+   you use nowhere else. Ask every admin to do the same, because an admin's password carries more than a player's. With
+   `[mods] pin = "On"` and no pinned reference yet (the example's values), the server stores your password and then
+   answers `The server has no mod reference yet. An admin must join first.` That is expected: the next step makes you
+   the admin, and your next join pins the reference.
 4. Make yourself the first admin (below). With `pin = "Off"` so far, set `pin = "On"` and restart the container, then
    join first, so that the reference and its admin-only command list come from your join (see "Before opening the
-   tunnel"). Then open the tunnel. Each friend updates the mod and joins as before. A game
-   with the saved shared password shows the set-up window with the server password filled in, and the friend only
-   chooses a password. A friend without a saved password picks `Set up my login` and types the server password too.
+   tunnel"). Then open the tunnel. Each friend updates the mod and joins as before. A game with a saved shared password
+   shows the set-up window, and the friend types the server password once and chooses a password, because a saved login
+   holds a key and no text to fill in. A friend without a saved password picks `Set up my login` and types the server
+   password too.
 5. `player list` shows who has set a password and who has not (`no password yet`). A new friend later needs a line in
    the file or `player add` first.
-6. When every friend has a password, rotate the server password or empty it (see "The server password's life").
+6. When every friend has a password, set a new server password or set `hasPassword = false` (see "The server
+   password's life").
 
 **The first admin.** While no account has the flag, no player is an admin and only the console, the control channel and
 the file can act. There are two ways.
@@ -513,26 +537,44 @@ the same second. `admin add` is for a player who is in the game, and `admin remo
 
 **What a friend sees.** The join window has three modes: `Log in`, `Set up my login` and `Change my password`. A game
 that meets a name without a password gets the message that the name has no password yet and a `Set up my login` button
-in the disconnect window, which leads to the set-up window. The game remembers the password on that computer when the
-box `Remember on this computer` is ticked. To type or change a remembered password the friend holds Shift while
-connecting, which opens the window in the Log in mode, or uses the mod settings page, which lists the saved logins with
-`Change password` and `Forget`. A friend must run the Release build: the Debug build changes the name at every start, so
-no account matches. `tools/package-mod.sh` refuses a Debug build too. The game learns from the server whether accounts
-are on. With accounts off the window is headed `Enter the server password` and has one field, Server password, and no
-links. With accounts on it is headed `Log in` and has the links First time here? Set up my login and Change my
-password.
+in the disconnect window, which leads to the set-up window. The game remembers the login on that computer when the box
+`Remember on this computer` is ticked. What it keeps is a key that works for this server only and reveals nothing that
+works elsewhere; the typed password is not kept, and the file holds the key encrypted on Windows. To type or change a
+remembered password the friend holds Shift while connecting, which opens the window in the Log in mode, or uses the mod
+settings page, which lists the saved logins with `Change password` and `Forget`. A friend must run the Release build:
+the Debug build changes the name at every start, so no account matches. `tools/package-mod.sh` refuses a Debug build
+too. The game learns from the server whether accounts are on. With accounts off the window is headed `Enter the server
+password` and has one field, Server password, and no links. With accounts on it is headed `Log in` and has the links
+First time here? Set up my login and Change my password.
 
-**The device key.** Each game keeps a random key per server and name and sends it with every login. A login with a key
-that the account holds still goes through after a lock, because it uses its own record. A friend on a new computer who
-is locked out waits a few minutes or asks for `player unlock <name>`. The first login on the new computer stores its key.
+**The device key.** Each game keeps a random key per server and name and sends it, sealed, with every login. A login
+with a key that the account holds still goes through after a lock, because it uses its own record. A friend on a new
+computer who is locked out waits a few minutes or asks for `player unlock <name>`. The first login on the new computer
+stores its key.
 
-**What crosses the tunnel.** Under the current login protocol the password crosses the tunnel as plain text, as the shared password
-does today. Anyone who can read the UDP path (the friend's network, the tunnel provider's relay) reads each login and
-can log in as that player until the owner resets the password. The stored hash never travels. A stranger at a tunnel
-address that changed hands would receive every password that a friend types. A friend should choose a phrase that is
-used nowhere else, so that a leak costs one server. The remaining gap closes with a later protocol that no longer sends
-the password. `player reset` is the answer to a suspected leak: it clears the password and the device keys, and the
-friend sets a new password.
+**What crosses the tunnel.** No password, server password, new password or device key crosses the tunnel. The game
+proves the password with a challenge and a proof that a recorded login cannot replay, and a new password (a first set-up
+or a change) travels sealed: a change with the account's current password, a first set-up with the server password. Once
+`settings.toml` holds `passwordVerifier`, the server keeps only verifiers, so a stolen `players.toml` or `settings.toml`
+does not let anyone log in without guessing a password offline, unless the thief also holds a recorded login of that
+account. Limits that stay:
+
+- Anyone who can read the UDP path (the friend's network, the tunnel provider's relay) can record a login and guess its
+  password offline. A password of 12 or more characters that is not a common one makes that hopeless. A password that a
+  friend set before v0.1.1 and that has fewer than 12 characters keeps working and stays open to guessing. The friend
+  should change it.
+- A person who knows the server password and records a first set-up can read that new verifier. A verifier of the server
+  password that leaks together with a recorded set-up does the same. A verifier plus any recorded login of the account
+  lets its holder log in as that player, which is why a new verifier is sealed. The game refuses to set up a password on
+  a server that has no server password.
+- The game traffic itself is not encrypted. After a correct login, a person in the middle who controls the connection
+  can take over the session.
+- A stranger at a tunnel address that changed hands receives only proofs, never a password. The game checks the server's
+  proof too, and when it is wrong the game leaves with the line `The server did not prove that it holds this password.
+  The game left without logging in.`
+
+A friend should still choose a phrase that is used nowhere else, so that a leak costs one server. `player reset` is the
+answer to a suspected leak: it clears the password and the device keys, and the friend sets a new password.
 
 **If the only admin forgets their password.** Set a fresh server password or close the tunnel, because an unclaimed name
 can be claimed in the second after the reset. Delete the `hash`, `passwordSet` and `admin` lines of your entry and send
@@ -564,7 +606,7 @@ version = 1
 # Claimed, and an admin. The owner added admin = true by hand after Dylan's first login.
 [players.dylan]
 name = "Dylan"
-hash = "pbkdf2-sha256$300000$3q2+7wIBAAAAAAAAAAAAAA==$mM0S1uJ2Zb9V4yq0o3x0u0mJ3sE7Qb0o1f3m0kq2x1A="
+hash = "scram-sha256$300000$3q2+7wIBAAAAAAAAAAAAAA==$mM0S1uJ2Zb9V4yq0o3x0u0mJ3sE7Qb0o1f3m0kq2x1A=$Zk3m9d0aQ7v1Lr8s2Yw5nXc4bT6hJ0pE1uI3oA9fG2s="
 passwordSet = "2026-11-20"
 devices = ["q1mXn2k0Zl9c3Vb7Hh8d4sW5eT6yU1iO0pA2sD3fG4h="]
 admin = true
@@ -583,8 +625,13 @@ banReason = "griefing"
 created = "2026-11-22"
 ```
 
-The hash values here are made up. The server writes `version = 1`; a file written by hand may leave it out. The table
-name is the player's name in lower case, 3 to 15 letters, digits or underscores.
+The hash values here are made up. A `hash` has the form `scram-sha256$iterations$salt$StoredKey$ServerKey`, a verifier
+of the password. A file from before v0.1.1 holds `pbkdf2-sha256$iterations$salt$key` instead. The first start of v0.1.1
+with accounts on reads those entries, rewrites them in the new form and logs `Converted <n> password hashes in
+players.toml to login verifiers.` A start with accounts off and a reload leave the old entries as they are. After you
+turn accounts on, restart the server once so it converts them. A start where the file cannot be written still works, and
+the old entries log in as before; the next start converts them. The server writes `version = 1`; a file written by hand
+may leave it out. The table name is the player's name in lower case, 3 to 15 letters, digits or underscores.
 
 - A `password` line is an error. The owner never writes a password and the server never reads one from the file.
 - A `devices` line holds hashes of device keys. Do not edit it. An entry without a `hash` has no devices.
@@ -608,20 +655,22 @@ open tells you that the editor's text is older.
 ## The server password's life
 
 Until a friend has set a password, anyone who holds the server password can set one for that friend's listed name. The
-server password therefore has a cycle.
+server password therefore has a cycle. The server shows no password again, so every new one comes from your own notes.
 
-1. [ ] After enrolment, when `player list` shows no `no password yet`, set `password = ""` or a new random one and send
-   SIGHUP. With no server password nobody can set a password, which closes the server to new players. A new server
-   password also clears the lock of first logins.
+1. [ ] After enrolment, when `player list` shows no `no password yet`, set `hasPassword = false` or a new random
+   password (with its `passwordVerifier` line) and send SIGHUP. With no server password nobody can set a password, which
+   closes the server to new players. A new server password also clears the lock of first logins.
 2. [ ] Before each `player add` of a new friend, and before each reset (`player reset`, or the file route), set a fresh
-   server password in `settings.toml`, send SIGHUP and give the new password to that friend alone. Then add or reset.
+   server password in `settings.toml` (with `hasPassword = true` and its `passwordVerifier` line), send SIGHUP and give
+   the new password to that friend alone. Then add or reset.
 3. [ ] Your own first login, and your own set-up after a lost password, use a fresh server password or a closed tunnel.
 4. [ ] Grant admin only while the person is in the game and logged in to the account (`player list` shows `online`, not
    `online without a login`), and read the date of the password in the reply.
 
 The reply of `player reset` says to change the server password now. A reset while the old server password is in use
 gives the name to whoever acts first, and the friend then sees that the name already has a password. Generate a new
-password with the line under "The template and its values" and keep it at 127 characters or fewer:
+password with the line under "The data directory", keep it at 127 characters or fewer and make its verifier with `docker
+exec -it rimworld-mp mpctl server-password` as in "Changing the password":
 
 ```bash
 tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24; echo
@@ -633,10 +682,10 @@ tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24; echo
 server reads `settings.toml` and `players.toml` completely. If either has a problem, nothing changes and the reply and
 the log name the problem. Otherwise it applies the new values and logs the result.
 
-- Live keys apply at once: `maxPlayers`, `hasPassword`, `password`, `pauseOnJoin`, `pauseOnDesync`, `autoJoinPoint`,
-  `standaloneDesyncCheck`, `allowUnsafeActions`, and every key of `[identity]`, `[join]`, `[history]`, `[mods]`,
-  `[evidence]`, `[lag]`, `[offline]`, `[webhook]`, `[shutdown]` and `[onboarding]`. A reload replaces the `[lag]` and
-  `[offline]` settings as a whole, so `waitSeconds`, `holdMaps` and `mapSpeed` change without a restart.
+- Live keys apply at once: `maxPlayers`, `hasPassword`, `password`, `passwordVerifier`, `pauseOnJoin`, `pauseOnDesync`,
+  `autoJoinPoint`, `standaloneDesyncCheck`, `allowUnsafeActions`, and every key of `[identity]`, `[join]`, `[history]`,
+  `[mods]`, `[evidence]`, `[lag]`, `[offline]`, `[webhook]`, `[shutdown]` and `[onboarding]`. A reload replaces the
+  `[lag]` and `[offline]` settings as a whole, so `waitSeconds`, `holdMaps` and `mapSpeed` change without a restart.
 - `[join] message` is a list of at most 5 lines of at most 200 characters. A reload applies it to the next player who
   joins.
 - Keys that need a restart keep their value, and the log says `Reload: <key> changed in settings.toml and needs a
@@ -693,7 +742,8 @@ a map with a grav anchor.
 The key is live. A `reload` that changes it applies it to every player in the game at once, and the server log says
 `Reload: allowUnsafeActions is now on for every player.` (or `off`). Turning it off ends a gravship launch that has not
 taken off yet. A map that waits for the launch confirmation or for a landing site stops waiting. The landing site
-picker does not open, and a landing site can no longer be confirmed. A launch ritual that has not begun closes when
+picker does not open, an open one closes, and a landing site can no longer be confirmed. A launch ritual that has not
+begun closes when
 someone presses its start button. A launch ritual that is already under way finishes, and the launch after it is
 cancelled. On a map without a grav anchor, a launch ritual that finishes after the switch still shows the launch
 confirmation, and that map waits until a player answers it. Either answer ends the launch. A gravship that has already
@@ -855,6 +905,48 @@ docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' rimworld-mp | grep
 It must print `MP_REQUIRE_SETTINGS=1`. If it prints nothing, the container still runs an image from before the change
 or was created with an override; pull and recreate.
 
+**The update to v0.1.1 (protocol 5710).** The login changed, so the server and every player update together, and a game
+of protocol 5709 is refused before it sends a name. Take a backup of the data directory before the stop. It holds the
+`players.toml` of the old form, which works as a login key for its accounts (see "Restoring Saved/ from the appdata
+backup"). Before the start, open `settings.toml`. If it has `hasPassword = true` with `password = ""` and accounts are
+off, set `hasPassword = false`: on v0.1.1 that pair refuses every login, and the log says `settings.toml has
+hasPassword = true and no password or passwordVerifier. Every login is refused. Set hasPassword = false or add
+passwordVerifier.` With accounts on the pair keeps meaning no server password: own passwords log in and set-ups are
+closed. Do these steps after the start:
+
+1. The first start makes `server-secret.bin` in the data directory (log line `Created server-secret.bin in the data
+   directory.`). With accounts on it also rewrites `players.toml` in the new form, and the log says `Converted <n>
+   password hashes in players.toml to login verifiers.` Nobody has to reset a password. A start with accounts off and a
+   reload leave the old form as it is, so after you turn accounts on, restart the server once.
+2. The server still loads the plain `password` of `settings.toml`, with the line `settings.toml holds the server
+   password in plain text. Replace it with passwordVerifier (dotnet Server.dll --server-password).` Make the verifier of
+   your current server password. Type it when the command asks. Every swap changes the salt, whatever the password: the
+   verifier has a random salt of its own, and the plain key was salted from `server-secret.bin`. On a server with
+   accounts off every saved login then stops fitting: the game shows `The saved password was rejected and has been
+   forgotten.` and each friend types the password once. A server with accounts on keeps its players' own saved logins,
+   and a set-up needs nothing saved. The same happens when `server-secret.bin` is lost while a plain `password` is in
+   use. If the command refuses the password because it has fewer than 12 characters or is a common one, choose a new
+   password of 12 or more characters and give it to the players. With accounts off every player needs it, and with
+   accounts on only a first login does.
+
+   ```bash
+   docker exec -it rimworld-mp mpctl server-password
+   ```
+
+   Open `settings.toml`, replace the `password` line with the printed `passwordVerifier = "..."` line (a file with both
+   keys stops the start), save, and reload:
+
+   ```bash
+   nano /mnt/user/appdata/rimworld-mp/settings.toml
+   docker kill --signal=HUP rimworld-mp
+   ```
+
+3. Keep the server password in your own notes. The server no longer holds it in readable form.
+4. Delete or protect every copy of `players.toml` and `settings.toml` from before the update (the backup, the tar of the
+   update). The old `settings.toml` holds the server password in plain text. A player who changes their password after
+   the update makes the old copies of `players.toml` useless unless the holder also recorded the change and a later
+   login.
+
 To confirm a restart keeps the world, note the in-game date, then:
 
 ```bash
@@ -898,6 +990,48 @@ back, after the play in between. Finish every rollback with this build first:
 
 If an older build already stops at the marker, recreate the container with this release's tag again, let it start
 once, and then follow the steps above.
+
+Going back from v0.1.1 (protocol 5710) to v0.1.0 (protocol 5709) means restoring the backup that you took before the
+update. A start of v0.1.1 with accounts on rewrote `players.toml` in the new form, and the file does not load on 5709.
+Restore `settings.toml` from the same backup. Treat the restored `players.toml` as a login key for its accounts, as
+above.
+
+### Going back to RimWorld 1.6
+
+This build runs RimWorld 1.6. The server keeps a marker in its data directory, `line.txt`, that names the RimWorld line
+whose server uses the folder. The server writes it at the first start on a new folder: `line.txt` then holds `1.6`. A
+folder without `line.txt` that holds a server's state (`Saved/`, `history/`, `players.toml` or a mod pin) is a 1.6
+folder, as every folder of this line made before the marker is. The server uses such a folder as it is and adds no
+`line.txt` to it.
+
+A server of this line refuses a folder whose `line.txt` says `1.7` before it writes anything into it, with a line like
+this, and exits with code 1:
+
+```text
+Data directory check failed: /data holds the data of a RimWorld 1.7 server (its line.txt says 1.7). This server runs RimWorld 1.6 and does not start on it. A RimWorld 1.7 world does not load on RimWorld 1.6. To go back to RimWorld 1.6, give this server the 1.6 data directory again. See "Going back to RimWorld 1.6" in docs/hosting-unraid.md.
+```
+
+A RimWorld 1.7 world does not load on RimWorld 1.6, and the 1.6 server never changes the folder to make it load. With
+`--restart unless-stopped` Docker starts the refused container again and again, so run `docker stop rimworld-mp` after
+you see the line.
+
+To go back to RimWorld 1.6 after a 1.7 server carried the world into a new folder:
+
+1. Stop the 1.7 container: `docker stop rimworld-mp`.
+2. Point the `/data` path of the container at the 1.6 folder the world was carried from. That folder holds the world as
+   it was on the day of the carry. The line of the refused folder names that source when it holds `carry.txt` (`this
+   folder was carried from <source> on <day>`). Anything played on 1.7 after the carry stays in the 1.7 folder and is
+   lost for the 1.6 server.
+3. Remove `--carry-from` and `--carry-source` from the start command, and the `/carry` path from the container. The 1.6
+   server ignores both options and logs `Data directory: this server runs RimWorld 1.6 and carries nothing;
+   --carry-from and --carry-source are ignored.`, but nothing needs them after the move back.
+4. Recreate the container with the tag of this 1.6 release, as in "Updating to a new main".
+
+A folder that holds `carry.partial` is an unfinished copy for RimWorld 1.7. The 1.6 server refuses it too: restore the
+backup from before the switch.
+
+This 1.6 image has to be the live image before the switch to 1.7. A 1.6 server older than this build does not read
+`line.txt` and uses the 1.7 folder as if it were its own, which damages the world there.
 
 ## After a mod update
 
@@ -1060,7 +1194,7 @@ happen while the tunnel is open:
 ```bash
 docker stop rimworld-mp
 cd /mnt/user/appdata/rimworld-mp
-# copy settings.toml back from the backup first if it is missing, then:
+# copy settings.toml back from the backup first if it is missing, then server-secret.bin and players.toml, then:
 ls -l settings.toml
 grep -c SET_ON_THE_SERVER settings.toml
 mv Saved Saved.bad
@@ -1086,24 +1220,32 @@ container and restore `Saved/` from the backup again. Do not inspect the current
 file of an old `Saved/` stays beside it, because `Saved/factions.toml` belongs to its world and a file from another
 world gives colonies to the wrong players.
 
+Keep `server-secret.bin` with the backup. A server that starts without it makes a new one, and the challenge of a name
+then differs from what a person who watched the server earlier saw. A `players.toml` in a backup from before v0.1.1
+works as a login key for its accounts, which the live file does not once a start with accounts on has rewritten it. Keep
+such copies as private as the live file, or delete them once the upgrade is settled. A player who changes their password
+after the upgrade makes old copies useless unless the holder also recorded the change and a later login.
+
 ## Before opening the tunnel
 
-Run these on the server and in the game. A `settings.toml` with `hasPassword = false`, without that key, or with an
-empty password also leaves the server open, which is why the checklist checks them.
+Run these on the server and in the game. A `settings.toml` with `hasPassword = false` or without that key also leaves
+the server open, which is why the checklist checks it. With `hasPassword = true` and neither `password` nor
+`passwordVerifier`, the server refuses every login.
 
 ```bash
 cd /mnt/user/appdata/rimworld-mp
 docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' rimworld-mp | grep MP_REQUIRE_SETTINGS
 grep -c '^hasPassword = true' settings.toml
-sed -n 's/^password = "\(.*\)"$/\1/p' settings.toml | tr -d '\n' | wc -c
+grep -c '^passwordVerifier = "scram-sha256\$' settings.toml
+grep -c '^password = ' settings.toml
 grep -c SET_ON_THE_SERVER settings.toml
 docker inspect -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}' rimworld-mp
 stat -c '%a %u:%g' settings.toml
 ```
 
-Expected: `MP_REQUIRE_SETTINGS=1`, then `1`, then `24` (the length of the password, not the password), then `0`, then
-`99:100 true [ALL]`, then `600 99:100`. The LAN checks must also have passed: the seed, a wrong password refused, the
-right one joining, a restart that keeps the world, and "Checking the restrictions".
+Expected: `MP_REQUIRE_SETTINGS=1`, then `1`, then `1` (the verifier line), then `0` (no plain password line), then `0`
+(no placeholder), then `99:100 true [ALL]`, then `600 99:100`. The LAN checks must also have passed: the seed, a wrong
+password refused, the right one joining, a restart that keeps the world, and "Checking the restrictions".
 
 Before the tunnel opens, `settings.toml` should hold the safe setup of `deploy/settings.example.toml`: in `[identity]`
 `accounts = true` and `factions = "Owned"`, and in `[mods]` `pin = "On"`, with yourself as an admin and your own colony
@@ -1196,7 +1338,8 @@ it until the file is fixed. Find it with
 next restart.
 
 Every event the server raises is also logged as `Event <kind>: <text>`, for example `Event player.joined: alice joined.`
-and, once the server runs, `Event server.started: The server started.`
+and, once the server runs, `Event server.started: The server started on build <build>.` When friends can join, it
+adds `Event server.ready: Build <build> is ready. Friends can join.`
 
 `Bootstrap: refused a settings.toml upload because settings.toml already exists.` means a client tried to replace the
 settings of a server in bootstrap mode. It changes nothing, and it is a sign that someone tried to reconfigure the
@@ -1580,6 +1723,30 @@ The control channel does not run on Windows. A server started on Windows logs th
 goes on without it. The server also refuses a socket directory or a socket path that is a symbolic link, and logs
 `Control channel not started:` with the cause.
 
+`status` prints four lines to everyone: the server, the world, the ticks and the players. `status full` adds the host
+block for an admin and the console:
+
+```
+Build 0.1.1+abc1234, protocol 5710. Up 2 h 14 min.
+Last join point: 12 min ago.
+Pin: pinned by Dylan on 2026-11-18 12:00 UTC.
+Planned list: none.
+Accounts without a password: 2.
+History: 14 generations, 812 of 2048 MiB, newest 2026-11-20 11:00 UTC.
+Desync incidents: 3.
+Webhook: discord.com, last ok 40 s ago.
+Free space: 51234 MiB.
+```
+
+When a setup needs a look, an `Attention:` block follows with one line for each of three checks: pin `Off` with accounts
+on (see "After a mod update"), two autosaves at once (see "The server's autosave") and a server password that is still
+set while every listed player has a password (see "The server password's life"). `status --json` prints the same values
+as one JSON line, with `null` for a value the server does not know. `null` also stands for a webhook that is off
+(`webhook`), no planned list (`planned`), accounts that are off (`accountsWithoutPassword`) and a history with no
+generation yet (`history`). A player who is not an admin gets the four lines
+from `status` and a refusal from `status full` and `status --json`. No line or JSON field holds a password, a verifier,
+the server secret or the webhook url; the webhook shows its host only.
+
 ### Status file and health
 
 The server writes `/mnt/user/appdata/rimworld-mp/status.json` with mode 644. The data directory is mode 700, so a reader
@@ -1613,10 +1780,17 @@ format = "discord"
 
 `format` is `json` (the default) or `discord`. Without `events` the server sends `server.*`, `player.joined`,
 `player.left`, `joinpoint.failed`, `desync.*`, `shutdown.*`, `rollback.*`, `note.posted` (a note a player left, see
-"Notes and mail"), `commandlog.failed`, `commandlog.recovered`, `joinpoint.stuck` and `world.size`. To add a kind,
+"Notes and mail"), `commandlog.failed`, `commandlog.recovered`, `joinpoint.stuck`, `world.size` and `mods.planned`
+(a new verified planned mod list is ready, see `docs/hosting.md`, "Mods"). To add a kind,
 write the whole list, for example `events = ["server.*", "player.joined", "player.left", "command.run"]`. An empty
 list sends nothing. Apply the change with `docker exec rimworld-mp mpctl reload` (see "Reloading settings") or a
-restart. A `settings.toml` that has its own `events` list gets the four newest kinds only when you write them in.
+restart. A `settings.toml` that has its own `events` list gets the five newest kinds only when you write them in.
+
+`server.*` covers `server.started` and `server.ready`. `server.started` names the build and, while friends would be
+refused, adds `Friends can join after an admin's first join.` `server.ready` is raised once per run, the first
+second friends can join: at the start when a pin is loaded (or the pin is off and no admin account exists), else at
+the first admin join that supplies the mod list. After a build change that is the admin's join reaching the world
+request. A `settings.toml` whose `events` lacks `server.*` gets it only by adding `server.ready`.
 
 Four kinds report what only the server process knows:
 
@@ -1645,7 +1819,8 @@ player) and `lag.caught_up` (the server waits for that player again). None of th
 posted only if `events` holds `map.*`, `map.disputed` or `*`. Because `events` replaces the default list, build the
 example from the whole default list and add `map.*`:
 `events = ["server.*", "player.joined", "player.left", "joinpoint.failed", "desync.*", "shutdown.*", "rollback.*",
-"note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size", "map.*"]`. Add
+"note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size", "mods.planned",
+"map.*"]`. Add
 `faction.*` and `lag.*` the same way to have the other kinds posted.
 
 `mpctl webhook test` queues one test message (once per 30 seconds), and `mpctl webhook status` shows the host, the queue

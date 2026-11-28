@@ -60,6 +60,8 @@ static class Program
 
     public static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "pbkdf2") { Pbkdf2Timing.Run(); return; }
+
         var profiler = Native.mono_profiler_create(IntPtr.Zero);
         Native.mono_profiler_set_jit_done_callback(profiler, (_, method, _) =>
         {

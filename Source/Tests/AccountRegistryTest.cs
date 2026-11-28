@@ -7,21 +7,8 @@ public class AccountRegistryTest
 {
     private const string Today = "2026-11-15";
 
-    // 50,000 iterations keep each hash fast; the registry reads the count from the hash.
-    private sealed class CountingHasher : ICredentialHasher
-    {
-        public int Creates;
-
-        public string Create(string password)
-        {
-            Creates++;
-            return PasswordHash.Create(password, 50000);
-        }
-
-        public bool Verify(string password, string hash) => Pbkdf2Hasher.Instance.Verify(password, hash);
-
-        public void Spend(int iterations) => Pbkdf2Hasher.Instance.Spend(iterations);
-    }
+    // A verifier text for a made-up password at 50,000 iterations.
+    private static string Verifier(string password) => TestLogin.Verifier(password).Format();
 
     private TempDataDir dir = null!;
     private string path = null!;
@@ -31,7 +18,6 @@ public class AccountRegistryTest
     private List<string> error = null!;
     private List<string> restricted = null!;
     private Action<string>? oldRestrict;
-    private CountingHasher hasher = null!;
     private FactionMemory memory = null!;
     private string dylanHash = null!;
     private string aliceHash = null!;
@@ -52,10 +38,9 @@ public class AccountRegistryTest
         server.standaloneSettings = SettingsFile.Read("[identity]\naccounts = true").Tables;
         server.UtcNow = () => new DateTime(2026, 11, 15, 12, 0, 0, DateTimeKind.Utc);
         events = new EventRecorder(server);
-        hasher = new CountingHasher();
 
-        dylanHash = PasswordHash.Create("dylan-password-0000", 50000);
-        aliceHash = PasswordHash.Create("alice-password-0000", 50000);
+        dylanHash = Verifier("dylan-password-0000");
+        aliceHash = Verifier("alice-password-0000");
         File.WriteAllText(path, FixtureText());
 
         var saved = Path.Combine(dir.Path, "Saved");
@@ -85,7 +70,7 @@ public class AccountRegistryTest
 
     private AccountRegistry Loaded()
     {
-        var registry = new AccountRegistry(server, dir.Path, hasher);
+        var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
         Assert.That(registry.LoadAtStart(), Is.Null);
         info.Clear();
         return registry;
@@ -158,7 +143,7 @@ public class AccountRegistryTest
     public void Reset_ClearsTheAdminFlagAndTheDevices()
     {
         var registry = Loaded();
-        Assert.That(registry.AddDevice("dylan", DeviceKey.Create()), Is.True);
+        Assert.That(registry.AddDevice("dylan", DeviceKey.Hash(DeviceKey.Create())), Is.True);
         Assert.That(registry.Find("dylan")!.Devices, Has.Count.EqualTo(1));
         Assert.That(registry.Reset("dylan", "console").Status, Is.EqualTo(AccountChangeStatus.Done));
         Assert.That(registry.Find("dylan")!.Admin, Is.False);
@@ -284,7 +269,7 @@ public class AccountRegistryTest
     public void ReadFile_DropsALeadingBom()
     {
         File.WriteAllText(path, "\uFEFF" + FixtureText());
-        var read = new AccountRegistry(server, dir.Path, hasher).ReadFile();
+        var read = new AccountRegistry(server, dir.Path, TestServers.TestSecret).ReadFile();
         Assert.That(read.Problem, Is.Null);
         Assert.That(read.Accounts, Has.Count.EqualTo(3));
         Assert.That(AccountRegistry.CountPasswordsOnDisk(dir.Path), Is.EqualTo(2));
@@ -293,7 +278,7 @@ public class AccountRegistryTest
     [Test]
     public void ReadFile_InADirectoryThatDoesNotExist_IsMissing()
     {
-        var read = new AccountRegistry(server, Path.Combine(dir.Path, "none"), hasher).ReadFile();
+        var read = new AccountRegistry(server, Path.Combine(dir.Path, "none"), TestServers.TestSecret).ReadFile();
         Assert.That(read.Missing, Is.True);
         Assert.That(read.Problem, Is.Null);
     }
@@ -303,7 +288,7 @@ public class AccountRegistryTest
     {
         var registry = Loaded();
         var bytes = File.ReadAllBytes(path);
-        Assert.That(registry.SetPassword("alice", "Bob", "a long new phrase", aliceHash, null),
+        Assert.That(registry.SetPassword("alice", "Bob", Verifier("a long new phrase"), aliceHash, null),
             Is.EqualTo(SetPasswordStatus.NotStored));
         Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
         Assert.That(error, Is.Empty);
@@ -314,8 +299,8 @@ public class AccountRegistryTest
     {
         var registry = Loaded();
         var keys = Enumerable.Range(0, 9).Select(_ => DeviceKey.Create()).ToList();
-        foreach (var key in keys.Take(8)) Assert.That(registry.AddDevice("alice", key), Is.True);
-        Assert.That(registry.SetPassword("alice", "Alice", "a long new phrase", aliceHash, keys[8]),
+        foreach (var key in keys.Take(8)) Assert.That(registry.AddDevice("alice", DeviceKey.Hash(key)), Is.True);
+        Assert.That(registry.SetPassword("alice", "Alice", Verifier("a long new phrase"), aliceHash, DeviceKey.Hash(keys[8])),
             Is.EqualTo(SetPasswordStatus.Stored));
         var devices = registry.Find("alice")!.Devices;
         Assert.That(devices, Has.Count.EqualTo(8));
@@ -335,8 +320,8 @@ public class AccountRegistryTest
         Assert.That(registry.Find("mallory")!.Banned, Is.True);
         Assert.That(registry.Find("bob")!.Hash, Is.Null);
         var bytes = File.ReadAllBytes(path);
-        Assert.That(registry.AddDevice("bob", DeviceKey.Create()), Is.False);
-        Assert.That(registry.AddDevice("mallory", DeviceKey.Create()), Is.False);
+        Assert.That(registry.AddDevice("bob", DeviceKey.Hash(DeviceKey.Create())), Is.False);
+        Assert.That(registry.AddDevice("mallory", DeviceKey.Hash(DeviceKey.Create())), Is.False);
         Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
         Assert.That(error, Is.Empty);
     }
@@ -366,7 +351,7 @@ public class AccountRegistryTest
             new Account("alice", "Alice", aliceHash, "2026-11-01"),
             new Account("dylan", "Dylan", dylanHash, "2026-11-01")
         ]));
-        var registry = new AccountRegistry(server, dir.Path, hasher);
+        var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
         Assert.That(registry.LoadAtStart(), Is.Null);
         Assert.That(error, Does.Contain(
             "players.toml holds 2 accounts and maxAccounts is 1. No account can be added until the count is below the limit."));
@@ -430,7 +415,7 @@ public class AccountRegistryTest
     public void MissingFileAtFirstLoad_GivesAnEmptyRegistry()
     {
         File.Delete(path);
-        var registry = new AccountRegistry(server, dir.Path, hasher);
+        var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
         Assert.That(registry.LoadAtStart(), Is.Null);
         Assert.That(info, Does.Contain("players.toml not found. No player can log in until the file lists a name."));
         Assert.That(registry.Count, Is.EqualTo(0));
@@ -454,7 +439,7 @@ public class AccountRegistryTest
     public void PasswordLineInTheFile_FailsTheLoad()
     {
         File.WriteAllText(path, FixtureText().Replace("[players.alice]\n", "[players.alice]\npassword = \"x\"\n"));
-        var registry = new AccountRegistry(server, dir.Path, hasher);
+        var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
         var problem = registry.LoadAtStart();
         Assert.That(problem, Is.Not.Null);
         Assert.That(problem!.Kind, Is.EqualTo(SettingsProblemKind.UnknownKey));
@@ -480,12 +465,13 @@ public class AccountRegistryTest
         var registry = Loaded();
         registry.Add("bob", "console");
         var key = DeviceKey.Create();
-        Assert.That(registry.SetPassword("bob", "BoB", "a brand new phrase", null, key),
+        var verifier = Verifier("a brand new phrase");
+        Assert.That(registry.SetPassword("bob", "BoB", verifier, null, DeviceKey.Hash(key)),
             Is.EqualTo(SetPasswordStatus.Stored));
         var bob = registry.Find("bob")!;
         Assert.That(bob.Name, Is.EqualTo("BoB"));
         Assert.That(bob.PasswordSet, Is.EqualTo(Today));
-        Assert.That(PasswordHash.Verify("a brand new phrase", bob.Hash!), Is.True);
+        Assert.That(bob.Hash, Is.EqualTo(verifier));
         Assert.That(bob.Devices, Is.EqualTo(new[] { DeviceKey.Hash(key) }));
         Assert.That(bob.Admin, Is.False);
         Assert.That(info, Does.Contain("BoB set a password."));
@@ -498,15 +484,15 @@ public class AccountRegistryTest
     public void SetPassword_Change_ReplacesTheHash_AndLogsL105()
     {
         var registry = Loaded();
-        Assert.That(registry.SetPassword("alice", "Alice", "another new phrase", aliceHash, null),
+        var verifier = Verifier("another new phrase");
+        Assert.That(registry.SetPassword("alice", "Alice", verifier, aliceHash, null),
             Is.EqualTo(SetPasswordStatus.Stored));
-        Assert.That(registry.Find("alice")!.Hash, Is.Not.EqualTo(aliceHash));
-        Assert.That(PasswordHash.Verify("another new phrase", registry.Find("alice")!.Hash!), Is.True);
+        Assert.That(registry.Find("alice")!.Hash, Is.EqualTo(verifier));
         Assert.That(info, Does.Contain("Alice changed the password."));
         Assert.That(events.Kinds, Does.Contain("account.password_changed"));
 
         var before = File.ReadAllBytes(path);
-        Assert.That(registry.SetPassword("mallory", "Mallory", "another new phrase", null, null),
+        Assert.That(registry.SetPassword("mallory", "Mallory", Verifier("another new phrase"), null, null),
             Is.EqualTo(SetPasswordStatus.NotStored));
         Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
     }
@@ -521,7 +507,7 @@ public class AccountRegistryTest
         File.WriteAllText(path, AccountFile.Serialize(list));
         var bytes = File.ReadAllBytes(path);
 
-        Assert.That(registry.SetPassword("alice", "Alice", "another new phrase", aliceHash, null),
+        Assert.That(registry.SetPassword("alice", "Alice", Verifier("another new phrase"), aliceHash, null),
             Is.EqualTo(SetPasswordStatus.Stale));
         Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
         Assert.That(info.Any(l => l.Contains("changed the password")), Is.False);
@@ -538,19 +524,36 @@ public class AccountRegistryTest
         File.WriteAllText(path, AccountFile.Serialize(list));
         var bytes = File.ReadAllBytes(path);
 
-        Assert.That(registry.SetPassword("bob", "bob", "a brand new phrase", null, null),
+        Assert.That(registry.SetPassword("bob", "bob", Verifier("a brand new phrase"), null, null),
             Is.EqualTo(SetPasswordStatus.Stale));
         Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
     }
 
     [Test]
-    public void SetPassword_UsesTheInjectedHasher()
+    public void SetPassword_StoresTheVerifierText()
     {
         var registry = Loaded();
-        registry.SetPassword("alice", "Alice", "another new phrase", aliceHash, null);
-        Assert.That(hasher.Creates, Is.EqualTo(1));
-        registry.SetPassword("alice", "Alice", "a third new phrase", aliceHash, null);
-        Assert.That(hasher.Creates, Is.EqualTo(1));
+        var verifier = Verifier("another new phrase");
+        Assert.That(registry.SetPassword("alice", "Alice", verifier, aliceHash, null), Is.EqualTo(SetPasswordStatus.Stored));
+        Assert.That(registry.Find("alice")!.Hash, Is.EqualTo(verifier));
+        Assert.That(OnDisk().Single(a => a.Key == "alice").Hash, Is.EqualTo(verifier));
+        Assert.That(File.ReadAllText(path), Does.Not.Contain("another new phrase"));
+
+        // The registry stores what the gate opened; the stale check still holds against the old text.
+        Assert.That(registry.SetPassword("alice", "Alice", Verifier("a third new phrase"), aliceHash, null),
+            Is.EqualTo(SetPasswordStatus.Stale));
+        Assert.That(registry.Find("alice")!.Hash, Is.EqualTo(verifier));
+    }
+
+    [Test]
+    public void AddDevice_TakesTheDeviceHash()
+    {
+        var registry = Loaded();
+        var hash = DeviceKey.Hash(DeviceKey.Create());
+        Assert.That(registry.AddDevice("alice", hash), Is.True);
+        Assert.That(registry.Find("alice")!.Devices, Is.EqualTo(new[] { hash }));
+        Assert.That(OnDisk().Single(a => a.Key == "alice").Devices, Is.EqualTo(new[] { hash }));
+        Assert.That(registry.AddDevice("alice", hash), Is.False);
     }
 
     [Test]
@@ -558,17 +561,17 @@ public class AccountRegistryTest
     {
         var registry = Loaded();
         var keys = Enumerable.Range(0, 9).Select(_ => DeviceKey.Create()).ToList();
-        foreach (var key in keys) Assert.That(registry.AddDevice("alice", key), Is.True);
+        foreach (var key in keys) Assert.That(registry.AddDevice("alice", DeviceKey.Hash(key)), Is.True);
         Assert.That(registry.Find("alice")!.Devices, Is.EqualTo(keys.Skip(1).Select(DeviceKey.Hash)));
         Assert.That(info.Count(l => l == "Alice logged in from a new computer."), Is.EqualTo(9));
 
         var bytes = File.ReadAllBytes(path);
         info.Clear();
-        Assert.That(registry.AddDevice("alice", keys[8]), Is.False);
+        Assert.That(registry.AddDevice("alice", DeviceKey.Hash(keys[8])), Is.False);
         Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
         Assert.That(info, Is.Empty);
-        Assert.That(registry.AddDevice("mallory", DeviceKey.Create()), Is.False);
-        Assert.That(registry.AddDevice("nobody", DeviceKey.Create()), Is.False);
+        Assert.That(registry.AddDevice("mallory", DeviceKey.Hash(DeviceKey.Create())), Is.False);
+        Assert.That(registry.AddDevice("nobody", DeviceKey.Hash(DeviceKey.Create())), Is.False);
     }
 
     [Test]
@@ -578,13 +581,13 @@ public class AccountRegistryTest
         var changed = PasswordHash.Create("another-password-1", 50000);
         File.WriteAllText(path, FixtureText().Replace(aliceHash, changed));
         var bytes = File.ReadAllBytes(path);
-        Assert.That(registry.AddDevice("alice", DeviceKey.Create(), aliceHash), Is.False);
+        Assert.That(registry.AddDevice("alice", DeviceKey.Hash(DeviceKey.Create()), aliceHash), Is.False);
         Assert.That(registry.Find("alice")!.Hash, Is.EqualTo(changed));
         Assert.That(registry.Find("alice")!.Devices, Is.Empty);
         Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
         Assert.That(info.Any(l => l.Contains("new computer")), Is.False);
 
-        Assert.That(registry.AddDevice("alice", DeviceKey.Create(), changed), Is.True);
+        Assert.That(registry.AddDevice("alice", DeviceKey.Hash(DeviceKey.Create()), changed), Is.True);
         Assert.That(info, Does.Contain("Alice logged in from a new computer."));
     }
 
@@ -593,9 +596,9 @@ public class AccountRegistryTest
     {
         var registry = Loaded();
         var key = DeviceKey.Create();
-        registry.AddDevice("alice", key);
+        registry.AddDevice("alice", DeviceKey.Hash(key));
 
-        var again = new AccountRegistry(server, dir.Path, hasher);
+        var again = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
         Assert.That(again.LoadAtStart(), Is.Null);
         Assert.That(again.Find("alice")!.Devices, Is.EqualTo(new[] { DeviceKey.Hash(key) }));
 
@@ -647,20 +650,6 @@ public class AccountRegistryTest
     }
 
     [Test]
-    public void HighestIterations()
-    {
-        File.WriteAllText(path, AccountFile.Serialize([new Account("mallory", "Mallory", Banned: true)]));
-        var none = Loaded();
-        Assert.That(none.HighestIterations, Is.EqualTo(300000));
-
-        File.WriteAllText(path, AccountFile.Serialize(
-            [new Account("alice", "Alice", PasswordHash.Create("alice-password-0000", 60000), "2026-11-01")]));
-        var one = new AccountRegistry(server, dir.Path, hasher);
-        one.LoadAtStart();
-        Assert.That(one.HighestIterations, Is.EqualTo(60000));
-    }
-
-    [Test]
     public void IsOnline_CountsOnlyAVerifiedSession()
     {
         var registry = Loaded();
@@ -672,5 +661,147 @@ public class AccountRegistryTest
         Assert.That(registry.IsOnlineWithoutLogin("dylan"), Is.False);
         Assert.That(registry.IsOnline("bob"), Is.False);
         Assert.That(registry.IsOnlineWithoutLogin("bob"), Is.False);
+    }
+
+    private static string Legacy(byte seed) =>
+        PasswordHash.Format(50000, Enumerable.Repeat(seed, 16).ToArray(), Enumerable.Repeat((byte)(seed + 1), 32).ToArray());
+
+    private static string Scrammed(byte seed) =>
+        ScramVerifier.FromSaltedPassword(600000, Enumerable.Repeat(seed, 16).ToArray(),
+            Enumerable.Repeat((byte)(seed + 1), 32).ToArray()).Format();
+
+    [Test]
+    public void LoadAtStart_ConvertsLegacyHashes()
+    {
+        var carol = Legacy(1);
+        File.WriteAllText(path, AccountFile.Serialize(
+        [
+            new Account("carol", "Carol", carol, "2026-11-03", Created: "2026-11-01"),
+            new Account("erin", "Erin", Scrammed(5), "2026-11-05", Created: "2026-11-01")
+        ]));
+        var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
+
+        Assert.That(registry.LoadAtStart(), Is.Null);
+
+        ScramVerifier.TryFromStored(carol, out var verifier);
+        Assert.That(registry.Find("carol")!.Hash, Is.EqualTo(verifier!.Format()));
+        Assert.That(File.ReadAllText(path), Does.Not.Contain("pbkdf2-sha256"));
+        Assert.That(info, Does.Contain("Converted 1 password hashes in players.toml to login verifiers."));
+        Assert.That(error, Is.Empty);
+
+        // A file without the old form is not written at start.
+        var bytes = File.ReadAllBytes(path);
+        info.Clear();
+        Assert.That(new AccountRegistry(server, dir.Path, TestServers.TestSecret).LoadAtStart(), Is.Null);
+        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+        Assert.That(info, Has.None.StartsWith("Converted"));
+    }
+
+    [Test]
+    public void LoadAtStart_WhenTheConversionCannotWrite_StillStarts()
+    {
+        // P4: the account stays in the old form in memory and logs in through the gate.
+        var secret = TestServers.TestSecret;
+        var salt = Enumerable.Repeat((byte)7, PasswordHash.SaltBytes).ToArray();
+        var old = PasswordHash.Format(TestLogin.Iterations, salt,
+            TestLogin.Hasher.SaltedPassword("carol-password-0000", salt, TestLogin.Iterations));
+        File.WriteAllText(path, AccountFile.Serialize([new Account("carol", "Carol", old, "2026-11-03")]));
+        var before = File.ReadAllBytes(path);
+        var registry = new AccountRegistry(server, dir.Path, secret)
+        {
+            Serializer = _ => throw new InvalidOperationException("disk")
+        };
+
+        Assert.That(registry.LoadAtStart(), Is.Null);
+        Assert.That(registry.Find("carol")!.Hash, Is.EqualTo(old));
+        Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+        Assert.That(error, Does.Contain("Could not save players.toml: InvalidOperationException. The change was not applied."));
+
+        var exchange = TestLogin.Exchange("carol", Multiplayer.Common.Networking.Packet.LoginIntent.Login,
+            Multiplayer.Common.Networking.Packet.LoginMode.Accounts, "carol-password-0000");
+        var round = registry.Logins.Start("carol", exchange.Start.intent, exchange.Start.clientNonce, null, out _)!;
+        var decision = registry.Logins.Decide(round, exchange.Answer(round.Challenge)!.Value, false);
+        Assert.That(decision.Accepted, Is.True);
+        Assert.That(exchange.CheckResult(new Multiplayer.Common.Networking.Packet.ServerLoginResultPacket(
+            decision.ServerSignature!)), Is.True);
+    }
+
+    [Test]
+    public void ConvertLegacyHashes_RewritesEveryPbkdf2Entry()
+    {
+        var carol = Legacy(1);
+        var dan = Legacy(3);
+        var erin = Scrammed(5);
+        var guest = new Account("guest", "Guest", Created: "2026-11-02");
+        File.WriteAllText(path, AccountFile.Serialize(
+        [
+            new Account("carol", "Carol", carol, "2026-11-03", Admin: true, Created: "2026-11-01",
+                DeviceHashes: new[] { Convert.ToBase64String(new byte[32]) }),
+            new Account("dan", "Dan", dan, "2026-11-04", Created: "2026-11-01"),
+            new Account("erin", "Erin", erin, "2026-11-05", Created: "2026-11-01"),
+            guest
+        ]));
+        var registry = ReadWithoutConversion();
+
+        Assert.That(registry.ConvertLegacyHashes(), Is.EqualTo(2));
+
+        var text = File.ReadAllText(path);
+        Assert.That(text, Does.Not.Contain("pbkdf2-sha256"));
+        var disk = OnDisk();
+        ScramVerifier.TryFromStored(carol, out var carolVerifier);
+        ScramVerifier.TryFromStored(dan, out var danVerifier);
+        Assert.That(disk.Single(a => a.Key == "carol").Hash, Is.EqualTo(carolVerifier!.Format()));
+        Assert.That(disk.Single(a => a.Key == "dan").Hash, Is.EqualTo(danVerifier!.Format()));
+        Assert.That(disk.Single(a => a.Key == "erin").Hash, Is.EqualTo(erin));
+        Assert.That(disk.Single(a => a.Key == "guest").Hash, Is.Null);
+
+        var c = disk.Single(a => a.Key == "carol");
+        Assert.That(c.Admin, Is.True);
+        Assert.That(c.PasswordSet, Is.EqualTo("2026-11-03"));
+        Assert.That(c.Created, Is.EqualTo("2026-11-01"));
+        Assert.That(c.Devices, Is.EqualTo(new[] { Convert.ToBase64String(new byte[32]) }));
+        Assert.That(registry.Find("carol")!.Hash, Is.EqualTo(carolVerifier.Format()));
+        Assert.That(info, Does.Contain("Converted 2 password hashes in players.toml to login verifiers."));
+
+        var bytes = File.ReadAllBytes(path);
+        Assert.That(registry.ConvertLegacyHashes(), Is.EqualTo(0));
+        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+    }
+
+    [Test]
+    public void ConvertLegacyHashes_KeepsMemoryWhenTheWriteFails()
+    {
+        var old = Legacy(1);
+        File.WriteAllText(path, AccountFile.Serialize([new Account("carol", "Carol", old, "2026-11-03")]));
+        var registry = ReadWithoutConversion();
+        var before = File.ReadAllBytes(path);
+        registry.Serializer = _ => throw new InvalidOperationException("disk");
+
+        Assert.That(registry.ConvertLegacyHashes(), Is.EqualTo(0));
+        Assert.That(registry.Find("carol")!.Hash, Is.EqualTo(old));
+        Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+    }
+
+    // The file applied as a reload applies it, which converts nothing.
+    private AccountRegistry ReadWithoutConversion()
+    {
+        var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
+        registry.Apply(registry.ReadFile());
+        info.Clear();
+        return registry;
+    }
+
+    [Test]
+    public void IterationCounts_ListsEveryHash()
+    {
+        File.WriteAllText(path, AccountFile.Serialize(
+        [
+            new Account("carol", "Carol", Legacy(1), "2026-11-03"),
+            new Account("erin", "Erin", Scrammed(5), "2026-11-05"),
+            new Account("guest", "Guest")
+        ]));
+        var registry = Loaded();
+
+        Assert.That(registry.IterationCounts, Is.EquivalentTo(new[] { 50000, 600000 }));
     }
 }

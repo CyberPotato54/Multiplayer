@@ -1,4 +1,6 @@
 using Multiplayer.Common;
+using Multiplayer.Common.Accounts.Client;
+using Multiplayer.Common.Networking.Packet;
 
 namespace Tests;
 
@@ -12,41 +14,40 @@ public class LoginGateTest
     private const string NewPassword = "a brand new phrase";
     private const string KnownKey = "AAAAAAAAAAAAAAAAAAAAAA";
     private const string OtherKey = "BBBBBBBBBBBBBBBBBBBBBB";
-    private const int Iterations = 50000;
+    private const int Iterations = TestLogin.Iterations;
 
-    private sealed class FakeAccounts(CountingHasher hasher) : IAccountTable
+    private sealed class FakeAccounts : IAccountTable
     {
         public readonly Dictionary<string, Account> Map = new();
-        public int Highest = Iterations;
+        public List<int>? Counts;
         public SetPasswordStatus Status = SetPasswordStatus.Stored;
-        public readonly List<(string Key, string Spelling, string Password, string? Expected, string? Device)> SetCalls = [];
+        public readonly List<(string Key, string Spelling, string Verifier, string? Expected, string? Device)> SetCalls = [];
         public readonly List<(string Key, string Device)> DeviceCalls = [];
         public readonly List<string?> ExpectedHashes = [];
         public Action<string>? AfterWrite;
 
         public Account? Find(string key) => Map.TryGetValue(key, out var a) ? a : null;
 
-        public int HighestIterations => Highest;
+        public IReadOnlyList<int> IterationCounts => Counts ?? Map.Values
+            .Select(a => ScramVerifier.TryFromStored(a.Hash, out var v) ? v!.Iterations : 0)
+            .Where(c => c > 0).ToList();
 
-        public SetPasswordStatus SetPassword(string key, string spelling, string newPassword, string? expectedHash,
-            string? deviceKey)
+        public SetPasswordStatus SetPassword(string key, string spelling, string newVerifier, string? expectedHash,
+            string? deviceHash)
         {
-            SetCalls.Add((key, spelling, newPassword, expectedHash, deviceKey));
+            SetCalls.Add((key, spelling, newVerifier, expectedHash, deviceHash));
             if (Status != SetPasswordStatus.Stored) return Status;
             var old = Find(key) ?? new Account(key, spelling);
             var devices = old.Devices.ToList();
-            if (deviceKey != null && !devices.Contains(DeviceKey.Hash(deviceKey))) devices.Add(DeviceKey.Hash(deviceKey));
-            Map[key] = old with
-            {
-                Name = spelling, Hash = hasher.Create(newPassword), PasswordSet = "2026-11-15", DeviceHashes = devices
-            };
+            if (deviceHash != null && !devices.Contains(deviceHash)) devices.Add(deviceHash);
+            Map[key] = old with { Name = spelling, Hash = newVerifier, PasswordSet = "2026-11-15", DeviceHashes = devices };
             AfterWrite?.Invoke(key);
             return Status;
         }
 
-        public bool AddDevice(string key, string deviceKey, string? expectedHash = null)
+        public bool AddDevice(string key, string deviceHash, string? expectedHash = null)
         {
-            DeviceCalls.Add((key, deviceKey));
+            DeviceCalls.Add((key, deviceHash));
             ExpectedHashes.Add(expectedHash);
             AfterWrite?.Invoke(key);
             var current = Find(key);
@@ -54,37 +55,32 @@ public class LoginGateTest
         }
     }
 
-    private sealed class CountingHasher : ICredentialHasher
+    private static readonly Dictionary<string, ScramVerifier> ServerVerifiers = new();
+
+    // The server verifier of a password at 50,000 iterations with a fixed salt, made once per test run.
+    private static ScramVerifier? ServerVerifierOf(string? password)
     {
-        public readonly List<int> Verified = [];
-        public readonly List<int> Spent = [];
-        public int Creates;
-
-        public int Total => Verified.Sum() + Spent.Sum();
-
-        public string Create(string password)
+        if (string.IsNullOrEmpty(password)) return null;
+        lock (ServerVerifiers)
         {
-            Creates++;
-            return PasswordHash.Create(password, Iterations);
+            if (!ServerVerifiers.TryGetValue(password, out var verifier))
+                ServerVerifiers[password] = verifier = TestLogin.Verifier(password, Salt(9));
+            return verifier;
         }
-
-        public bool Verify(string password, string hash)
-        {
-            Verified.Add(PasswordHash.IterationsOf(hash));
-            return Pbkdf2Hasher.Instance.Verify(password, hash);
-        }
-
-        public void Spend(int iterations) => Spent.Add(iterations);
     }
+
+    private static byte[] Salt(byte seed) => Enumerable.Repeat(seed, PasswordHash.SaltBytes).ToArray();
+
+    private static string VerifierText(string password, byte seed) => TestLogin.Verifier(password, Salt(seed)).Format();
 
     private MultiplayerServer server = null!;
     private EventRecorder events = null!;
     private List<string> info = null!;
     private List<string> error = null!;
     private FakeAccounts accounts = null!;
-    private CountingHasher hasher = null!;
     private LoginGate gate = null!;
     private string carolHash = null!;
+    private ClientLoginExchange? lastExchange;
 
     [SetUp]
     public void SetUp()
@@ -95,16 +91,15 @@ public class LoginGateTest
         ServerLog.error = error.Add;
         server = TestServers.Standalone();
         events = new EventRecorder(server);
-        hasher = new CountingHasher();
-        accounts = new FakeAccounts(hasher);
+        accounts = new FakeAccounts();
 
-        carolHash = PasswordHash.Create(CarolPassword, Iterations);
+        carolHash = VerifierText(CarolPassword, 1);
         Add(new Account("carol", "Carol", carolHash, "2026-11-01", DeviceHashes: [DeviceKey.Hash(KnownKey)]));
-        Add(new Account("mallory", "Mallory", PasswordHash.Create(MalloryPassword, Iterations), Banned: true));
-        Add(new Account("dylan", "Dylan", PasswordHash.Create(DylanPassword, Iterations), Admin: true));
+        Add(new Account("mallory", "Mallory", VerifierText(MalloryPassword, 2), Banned: true));
+        Add(new Account("dylan", "Dylan", VerifierText(DylanPassword, 3), Admin: true));
         Add(new Account("bob", "Bob"));
         Add(new Account("eve", "Eve", Banned: true));
-        gate = new LoginGate(server, accounts, hasher);
+        gate = new LoginGate(server, accounts, TestServers.TestSecret) { NewIterations = Iterations };
     }
 
     [TearDown]
@@ -118,8 +113,39 @@ public class LoginGateTest
 
     private void Add(Account a) => accounts.Map[a.Key] = a;
 
-    private LoginDecision Decide(string name, string? field, bool bootstrap = false, string? serverPassword = ServerPassword) =>
-        gate.Decide(name, field, serverPassword, bootstrap);
+    /// <summary>
+    /// One login through the gate as the game makes it: the start, the challenge, the proof and the decision. password
+    /// is the typed password of a Login, the current own password of a ChangePassword, and the typed server password of
+    /// a SetPassword (the configured one when null). serverPassword is the server's configured password, null or empty
+    /// for none.
+    /// </summary>
+    private LoginDecision Attempt(string name, LoginIntent intent, string? password = null, string? newPassword = null,
+        string? deviceKey = null, string? serverPassword = ServerPassword, bool bootstrap = false, string? source = null,
+        SavedKey? saved = null)
+    {
+        var typed = intent == LoginIntent.SetPassword ? password ?? serverPassword : password;
+        var exchange = TestLogin.Exchange(name, intent, LoginMode.Accounts, typed,
+            intent == LoginIntent.Login ? null : newPassword ?? NewPassword, deviceKey, saved);
+        lastExchange = exchange;
+        var round = gate.Start(name, intent, exchange.Start.clientNonce, ServerVerifierOf(serverPassword),
+            out var refusal);
+        if (round == null) return refusal!;
+        var proof = exchange.Answer(round.Challenge) ?? new ClientLoginProofPacket();
+        return gate.Decide(round, proof, bootstrap, source);
+    }
+
+    private LoginDecision Login(string name, string? password, string? deviceKey = null, bool bootstrap = false,
+        string? serverPassword = ServerPassword) =>
+        Attempt(name, LoginIntent.Login, password, deviceKey: deviceKey, bootstrap: bootstrap,
+            serverPassword: serverPassword);
+
+    private LoginDecision Claim(string name, string? typedServerPassword = null, string newPassword = NewPassword,
+        string? deviceKey = null, bool bootstrap = false) =>
+        Attempt(name, LoginIntent.SetPassword, typedServerPassword, newPassword, deviceKey, bootstrap: bootstrap);
+
+    private LoginDecision Change(string name, string current, string newPassword = NewPassword,
+        string? deviceKey = null, bool bootstrap = false) =>
+        Attempt(name, LoginIntent.ChangePassword, current, newPassword, deviceKey, bootstrap: bootstrap);
 
     private void Tick(int seconds)
     {
@@ -128,7 +154,7 @@ public class LoginGateTest
 
     private void Wrong(string name, int times)
     {
-        for (var i = 0; i < times; i++) Decide(name, "guess");
+        for (var i = 0; i < times; i++) Login(name, "guess");
     }
 
     private static void AssertText(LoginDecision d, string text)
@@ -147,14 +173,121 @@ public class LoginGateTest
 
     private int Failures(string recordKey) => gate.Limiter.FailuresOf(recordKey);
 
-    private static string Set(string serverPw, string? key = null) => LoginField.BuildSet(serverPw, NewPassword, key);
+    // True when the verifier text is a verifier of the password at the test count.
+    private static bool IsVerifierOf(string text, string password) =>
+        ScramVerifier.TryParse(text, out var v) && v!.Iterations == Iterations
+        && v.Matches(Scram.SaltedPassword(password, v.Salt, v.Iterations));
+
+    // The signature checks with the game's exchange of the last attempt.
+    private bool SignatureChecks(LoginDecision d) =>
+        d.ServerSignature != null && lastExchange!.CheckResult(new ServerLoginResultPacket(d.ServerSignature));
+
+    // Today's outcomes
+
+    private static readonly string[] TodaysRows =
+    [
+        "own password on carol", "server password on carol", "server password on bob", "server password on an unlisted name",
+        "server password in bootstrap", "dylan's own password in bootstrap", "carol's own password in bootstrap",
+        "mallory's own password", "eve with the server password", "a wrong password", "six wrong in a row",
+        "an empty budget", "set on bob", "set on carol", "set with a wrong server password", "change on carol",
+        "change with a wrong current", "set not stored"
+    ];
+
+    [TestCaseSource(nameof(TodaysRows))]
+    public void TodaysOutcomes_MapToTheSameOutcome(string row)
+    {
+        switch (row)
+        {
+            case "own password on carol":
+            {
+                var d = Login("carol", CarolPassword);
+                Assert.That(d.Accepted, Is.True);
+                Assert.That(d.Account!.Key, Is.EqualTo("carol"));
+                break;
+            }
+            case "server password on carol":
+                AssertText(Login("carol", ServerPassword), AccountTexts.HasPassword);
+                break;
+            case "server password on bob":
+                AssertText(Login("bob", ServerPassword), AccountTexts.SetupRequired);
+                break;
+            case "server password on an unlisted name":
+                AssertText(Login("zed", ServerPassword), AccountTexts.NotListed);
+                break;
+            case "server password in bootstrap":
+            {
+                var d = Login("bob", ServerPassword, bootstrap: true);
+                AssertText(d, AccountTexts.SetupAdminsOnly);
+                Assert.That(d.ProvedInSetup, Is.Null);
+                break;
+            }
+            case "dylan's own password in bootstrap":
+            {
+                var d = Login("dylan", DylanPassword, bootstrap: true);
+                Assert.That(d.Accepted, Is.True);
+                Assert.That(d.Account!.Admin, Is.True);
+                break;
+            }
+            case "carol's own password in bootstrap":
+            {
+                var d = Login("carol", CarolPassword, bootstrap: true);
+                AssertText(d, AccountTexts.SetupAdminsOnly);
+                Assert.That(d.ProvedInSetup?.Key, Is.EqualTo("carol"));
+                Assert.That(SignatureChecks(d), Is.True);
+                break;
+            }
+            case "mallory's own password":
+                AssertText(Login("mallory", MalloryPassword), AccountTexts.BannedWithReason(null));
+                break;
+            case "eve with the server password":
+                AssertText(Login("eve", ServerPassword), AccountTexts.Banned);
+                break;
+            case "a wrong password":
+                AssertBad(Login("carol", "guess"));
+                break;
+            case "six wrong in a row":
+                Wrong("carol", 5);
+                AssertText(Login("carol", "guess"), AccountTexts.Locked);
+                break;
+            case "an empty budget":
+                while (gate.Limiter.TryTakeDerivation()) { }
+                AssertText(Login("carol", CarolPassword), AccountTexts.OverBudget);
+                break;
+            case "set on bob":
+                Assert.That(Claim("bob").Accepted, Is.True);
+                Assert.That(IsVerifierOf(accounts.Map["bob"].Hash!, NewPassword), Is.True);
+                break;
+            case "set on carol":
+                AssertText(Claim("carol"), AccountTexts.HasPassword);
+                break;
+            case "set with a wrong server password":
+                AssertBad(Claim("bob", "not the server password"));
+                Assert.That(accounts.SetCalls, Is.Empty);
+                break;
+            case "change on carol":
+                Assert.That(Change("carol", CarolPassword).Accepted, Is.True);
+                Assert.That(IsVerifierOf(accounts.Map["carol"].Hash!, NewPassword), Is.True);
+                break;
+            case "change with a wrong current":
+                AssertBad(Change("carol", "guess"));
+                Assert.That(accounts.SetCalls, Is.Empty);
+                break;
+            case "set not stored":
+                accounts.Status = SetPasswordStatus.NotStored;
+                AssertText(Claim("bob"), AccountTexts.SaveFailed);
+                break;
+            default:
+                Assert.Fail("unknown row " + row);
+                break;
+        }
+    }
 
     // Rows 1 to 3
 
     [Test]
     public void Row1_PlainPasswordMatches()
     {
-        var d = Decide("carol", CarolPassword);
+        var d = Login("carol", CarolPassword);
         Assert.That(d.Accepted, Is.True);
         Assert.That(d.Account!.Key, Is.EqualTo("carol"));
         Assert.That(info, Does.Contain("Login: carol (verified)."));
@@ -164,15 +297,15 @@ public class LoginGateTest
     [Test]
     public void Row1_KeyForm_WithAKnownKey()
     {
-        Assert.That(Decide("carol", LoginField.BuildKey(KnownKey, CarolPassword)).Accepted, Is.True);
+        Assert.That(Login("carol", CarolPassword, KnownKey).Accepted, Is.True);
         Assert.That(accounts.DeviceCalls, Is.Empty);
     }
 
     [Test]
     public void Row1_KeyForm_WithAnUnknownKey_StoresTheDevice()
     {
-        Assert.That(Decide("carol", LoginField.BuildKey(OtherKey, CarolPassword)).Accepted, Is.True);
-        Assert.That(accounts.DeviceCalls, Is.EqualTo(new[] { ("carol", OtherKey) }));
+        Assert.That(Login("carol", CarolPassword, OtherKey).Accepted, Is.True);
+        Assert.That(accounts.DeviceCalls, Is.EqualTo(new[] { ("carol", DeviceKey.Hash(OtherKey)) }));
         // The gate names the hash the password was verified against, so a hand edit that lands first stores nothing.
         Assert.That(accounts.ExpectedHashes, Is.EqualTo(new[] { accounts.Map["carol"].Hash }));
     }
@@ -180,47 +313,223 @@ public class LoginGateTest
     [Test]
     public void Row1_AdminLine()
     {
-        Assert.That(Decide("dylan", DylanPassword).Accepted, Is.True);
+        Assert.That(Login("dylan", DylanPassword).Accepted, Is.True);
         Assert.That(info, Does.Contain("Login: dylan (verified, admin)."));
+    }
+
+    [Test]
+    public void Row1_ASavedKey_LogsIn()
+    {
+        var verifier = ScramVerifier.TryFromStored(carolHash, out var v) ? v! : null!;
+        var saved = new SavedKey(verifier.Iterations, verifier.Salt, Scram.SaltedPassword(CarolPassword, verifier.Salt,
+            verifier.Iterations));
+        Assert.That(Attempt("carol", LoginIntent.Login, saved: saved).Accepted, Is.True);
+    }
+
+    [Test]
+    public void ALegacyHash_StillLogsIn()
+    {
+        // P4: an account whose hash is still in the pbkdf2-sha256 form, as when the conversion could not write.
+        Add(accounts.Map["carol"] with { Hash = PasswordHash.Create(CarolPassword, Iterations) });
+        Assert.That(Login("carol", CarolPassword).Accepted, Is.True);
+        Tick(1);
+        AssertBad(Login("carol", "guess"));
     }
 
     [Test]
     public void Row2_ChangeForm_StoresTheNewPassword()
     {
-        var d = Decide("carol", LoginField.BuildChange(CarolPassword, NewPassword, null));
+        var d = Change("carol", CarolPassword);
         Assert.That(d.Accepted, Is.True);
-        Assert.That(accounts.SetCalls, Is.EqualTo(new[] { ("carol", "carol", NewPassword, (string?)carolHash, (string?)null) }));
-        Assert.That(hasher.Creates, Is.EqualTo(1));
-        Assert.That(hasher.Verified.Count, Is.EqualTo(1));
+        Assert.That(accounts.SetCalls, Has.Count.EqualTo(1));
+        var call = accounts.SetCalls[0];
+        Assert.That((call.Key, call.Spelling, call.Expected, call.Device),
+            Is.EqualTo(("carol", "carol", (string?)carolHash, (string?)null)));
+        Assert.That(IsVerifierOf(call.Verifier, NewPassword), Is.True);
     }
 
     [Test]
     public void Row2_ChangeForm_PassesTheKeyOn()
     {
-        Decide("carol", LoginField.BuildChange(CarolPassword, NewPassword, OtherKey));
-        Assert.That(accounts.SetCalls[0].Device, Is.EqualTo(OtherKey));
-    }
-
-    [TestCase("short-one-1")]
-    [TestCase("x")]
-    [TestCase("with a\u0001control")]
-    [TestCase("carol")]
-    [TestCase(ServerPassword)]
-    [TestCase("password1234")]
-    public void Row3_ChangeForm_WithABadNewPassword(string bad)
-    {
-        var d = Decide("carol", LoginField.BuildChange(CarolPassword, bad, null));
-        AssertText(d, AccountTexts.PasswordNotAllowed);
-        Assert.That(accounts.SetCalls, Is.Empty);
-        Assert.That(Failures("carol"), Is.EqualTo(0));
+        Change("carol", CarolPassword, deviceKey: OtherKey);
+        Assert.That(accounts.SetCalls[0].Device, Is.EqualTo(DeviceKey.Hash(OtherKey)));
     }
 
     [Test]
-    public void Row3_ChangeForm_With129Characters()
+    public void Change_ToTheServerPassword_IsRefused()
     {
-        var d = Decide("carol", LoginField.BuildChange(CarolPassword, new string('x', 129), null));
-        AssertText(d, AccountTexts.PasswordNotAllowed);
+        AssertText(Change("carol", CarolPassword, ServerPassword), AccountTexts.PasswordNotAllowed);
+        Assert.That(accounts.SetCalls, Is.Empty);
         Assert.That(Failures("carol"), Is.EqualTo(0));
+        Assert.That(info, Does.Contain("Login refused for carol: the new password breaks the rules."));
+    }
+
+    // The server cannot judge a verifier; the game checks the rules before it builds one.
+    [TestCase("x")]
+    [TestCase("carol")]
+    [TestCase("password1234")]
+    public void Set_WithAWeakButWellFormedVerifier_IsStored(string weak)
+    {
+        Assert.That(Claim("bob", newPassword: weak).Accepted, Is.True);
+        Assert.That(IsVerifierOf(accounts.Map["bob"].Hash!, weak), Is.True);
+        Tick(1);
+        Assert.That(Change("bob", weak, NewPassword).Accepted, Is.True);
+    }
+
+    // P5 and P17: a newVerifier of another length is refused before any proof check and counts no guess; a seal that
+    // does not open under the proving key is refused after the correct proof and stores nothing.
+    [TestCase(LoginIntent.SetPassword, 0)]
+    [TestCase(LoginIntent.SetPassword, Scram.VerifierBytes)]
+    [TestCase(LoginIntent.SetPassword, Scram.SealedVerifierBytes - 1)]
+    [TestCase(LoginIntent.ChangePassword, 0)]
+    [TestCase(LoginIntent.ChangePassword, Scram.VerifierBytes)]
+    [TestCase(LoginIntent.ChangePassword, Scram.SealedVerifierBytes - 1)]
+    public void ChangeAndSet_WithABrokenVerifier_AreRefused(LoginIntent intent, int length)
+    {
+        var name = intent == LoginIntent.SetPassword ? "bob" : "carol";
+        var exchange = TestLogin.Exchange(name, intent, LoginMode.Accounts,
+            intent == LoginIntent.SetPassword ? ServerPassword : CarolPassword, NewPassword);
+        var round = gate.Start(name, intent, exchange.Start.clientNonce, ServerVerifierOf(ServerPassword), out _)!;
+        var proof = exchange.Answer(round.Challenge)!.Value;
+        proof.newVerifier = proof.newVerifier.Take(length).Concat(new byte[Math.Max(0, length - proof.newVerifier.Length)])
+            .ToArray();
+
+        AssertText(gate.Decide(round, proof, false), AccountTexts.PasswordNotAllowed);
+        Assert.That(accounts.SetCalls, Is.Empty);
+        Assert.That(Failures(name), Is.EqualTo(0));
+        Assert.That(Failures(LoginLimiter.ServerRecord), Is.EqualTo(0));
+    }
+
+    [TestCase(LoginIntent.SetPassword)]
+    [TestCase(LoginIntent.ChangePassword)]
+    public void ChangeAndSet_WithASealUnderAnotherKey_AreRefusedAfterTheProof(LoginIntent intent)
+    {
+        var set = intent == LoginIntent.SetPassword;
+        var name = set ? "bob" : "carol";
+        var exchange = TestLogin.Exchange(name, intent, LoginMode.Accounts, set ? ServerPassword : CarolPassword,
+            NewPassword);
+        var round = gate.Start(name, intent, exchange.Start.clientNonce, ServerVerifierOf(ServerPassword), out _)!;
+        var challenge = round.Challenge;
+
+        // A seal made under a key the server does not hold, with the proof signed over it: the proof checks, the seal
+        // does not open.
+        var verifierBytes = TestLogin.Verifier(NewPassword).ToBytes();
+        var baseMessage = Scram.AuthMessage(MpVersion.Protocol, name, intent, exchange.Start.clientNonce, challenge, []);
+        var seal = Scram.SealVerifier(Scram.RandomBytes(Scram.KeyBytes), baseMessage, verifierBytes);
+        var message = Scram.AuthMessage(MpVersion.Protocol, name, intent, exchange.Start.clientNonce, challenge, seal);
+        var primary = (set ? challenge.serverSet : challenge.accountSet)!.Value;
+        var sp = Scram.SaltedPassword(set ? ServerPassword : CarolPassword, primary.salt, primary.iterations);
+        var proof = new ClientLoginProofPacket
+        {
+            accountProof = set ? [] : Scram.ClientProof(sp, message),
+            serverProof = set ? Scram.ClientProof(sp, message) : [],
+            newVerifier = seal,
+            newServerProof = [],
+            sealedDevice = []
+        };
+
+        AssertText(gate.Decide(round, proof, false), AccountTexts.PasswordNotAllowed);
+        Assert.That(accounts.SetCalls, Is.Empty);
+        Assert.That(Failures(name), Is.EqualTo(0));
+    }
+
+    [Test]
+    public void AProofFromAnotherRound_Fails()
+    {
+        var exchange = TestLogin.Exchange("carol", LoginIntent.Login, LoginMode.Accounts, CarolPassword);
+        var first = gate.Start("carol", LoginIntent.Login, exchange.Start.clientNonce, ServerVerifierOf(ServerPassword),
+            out _)!;
+        var second = gate.Start("carol", LoginIntent.Login, exchange.Start.clientNonce, ServerVerifierOf(ServerPassword),
+            out _)!;
+        var proof = exchange.Answer(first.Challenge)!.Value;
+
+        AssertBad(gate.Decide(second, proof, false));
+        Assert.That(Failures("carol"), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void AnUnknownName_GetsAStableChallengeShapedLikeARealOne()
+    {
+        var nonce = new byte[Scram.NonceBytes];
+        var first = gate.Start("nobody", LoginIntent.Login, nonce, ServerVerifierOf(ServerPassword), out _)!;
+        var second = gate.Start("nobody", LoginIntent.Login, nonce, ServerVerifierOf(ServerPassword), out _)!;
+        var carol = gate.Start("carol", LoginIntent.Login, nonce, ServerVerifierOf(ServerPassword), out _)!;
+
+        var a = first.Challenge.accountSet!.Value;
+        var b = second.Challenge.accountSet!.Value;
+        Assert.That(a.salt, Is.EqualTo(b.salt));
+        Assert.That(a.iterations, Is.EqualTo(b.iterations));
+        Assert.That(a.salt, Has.Length.EqualTo(PasswordHash.SaltBytes));
+        Assert.That(accounts.IterationCounts, Does.Contain(a.iterations));
+        Assert.That(first.Challenge.Serialize().data, Has.Length.EqualTo(carol.Challenge.Serialize().data.Length));
+        Assert.That(first.Challenge.serverSet, Is.Not.Null);
+    }
+
+    [Test]
+    public void AListedNameWithoutPassword_GetsAFakeSet()
+    {
+        var nonce = new byte[Scram.NonceBytes];
+        var bob = gate.Start("Bob", LoginIntent.Login, nonce, ServerVerifierOf(ServerPassword), out _)!;
+        var fake = TestServers.TestSecret.FakeVerifier("bob", accounts.IterationCounts);
+
+        Assert.That(bob.Challenge.accountSet!.Value.salt, Is.EqualTo(fake.Salt));
+        Assert.That(bob.Challenge.accountSet!.Value.iterations, Is.EqualTo(fake.Iterations));
+        Assert.That(bob.Name, Is.EqualTo("Bob"));
+    }
+
+    [Test]
+    public void KnownDevice_DrawsOnTheReserve_OnlyWithACorrectProof()
+    {
+        while (gate.Limiter.TryTakeDerivation()) { }
+
+        Assert.That(Login("carol", CarolPassword, KnownKey).Accepted, Is.True);
+        AssertText(Login("carol", "guess", KnownKey), AccountTexts.OverBudget);
+    }
+
+    [TestCase(1)]
+    [TestCase(5)]
+    [TestCase(31)]
+    public void AProofOfAnotherLength_CountsAsAWrongPassword(int length)
+    {
+        var exchange = TestLogin.Exchange("carol", LoginIntent.Login, LoginMode.Accounts, CarolPassword);
+        var round = gate.Start("carol", LoginIntent.Login, exchange.Start.clientNonce, ServerVerifierOf(ServerPassword),
+            out _)!;
+        var proof = exchange.Answer(round.Challenge)!.Value;
+        proof.accountProof = proof.accountProof.Take(length).ToArray();
+        proof.serverProof = proof.serverProof.Take(length).ToArray();
+
+        AssertBad(gate.Decide(round, proof, false));
+        Assert.That(Failures("carol"), Is.EqualTo(1));
+        Assert.That(Failures(LoginLimiter.ServerRecord), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void TheSignature_IsSetOnAcceptanceAndProvedInSetupOnly()
+    {
+        Assert.That(SignatureChecks(Login("carol", CarolPassword)), Is.True);
+        Tick(1);
+        Assert.That(SignatureChecks(Login("carol", CarolPassword, OtherKey)), Is.True);
+        Tick(1);
+        Assert.That(SignatureChecks(Login("carol", CarolPassword, bootstrap: true)), Is.True);
+        Tick(1);
+        Assert.That(SignatureChecks(Claim("bob")), Is.True);
+        Tick(1);
+        Assert.That(SignatureChecks(Change("dylan", DylanPassword)), Is.True);
+        Tick(1);
+
+        var refusals = new Func<LoginDecision>[]
+        {
+            () => Login("carol", ServerPassword), () => Login("eve", ServerPassword), () => Login("zed", ServerPassword),
+            () => Login("mallory", MalloryPassword), () => Login("bob", ServerPassword, bootstrap: true),
+            () => Login("carol", "guess"), () => Claim("carol"), () => Change("carol", CarolPassword, ServerPassword)
+        };
+        foreach (var refusal in refusals)
+        {
+            Tick(2);
+            var d = refusal();
+            Assert.That(d.Accepted, Is.False);
+            Assert.That(d.ServerSignature, Is.Null, d.Text ?? d.Reason?.ToString());
+        }
     }
 
     // Rows 4 to 7
@@ -228,23 +537,19 @@ public class LoginGateTest
     [TestCase("carol", false)]
     [TestCase("mallory", false)]
     [TestCase("dylan", true)]
-    public void Row4_SetFormForAClaimedName_IsT3_AndNeverConsultsItsHash(string name, bool bootstrap)
+    public void Row4_SetFormForAClaimedName_IsT3(string name, bool bootstrap)
     {
-        accounts.Highest = 60000;
-        // The form's new password is the account's own, so a mistaken check of it against the hash would accept.
+        // The new password is the account's own, so a mistaken check of it against the account would accept.
         var own = name switch { "carol" => CarolPassword, "mallory" => MalloryPassword, _ => DylanPassword };
-        var d = Decide(name, LoginField.BuildSet(ServerPassword, own, null), bootstrap);
+        var d = Claim(name, newPassword: own, bootstrap: bootstrap);
         AssertText(d, AccountTexts.HasPassword);
         Assert.That(Failures(name), Is.EqualTo(0));
-        Assert.That(hasher.Verified, Is.EqualTo(new[] { 60000 }));
     }
 
     [Test]
     public void Row4_SetFormWithAWrongServerPassword()
     {
-        accounts.Highest = 60000;
-        AssertBad(Decide("carol", Set("not the server password")));
-        Assert.That(hasher.Verified, Is.EqualTo(new[] { 60000 }));
+        AssertBad(Claim("carol", "not the server password"));
         Assert.That(Failures("carol"), Is.EqualTo(1));
         Assert.That(accounts.SetCalls, Is.Empty);
     }
@@ -254,13 +559,13 @@ public class LoginGateTest
     [TestCase("key")]
     public void Row5_BannedWithItsPassword(string form)
     {
-        var field = form switch
+        var d = form switch
         {
-            "plain" => MalloryPassword,
-            "change" => LoginField.BuildChange(MalloryPassword, NewPassword, null),
-            _ => LoginField.BuildKey(OtherKey, MalloryPassword)
+            "plain" => Login("mallory", MalloryPassword),
+            "change" => Change("mallory", MalloryPassword),
+            _ => Login("mallory", MalloryPassword, OtherKey)
         };
-        AssertText(Decide("mallory", field), AccountTexts.Banned);
+        AssertText(d, AccountTexts.Banned);
         Assert.That(info, Does.Contain("Login refused for mallory: banned."));
         Assert.That(Failures("mallory"), Is.EqualTo(0));
     }
@@ -271,29 +576,29 @@ public class LoginGateTest
     public void Row5_BannedWithAReason_NamesTheReason(string form)
     {
         Add(accounts.Map["mallory"] with { BanReason = "griefing" });
-        var field = form switch
+        var d = form switch
         {
-            "plain" => MalloryPassword,
-            "change" => LoginField.BuildChange(MalloryPassword, NewPassword, null),
-            _ => LoginField.BuildKey(OtherKey, MalloryPassword)
+            "plain" => Login("mallory", MalloryPassword),
+            "change" => Change("mallory", MalloryPassword),
+            _ => Login("mallory", MalloryPassword, OtherKey)
         };
-        AssertText(Decide("mallory", field), AccountTexts.BannedWithReason("griefing"));
+        AssertText(d, AccountTexts.BannedWithReason("griefing"));
         Assert.That(Failures("mallory"), Is.EqualTo(0));
     }
 
     [Test]
     public void Row6_ServerPasswordAloneForANameWithAPassword()
     {
-        AssertText(Decide("carol", ServerPassword), AccountTexts.HasPassword);
+        AssertText(Login("carol", ServerPassword), AccountTexts.HasPassword);
         Assert.That(Failures("carol"), Is.EqualTo(0));
         Assert.That(info, Does.Contain("Login refused for carol: the name has a password already."));
     }
 
     [Test]
-    public void Row2_ChangeFormWhoseCurrentPasswordIsTheServerPassword_IsAPlainFailure()
+    public void Row2_ChangeWhoseCurrentPasswordIsTheServerPassword_IsAPlainFailure()
     {
-        // A change form carries no server proof, so the server password is a wrong current password here, not T3.
-        AssertBad(Decide("carol", LoginField.BuildChange(ServerPassword, NewPassword, null)));
+        // A change carries no server proof, so the server password is a wrong current password here, not T3.
+        AssertBad(Change("carol", ServerPassword));
         Assert.That(Failures("carol"), Is.EqualTo(1));
         Assert.That(accounts.SetCalls, Is.Empty);
     }
@@ -302,7 +607,7 @@ public class LoginGateTest
     [TestCase(OtherKey)]
     public void Row6_KeyFormWithTheServerPassword_IsT3(string key)
     {
-        AssertText(Decide("carol", LoginField.BuildKey(key, ServerPassword)), AccountTexts.HasPassword);
+        AssertText(Login("carol", ServerPassword, key), AccountTexts.HasPassword);
         Assert.That(Failures("carol"), Is.EqualTo(0));
         Assert.That(Failures("carol/" + DeviceKey.Hash(KnownKey)), Is.EqualTo(0));
         Assert.That(Failures(LoginLimiter.ServerRecord), Is.EqualTo(0));
@@ -312,7 +617,7 @@ public class LoginGateTest
     [Test]
     public void Row7_AnythingElseForANameWithAPassword()
     {
-        AssertBad(Decide("carol", "guess"));
+        AssertBad(Login("carol", "guess"));
         Assert.That(Failures("carol"), Is.EqualTo(1));
     }
 
@@ -322,26 +627,28 @@ public class LoginGateTest
     public void Row8_UnclaimedWithTheServerPassword()
     {
         var before = info.Count;
-        AssertText(Decide("bob", ServerPassword), AccountTexts.SetupRequired);
+        AssertText(Login("bob", ServerPassword), AccountTexts.SetupRequired);
         Assert.That(info.Count, Is.EqualTo(before));
     }
 
     [Test]
     public void Row9_UnclaimedSetForm()
     {
-        var d = Decide("Bob", Set(ServerPassword));
+        var d = Claim("Bob");
         Assert.That(d.Accepted, Is.True);
-        Assert.That(accounts.SetCalls, Is.EqualTo(new[] { ("bob", "Bob", NewPassword, (string?)null, (string?)null) }));
-        Assert.That(hasher.Verified.Count, Is.EqualTo(1));
-        Assert.That(hasher.Creates, Is.EqualTo(1));
+        Assert.That(accounts.SetCalls, Has.Count.EqualTo(1));
+        var call = accounts.SetCalls[0];
+        Assert.That((call.Key, call.Spelling, call.Expected, call.Device),
+            Is.EqualTo(("bob", "Bob", (string?)null, (string?)null)));
+        Assert.That(IsVerifierOf(call.Verifier, NewPassword), Is.True);
         Assert.That(info, Does.Contain("Login: Bob (verified)."));
     }
 
     [Test]
     public void Row9_PassesTheKeyOn()
     {
-        Decide("bob", Set(ServerPassword, OtherKey));
-        Assert.That(accounts.SetCalls[0].Device, Is.EqualTo(OtherKey));
+        Claim("bob", deviceKey: OtherKey);
+        Assert.That(accounts.SetCalls[0].Device, Is.EqualTo(DeviceKey.Hash(OtherKey)));
     }
 
     [TestCase(SetPasswordStatus.NotStored)]
@@ -349,37 +656,28 @@ public class LoginGateTest
     public void Row9_WhenThePasswordIsNotStored(SetPasswordStatus status)
     {
         accounts.Status = status;
-        AssertText(Decide("bob", Set(ServerPassword)), AccountTexts.SaveFailed);
-    }
-
-    [Test]
-    public void Row10_UnclaimedSetForm_WithABadNewPassword()
-    {
-        var d = Decide("bob", LoginField.BuildSet(ServerPassword, "short", null));
-        AssertText(d, AccountTexts.PasswordNotAllowed);
-        Assert.That(info, Does.Contain("Login refused for bob: the new password breaks the rules."));
-        Assert.That(accounts.SetCalls, Is.Empty);
+        AssertText(Claim("bob"), AccountTexts.SaveFailed);
     }
 
     [Test]
     public void Row11_UnclaimedAndBanned()
     {
-        AssertText(Decide("eve", ServerPassword), AccountTexts.Banned);
-        AssertText(Decide("eve", Set(ServerPassword)), AccountTexts.Banned);
+        AssertText(Login("eve", ServerPassword), AccountTexts.Banned);
+        AssertText(Claim("eve"), AccountTexts.Banned);
     }
 
     [Test]
     public void Row12_NoEntry()
     {
-        AssertText(Decide("zed", ServerPassword), AccountTexts.NotListed);
-        AssertText(Decide("zed", Set(ServerPassword)), AccountTexts.NotListed);
+        AssertText(Login("zed", ServerPassword), AccountTexts.NotListed);
+        AssertText(Claim("zed"), AccountTexts.NotListed);
     }
 
     [Test]
     public void Row13_WrongPasswordForUnclaimedAndUnknown()
     {
-        AssertBad(Decide("bob", "guess"));
-        AssertBad(Decide("zed", "guess"));
+        AssertBad(Login("bob", "guess"));
+        AssertBad(Login("zed", "guess"));
         Assert.That(Failures("bob"), Is.EqualTo(1));
         Assert.That(Failures("zed"), Is.EqualTo(1));
     }
@@ -387,163 +685,50 @@ public class LoginGateTest
     [Test]
     public void Row13_NoServerPasswordSet()
     {
-        AssertBad(Decide("bob", "anything", serverPassword: null));
-        AssertBad(Decide("bob", "", serverPassword: null));
-        AssertBad(Decide("zed", "", serverPassword: ""));
+        AssertBad(Login("bob", "anything", serverPassword: null));
+        AssertBad(Login("bob", "", serverPassword: null));
+        AssertBad(Login("zed", "", serverPassword: ""));
         Assert.That(Failures("bob"), Is.EqualTo(2));
     }
 
     [Test]
     public void Row8_KeyFormWithTheServerPassword_IsT1()
     {
-        AssertText(Decide("bob", LoginField.BuildKey(OtherKey, ServerPassword)), AccountTexts.SetupRequired);
+        AssertText(Login("bob", ServerPassword, OtherKey), AccountTexts.SetupRequired);
         Assert.That(Failures("bob"), Is.EqualTo(0));
         Assert.That(Failures(LoginLimiter.ServerRecord), Is.EqualTo(0));
-    }
-
-    [Test]
-    public void FormsThatAreNotUnderstood_AreBadGamePassword()
-    {
-        var fields = new[]
-        {
-            "a\nb", "set\nx\ny\nnot-a-key", "reset\nx\ny", "key\n" + new string('A', 21) + "\npassword",
-            LoginField.BuildChange("x", NewPassword, null)
-        };
-        foreach (var name in new[] { "bob", "zed" })
-        foreach (var field in fields)
-        {
-            Tick(10);
-            hasher.Verified.Clear();
-            var failures = Failures(name);
-            var serverFailures = Failures(LoginLimiter.ServerRecord);
-            AssertBad(Decide(name, field));
-            Assert.That(hasher.Verified.Count, Is.EqualTo(1), name);
-            // No field of the list is a guess: the name's record counts it and the server record does not.
-            Assert.That(Failures(name), Is.EqualTo(failures + 1), name);
-            Assert.That(Failures(LoginLimiter.ServerRecord), Is.EqualTo(serverFailures), name);
-        }
-
-        foreach (var field in fields.Take(4))
-        {
-            Tick(10);
-            hasher.Verified.Clear();
-            AssertBad(Decide("carol", field));
-            Assert.That(hasher.Verified.Count, Is.EqualTo(1));
-        }
     }
 
     // Order of checks and limits
 
     [TestCase("ab", MpDisconnectReason.UsernameLength)]
+    [TestCase("abcdefghijklmnopq", MpDisconnectReason.UsernameLength)]
     [TestCase("bad-name", MpDisconnectReason.UsernameChars)]
     [TestCase("carol\n", MpDisconnectReason.UsernameChars)]
     public void NameChecksComeFirst(string name, MpDisconnectReason reason)
     {
-        var d = Decide(name, "x");
-        Assert.That(d.Reason, Is.EqualTo(reason));
-        Assert.That(hasher.Verified, Is.Empty);
-        Assert.That(hasher.Spent, Is.Empty);
-    }
-
-    [Test]
-    public void FieldOver300_TakesATokenAndIsAFailureWithoutADerivation()
-    {
-        AssertBad(Decide("carol", new string('x', 301)));
-        Assert.That(Failures("carol"), Is.EqualTo(1));
-        Assert.That(hasher.Verified, Is.Empty);
-        for (var i = 0; i < 9; i++) Decide("zed", "x");
-        AssertText(Decide("zed", "x"), AccountTexts.OverBudget);
-
-        Tick(1);
-        hasher.Verified.Clear();
-        Decide("carol", new string('x', 300));
-        Assert.That(hasher.Verified.Count, Is.EqualTo(1));
+        var round = gate.Start(name, LoginIntent.Login, new byte[Scram.NonceBytes], ServerVerifierOf(ServerPassword),
+            out var refusal);
+        Assert.That(round, Is.Null);
+        Assert.That(refusal!.Reason, Is.EqualTo(reason));
+        Assert.That(gate.Limiter.TryTakeDerivation(), Is.True, "the refusal took no check");
     }
 
     [Test]
     public void NoBudget_GivesT6AndNothingElse()
     {
-        for (var i = 0; i < 10; i++) Decide("bob", "guess");
-        hasher.Verified.Clear();
+        for (var i = 0; i < 10; i++) Login("bob", "guess");
         var failures = Failures("bob");
-        AssertText(Decide("bob", "guess"), AccountTexts.OverBudget);
-        Assert.That(hasher.Verified, Is.Empty);
+        AssertText(Login("bob", "guess"), AccountTexts.OverBudget);
         Assert.That(Failures("bob"), Is.EqualTo(failures));
     }
 
-    [Test]
-    public void EveryRow_RunsOneVerificationDerivation()
+    private LoginDecision Form(string form, string name, string password, string serverPw, bool bootstrap) => form switch
     {
-        accounts.Highest = 60000;
-        Add(accounts.Map["dylan"] with { Hash = PasswordHash.Create(DylanPassword, 60000) });
-        // Name, field, whether the verified hash is a dummy at the highest count, creates.
-        var cases = new (string Name, string Field, bool Dummy, int Creates)[]
-        {
-            ("carol", CarolPassword, false, 0),
-            ("carol", LoginField.BuildChange(CarolPassword, "short", null), false, 0),
-            ("carol", LoginField.BuildChange(CarolPassword, NewPassword, null), false, 1),
-            ("carol", Set(ServerPassword), true, 0),
-            ("mallory", MalloryPassword, false, 0),
-            ("carol", ServerPassword, false, 0),
-            ("carol", "guess", false, 0),
-            ("bob", ServerPassword, true, 0),
-            ("bob", Set(ServerPassword), true, 1),
-            ("bob", LoginField.BuildSet(ServerPassword, "short", null), true, 0),
-            ("eve", ServerPassword, true, 0),
-            ("zed", ServerPassword, true, 0),
-            ("zed", "guess", true, 0)
-        };
-        foreach (var c in cases)
-        {
-            Tick(2);
-            hasher.Verified.Clear();
-            hasher.Creates = 0;
-            Decide(c.Name, c.Field);
-            var label = c.Name + " " + c.Field.Replace('\n', '|');
-            Assert.That(hasher.Verified.Count, Is.EqualTo(1), label);
-            Assert.That(hasher.Creates, Is.EqualTo(c.Creates), label);
-            if (c.Dummy) Assert.That(hasher.Verified[0], Is.EqualTo(60000), label);
-            if (c.Name == "bob") accounts.Map["bob"] = new Account("bob", "Bob");
-        }
-    }
-
-    [Test]
-    public void EveryAnswerWithoutASecret_CostsTheHighestCount()
-    {
-        accounts.Highest = 60000;
-        Add(accounts.Map["dylan"] with { Hash = PasswordHash.Create(DylanPassword, 60000) });
-        foreach (var name in new[] { "carol", "dylan", "bob", "zed" })
-        {
-            Tick(3);
-            hasher.Verified.Clear();
-            hasher.Spent.Clear();
-            AssertBad(Decide(name, "guess"));
-            Assert.That(hasher.Total, Is.EqualTo(60000), name);
-        }
-
-        Wrong("carol", 4);
-        Tick(10);
-        hasher.Verified.Clear();
-        hasher.Spent.Clear();
-        AssertText(Decide("carol", "guess"), AccountTexts.Locked);
-        Assert.That(hasher.Total, Is.EqualTo(60000));
-    }
-
-    [Test]
-    public void SetForm_ForAClaimedName_NeverConsultsItsHash()
-    {
-        accounts.Highest = 60000;
-        AssertText(Decide("carol", LoginField.BuildSet(ServerPassword, CarolPassword, null)), AccountTexts.HasPassword);
-        Assert.That(hasher.Verified, Is.EqualTo(new[] { 60000 }));
-        Assert.That(hasher.Spent, Is.Empty);
-    }
-
-    private static string FieldFor(string form, string password, string serverPw) => form switch
-    {
-        "plain" => password,
-        "set" => LoginField.BuildSet(serverPw, "x-new-password-1", null),
-        "change" => LoginField.BuildChange(password, NewPassword, null),
-        _ => LoginField.BuildKey(OtherKey, password)
+        "plain" => Login(name, password, bootstrap: bootstrap),
+        "set" => Claim(name, serverPw, "x-new-password-1", bootstrap: bootstrap),
+        "change" => Change(name, password, bootstrap: bootstrap),
+        _ => Login(name, password, OtherKey, bootstrap)
     };
 
     [Test]
@@ -553,9 +738,6 @@ public class LoginGateTest
     {
         var name = state switch { "banned" => "mallory", "adminbootstrap" => "dylan", _ => "carol" };
         var password = state switch { "banned" => MalloryPassword, "adminbootstrap" => DylanPassword, _ => CarolPassword };
-        // A set form is right with the server password; the account's own password never matters to it.
-        var right = FieldFor(form, password, ServerPassword);
-        var wrong = form == "set" ? FieldFor(form, password, "wrong-server") : FieldFor(form, "guess", ServerPassword);
         var bootstrap = state is "bootstrap" or "adminbootstrap";
         if (state == "locked")
         {
@@ -570,18 +752,19 @@ public class LoginGateTest
 
         Tick(10);
         var before = Failures(name);
-        var a = Decide(name, right, bootstrap);
+        // A set-up is right with the server password; the account's own password never matters to it.
+        var a = Form(form, name, password, ServerPassword, bootstrap);
         if (state == "serverlocked" && form == "set")
         {
             // The server record suppresses the server password's answers: the right one is the plain failure.
             Tick(10);
-            Assert.That(a, Is.EqualTo(Decide(name, wrong, bootstrap)));
+            Assert.That(a, Is.EqualTo(Form(form, name, "guess", "wrong-server", bootstrap)));
             return;
         }
 
         var afterRight = Failures(name);
         Tick(10);
-        var b = Decide(name, wrong, bootstrap);
+        var b = Form(form, name, "guess", "wrong-server", bootstrap);
         var afterWrong = Failures(name);
 
         Assert.That(afterRight, Is.EqualTo(before), "the matching attempt counted a failure");
@@ -594,14 +777,11 @@ public class LoginGateTest
     [Test]
     public void LockedName_RightPasswordGetsT5()
     {
-        accounts.Highest = 60000;
         Wrong("carol", 5);
         Tick(10);
-        hasher.Verified.Clear();
         var before = Failures("carol");
-        AssertText(Decide("carol", CarolPassword), AccountTexts.Locked);
+        AssertText(Login("carol", CarolPassword), AccountTexts.Locked);
         Assert.That(Failures("carol"), Is.EqualTo(before));
-        Assert.That(hasher.Verified, Is.EqualTo(new[] { accounts.Highest }));
     }
 
     [TestCase("carol")]
@@ -611,7 +791,7 @@ public class LoginGateTest
     {
         Wrong(name, 5);
         Tick(10);
-        AssertText(Decide(name, "guess"), AccountTexts.Locked);
+        AssertText(Login(name, "guess"), AccountTexts.Locked);
     }
 
     [Test]
@@ -626,17 +806,17 @@ public class LoginGateTest
         }
 
         Tick(10);
-        AssertText(Decide("bob", ServerPassword), AccountTexts.Locked);
-        AssertText(Decide("zed", ServerPassword), AccountTexts.Locked);
-        AssertText(Decide("carol", ServerPassword), AccountTexts.Locked);
-        AssertText(Decide("bob", Set(ServerPassword)), AccountTexts.Locked);
-        AssertText(Decide("carol", Set(ServerPassword)), AccountTexts.Locked);
+        AssertText(Login("bob", ServerPassword), AccountTexts.Locked);
+        AssertText(Login("zed", ServerPassword), AccountTexts.Locked);
+        AssertText(Login("carol", ServerPassword), AccountTexts.Locked);
+        AssertText(Claim("bob"), AccountTexts.Locked);
+        AssertText(Claim("carol"), AccountTexts.Locked);
         // After the locks end the table answers again, and a first login passes.
         Tick(60);
-        AssertText(Decide("bob", ServerPassword), AccountTexts.SetupRequired);
-        AssertText(Decide("zed", ServerPassword), AccountTexts.NotListed);
-        AssertText(Decide("carol", ServerPassword), AccountTexts.HasPassword);
-        Assert.That(Decide("bob", Set(ServerPassword)).Accepted, Is.True);
+        AssertText(Login("bob", ServerPassword), AccountTexts.SetupRequired);
+        AssertText(Login("zed", ServerPassword), AccountTexts.NotListed);
+        AssertText(Login("carol", ServerPassword), AccountTexts.HasPassword);
+        Assert.That(Claim("bob").Accepted, Is.True);
     }
 
     [Test]
@@ -652,43 +832,46 @@ public class LoginGateTest
         gate.Limiter.Unlock(LoginLimiter.ServerRecord);
         Tick(10);
         Assert.That(gate.Limiter.IsLocked(LoginLimiter.ServerRecord), Is.False);
-        AssertText(Decide("bob", ServerPassword), AccountTexts.Locked);
-        AssertText(Decide("zed", ServerPassword), AccountTexts.Locked);
-        AssertText(Decide("carol", ServerPassword), AccountTexts.Locked);
-        AssertText(Decide("carol", LoginField.BuildKey(OtherKey, ServerPassword)), AccountTexts.Locked);
-        AssertText(Decide("bob", Set(ServerPassword)), AccountTexts.Locked);
+        AssertText(Login("bob", ServerPassword), AccountTexts.Locked);
+        AssertText(Login("zed", ServerPassword), AccountTexts.Locked);
+        AssertText(Login("carol", ServerPassword), AccountTexts.Locked);
+        AssertText(Login("carol", ServerPassword, OtherKey), AccountTexts.Locked);
+        AssertText(Claim("bob"), AccountTexts.Locked);
         Assert.That(Failures(LoginLimiter.ServerRecord), Is.EqualTo(0));
         Assert.That(accounts.SetCalls, Is.Empty);
     }
 
     private void LockServerRecord()
     {
-        foreach (var n in new[] { "zed", "yan", "xia", "wes", "val" }) Decide(n, "guess");
+        foreach (var n in new[] { "zed", "yan", "xia", "wes", "val" }) Login(n, "guess");
         Assert.That(gate.Limiter.IsLocked(LoginLimiter.ServerRecord), Is.True);
         Tick(10);
     }
 
     [Test]
-    public void EveryWrongPlainKeyOrSetField_CountsOnTheServerRecord()
+    public void EveryWrongLoginOrSetUp_CountsOnTheServerRecord()
     {
-        Decide("carol", "guess");
+        Login("carol", "guess");
         Tick(1);
-        Decide("zed", LoginField.BuildKey(OtherKey, "guess"));
+        Login("zed", "guess", OtherKey);
         Tick(1);
-        Decide("bob", LoginField.BuildSet("wrong-server", NewPassword, null));
+        Claim("bob", "wrong-server");
         Tick(1);
-        Decide("carol", LoginField.BuildKey(KnownKey, "guess"));
+        Login("carol", "guess", KnownKey);
         Assert.That(Failures(LoginLimiter.ServerRecord), Is.EqualTo(4));
     }
 
     [Test]
-    public void ChangeFormsOversizeAndNotUnderstoodFields_DoNotCountOnTheServerRecord()
+    public void ChangesAndBrokenVerifiers_DoNotCountOnTheServerRecord()
     {
-        Decide("carol", LoginField.BuildChange("guess", NewPassword, null));
+        Change("carol", "guess");
         Tick(1);
-        Decide("carol", "a\nb");
-        Tick(1);
-        Decide("carol", new string('x', 301));
+        var exchange = TestLogin.Exchange("bob", LoginIntent.SetPassword, LoginMode.Accounts, "wrong-server", NewPassword);
+        var round = gate.Start("bob", LoginIntent.SetPassword, exchange.Start.clientNonce, ServerVerifierOf(ServerPassword),
+            out _)!;
+        var proof = exchange.Answer(round.Challenge)!.Value;
+        proof.newVerifier = [];
+        gate.Decide(round, proof, false);
         Assert.That(Failures(LoginLimiter.ServerRecord), Is.EqualTo(0));
     }
 
@@ -699,7 +882,7 @@ public class LoginGateTest
         Assert.That(gate.Limiter.IsLocked("carol"), Is.True);
         gate.Limiter.Unlock(LoginLimiter.ServerRecord);
         Tick(1);
-        Decide("carol", "guess");
+        Login("carol", "guess");
         Assert.That(Failures(LoginLimiter.ServerRecord), Is.EqualTo(0));
     }
 
@@ -708,12 +891,12 @@ public class LoginGateTest
     {
         LockServerRecord();
         Assert.That(gate.Limiter.IsLocked("dylan"), Is.False);
-        AssertBad(Decide("dylan", ServerPassword));
-        AssertBad(Decide("dylan", LoginField.BuildKey(OtherKey, ServerPassword)));
-        AssertBad(Decide("dylan", Set(ServerPassword)));
-        AssertBad(Decide("bob", ServerPassword));
-        AssertBad(Decide("bob", Set(ServerPassword)));
-        AssertBad(Decide("newbie", ServerPassword));
+        AssertBad(Login("dylan", ServerPassword));
+        AssertBad(Login("dylan", ServerPassword, OtherKey));
+        AssertBad(Claim("dylan"));
+        AssertBad(Login("bob", ServerPassword));
+        AssertBad(Claim("bob"));
+        AssertBad(Login("newbie", ServerPassword));
         Assert.That(Failures("dylan"), Is.EqualTo(3));
         Assert.That(accounts.SetCalls, Is.Empty);
     }
@@ -722,8 +905,8 @@ public class LoginGateTest
     public void ServerRecordLocked_TheRightAccountPasswordIsStillAccepted()
     {
         LockServerRecord();
-        Assert.That(Decide("dylan", DylanPassword).Accepted, Is.True);
-        Assert.That(Decide("carol", LoginField.BuildKey(KnownKey, CarolPassword)).Accepted, Is.True);
+        Assert.That(Login("dylan", DylanPassword).Accepted, Is.True);
+        Assert.That(Login("carol", CarolPassword, KnownKey).Accepted, Is.True);
     }
 
     [Test]
@@ -731,35 +914,36 @@ public class LoginGateTest
     {
         LockServerRecord();
         Tick(60);
-        AssertText(Decide("dylan", ServerPassword), AccountTexts.HasPassword);
-        AssertText(Decide("bob", ServerPassword), AccountTexts.SetupRequired);
-        Assert.That(Decide("bob", Set(ServerPassword)).Accepted, Is.True);
+        AssertText(Login("dylan", ServerPassword), AccountTexts.HasPassword);
+        AssertText(Login("bob", ServerPassword), AccountTexts.SetupRequired);
+        Assert.That(Claim("bob").Accepted, Is.True);
     }
 
     [Test]
-    public void ServerRecord_IsClearedWhenTheServerPasswordChanges()
+    public void AChangedServerVerifier_ClearsTheServerRecord()
     {
         LockServerRecord();
         Assert.That(gate.Limiter.IsLocked(LoginLimiter.ServerRecord), Is.True);
 
-        // The first call with a different server password clears #server before it decides.
-        AssertText(Decide("dylan", "invite-password-789", serverPassword: "invite-password-789"), AccountTexts.HasPassword);
+        // The first start with a different server verifier clears #server before the login is decided.
+        const string next = "invite-password-789";
+        AssertText(Login("dylan", next, serverPassword: next), AccountTexts.HasPassword);
         Assert.That(gate.Limiter.IsLocked(LoginLimiter.ServerRecord), Is.False);
         Assert.That(Failures(LoginLimiter.ServerRecord), Is.EqualTo(0));
 
         // The doubling level restarts too: five guesses with the new server password lock #server for 60 seconds again.
         foreach (var n in new[] { "zed", "yan", "xia", "wes", "val" })
-            Decide(n, "guess", serverPassword: "invite-password-789");
+            Login(n, "guess", serverPassword: next);
         Assert.That(gate.Limiter.IsLocked(LoginLimiter.ServerRecord), Is.True);
         Assert.That(info.Count(l => l == "Setups with the server password are locked for 60 seconds after 5 failed logins."),
             Is.EqualTo(2));
     }
 
     [Test]
-    public void ServerRecord_IsKeptWhileTheServerPasswordStaysTheSame()
+    public void ServerRecord_IsKeptWhileTheServerVerifierStaysTheSame()
     {
         LockServerRecord();
-        AssertBad(Decide("dylan", ServerPassword));
+        AssertBad(Login("dylan", ServerPassword));
         Assert.That(gate.Limiter.IsLocked(LoginLimiter.ServerRecord), Is.True);
     }
 
@@ -768,7 +952,7 @@ public class LoginGateTest
     {
         LockServerRecord();
         Assert.That(gate.Limiter.Unlock(LoginLimiter.ServerRecord), Is.True);
-        AssertText(Decide("dylan", ServerPassword), AccountTexts.HasPassword);
+        AssertText(Login("dylan", ServerPassword), AccountTexts.HasPassword);
     }
 
     [Test]
@@ -787,7 +971,7 @@ public class LoginGateTest
     {
         LockServerRecord();
         var before = Failures("bob");
-        AssertBad(Decide("bob", Set(ServerPassword)));
+        AssertBad(Claim("bob"));
         Assert.That(Failures("bob"), Is.EqualTo(before + 1));
     }
 
@@ -796,19 +980,21 @@ public class LoginGateTest
     {
         Wrong("carol", 5);
         Tick(10);
-        Assert.That(Decide("carol", LoginField.BuildKey(KnownKey, CarolPassword)).Accepted, Is.True);
+        Assert.That(Login("carol", CarolPassword, KnownKey).Accepted, Is.True);
     }
 
     [Test]
-    public void KnownDeviceKey_WrongPasswordsLockOnlyThatKey()
+    public void KnownDeviceKey_WrongPasswordsCountOnTheName_AndTheDeviceStillLogsIn()
     {
+        // Ruling 11: the device key opens only after a correct proof, so a wrong password counts on the name's record.
         var device = "carol/" + DeviceKey.Hash(KnownKey);
-        for (var i = 0; i < 5; i++) AssertBad(Decide("carol", LoginField.BuildKey(KnownKey, "guess")));
+        for (var i = 0; i < 5; i++) AssertBad(Login("carol", "guess", KnownKey));
         Tick(10);
-        AssertText(Decide("carol", LoginField.BuildKey(KnownKey, "guess")), AccountTexts.Locked);
-        Assert.That(gate.Limiter.IsLocked(device), Is.True);
-        Assert.That(Failures("carol"), Is.EqualTo(0));
-        Assert.That(Decide("carol", CarolPassword).Accepted, Is.True);
+        Assert.That(gate.Limiter.IsLocked("carol"), Is.True);
+        Assert.That(gate.Limiter.IsLocked(device), Is.False);
+        Assert.That(Failures(device), Is.EqualTo(0));
+        AssertText(Login("carol", CarolPassword), AccountTexts.Locked);
+        Assert.That(Login("carol", CarolPassword, KnownKey).Accepted, Is.True);
     }
 
     [Test]
@@ -816,20 +1002,20 @@ public class LoginGateTest
     {
         Wrong("carol", 5);
         Tick(10);
-        AssertText(Decide("carol", LoginField.BuildKey(OtherKey, CarolPassword)), AccountTexts.Locked);
+        AssertText(Login("carol", CarolPassword, OtherKey), AccountTexts.Locked);
     }
 
     [Test]
     public void DeviceKey_IsStoredOnlyAfterTheRightPassword()
     {
-        Decide("carol", LoginField.BuildKey(OtherKey, "guess"));
+        Login("carol", "guess", OtherKey);
         Assert.That(accounts.DeviceCalls, Is.Empty);
         Tick(2);
-        Decide("carol", LoginField.BuildKey(OtherKey, CarolPassword));
+        Login("carol", CarolPassword, OtherKey);
         Assert.That(accounts.DeviceCalls.Count, Is.EqualTo(1));
         Tick(2);
-        Decide("bob", Set(ServerPassword, OtherKey));
-        Assert.That(accounts.SetCalls[0].Device, Is.EqualTo(OtherKey));
+        Claim("bob", deviceKey: OtherKey);
+        Assert.That(accounts.SetCalls[0].Device, Is.EqualTo(DeviceKey.Hash(OtherKey)));
     }
 
     [Test]
@@ -838,27 +1024,27 @@ public class LoginGateTest
         foreach (var name in new[] { "carol", "mallory", "bob", "eve", "zed" })
         {
             Tick(2);
-            AssertBad(Decide(name, "guess"));
+            AssertBad(Login(name, "guess"));
         }
     }
 
     [Test]
     public void ChangeForm_ThenTheOldPasswordFails()
     {
-        Assert.That(Decide("carol", LoginField.BuildChange(CarolPassword, NewPassword, null)).Accepted, Is.True);
+        Assert.That(Change("carol", CarolPassword).Accepted, Is.True);
         Tick(2);
-        AssertBad(Decide("carol", CarolPassword));
+        AssertBad(Login("carol", CarolPassword));
         Tick(2);
-        Assert.That(Decide("carol", NewPassword).Accepted, Is.True);
+        Assert.That(Login("carol", NewPassword).Accepted, Is.True);
     }
 
     [Test]
     public void Bootstrap_AdminPasses_PlayerAndFirstLoginGetT10()
     {
-        Assert.That(Decide("dylan", DylanPassword, bootstrap: true).Accepted, Is.True);
-        AssertText(Decide("carol", CarolPassword, bootstrap: true), AccountTexts.SetupAdminsOnly);
-        AssertText(Decide("bob", Set(ServerPassword), bootstrap: true), AccountTexts.SetupAdminsOnly);
-        AssertText(Decide("bob", ServerPassword, bootstrap: true), AccountTexts.SetupAdminsOnly);
+        Assert.That(Login("dylan", DylanPassword, bootstrap: true).Accepted, Is.True);
+        AssertText(Login("carol", CarolPassword, bootstrap: true), AccountTexts.SetupAdminsOnly);
+        AssertText(Claim("bob", bootstrap: true), AccountTexts.SetupAdminsOnly);
+        AssertText(Login("bob", ServerPassword, bootstrap: true), AccountTexts.SetupAdminsOnly);
     }
 
     // Plan M task 6: a listed player who proves their own password during the setup is refused as before, and the
@@ -866,16 +1052,16 @@ public class LoginGateTest
     [Test]
     public void Bootstrap_AListedPlayersRightPassword_IsRefused_WithTheProvedAccount()
     {
-        var d = Decide("carol", CarolPassword, bootstrap: true);
+        var d = Login("carol", CarolPassword, bootstrap: true);
         AssertText(d, AccountTexts.SetupAdminsOnly);
         Assert.That(d.ProvedInSetup?.Key, Is.EqualTo("carol"));
         Assert.That(d.ProvedInSetup!.Name, Is.EqualTo("Carol"));
         Assert.That(d.ProvedInSetup.Admin, Is.False);
         Assert.That(Failures("carol"), Is.EqualTo(0), "a proved password counts no failure");
-        Assert.That(Decide("carol", "guess-password-x", bootstrap: true).ProvedInSetup, Is.Null);
-        Assert.That(Decide("bob", ServerPassword, bootstrap: true).ProvedInSetup, Is.Null);   // server password only
-        Assert.That(Decide("carol", CarolPassword).ProvedInSetup, Is.Null);                   // not in setup
-        Assert.That(Decide("carol", CarolPassword).Accepted, Is.True);
+        Assert.That(Login("carol", "guess-password-x", bootstrap: true).ProvedInSetup, Is.Null);
+        Assert.That(Login("bob", ServerPassword, bootstrap: true).ProvedInSetup, Is.Null);   // server password only
+        Assert.That(Login("carol", CarolPassword).ProvedInSetup, Is.Null);                   // not in setup
+        Assert.That(Login("carol", CarolPassword).Accepted, Is.True);
     }
 
     // Every way to prove the own password is a proof; none of them stores anything during the setup.
@@ -885,14 +1071,13 @@ public class LoginGateTest
     [TestCase("change")]
     public void Bootstrap_EveryFormOfTheOwnPassword_IsAProof_AndStoresNothing(string form)
     {
-        var field = form switch
+        var d = form switch
         {
-            "plain" => CarolPassword,
-            "known key" => LoginField.BuildKey(KnownKey, CarolPassword),
-            "new key" => LoginField.BuildKey(OtherKey, CarolPassword),
-            _ => LoginField.BuildChange(CarolPassword, NewPassword, null)
+            "plain" => Login("carol", CarolPassword, bootstrap: true),
+            "known key" => Login("carol", CarolPassword, KnownKey, bootstrap: true),
+            "new key" => Login("carol", CarolPassword, OtherKey, bootstrap: true),
+            _ => Change("carol", CarolPassword, bootstrap: true)
         };
-        var d = Decide("carol", field, bootstrap: true);
         AssertText(d, AccountTexts.SetupAdminsOnly);
         Assert.That(d.ProvedInSetup?.Key, Is.EqualTo("carol"));
         Assert.That(accounts.DeviceCalls, Is.Empty);
@@ -926,20 +1111,21 @@ public class LoginGateTest
 
         var d = attempt switch
         {
-            "wrong" => Decide("carol", "guess-password-x", bootstrap: true),
-            "server password, no password yet" => Decide("bob", ServerPassword, bootstrap: true),
-            "server password, set form" => Decide("bob", Set(ServerPassword), bootstrap: true),
-            "server password, has a password" => Decide("carol", ServerPassword, bootstrap: true),
-            "unlisted, server password" => Decide("zed", ServerPassword, bootstrap: true),
-            "unlisted, wrong" => Decide("zed", "guess-password-x", bootstrap: true),
-            "banned" => Decide("mallory", MalloryPassword, bootstrap: true),
-            "banned without a password" => Decide("eve", ServerPassword, bootstrap: true),
-            "locked" => Decide("carol", CarolPassword, bootstrap: true),
-            _ => Decide("carol", CarolPassword, bootstrap: true)
+            "wrong" => Login("carol", "guess-password-x", bootstrap: true),
+            "server password, no password yet" => Login("bob", ServerPassword, bootstrap: true),
+            "server password, set form" => Claim("bob", bootstrap: true),
+            "server password, has a password" => Login("carol", ServerPassword, bootstrap: true),
+            "unlisted, server password" => Login("zed", ServerPassword, bootstrap: true),
+            "unlisted, wrong" => Login("zed", "guess-password-x", bootstrap: true),
+            "banned" => Login("mallory", MalloryPassword, bootstrap: true),
+            "banned without a password" => Login("eve", ServerPassword, bootstrap: true),
+            "locked" => Login("carol", CarolPassword, bootstrap: true),
+            _ => Login("carol", CarolPassword, bootstrap: true)
         };
 
         Assert.That(d.Accepted, Is.False);
         Assert.That(d.ProvedInSetup, Is.Null);
+        Assert.That(d.ServerSignature, Is.Null);
         if (attempt == "locked") AssertText(d, AccountTexts.Locked);
         if (attempt == "over budget") AssertText(d, AccountTexts.OverBudget);
         if (attempt == "banned") AssertText(d, AccountTexts.BannedWithReason(null));
@@ -950,54 +1136,57 @@ public class LoginGateTest
     [Test]
     public void Bootstrap_AnAdmin_IsAccepted_AndADemotionDuringTheWrite_ProvesTheCurrentAccount()
     {
-        var admin = Decide("dylan", DylanPassword, bootstrap: true);
+        var admin = Login("dylan", DylanPassword, bootstrap: true);
         Assert.That(admin.Accepted, Is.True);
         Assert.That(admin.ProvedInSetup, Is.Null);
 
         accounts.AfterWrite = k => accounts.Map[k] = accounts.Map[k] with { Admin = false };
-        var d = Decide("dylan", LoginField.BuildKey(OtherKey, DylanPassword), bootstrap: true);
+        var d = Login("dylan", DylanPassword, OtherKey, bootstrap: true);
         AssertText(d, AccountTexts.SetupAdminsOnly);
         Assert.That(d.ProvedInSetup, Is.SameAs(accounts.Map["dylan"]));
         Assert.That(d.ProvedInSetup!.Admin, Is.False);
+        Assert.That(SignatureChecks(d), Is.True);
     }
 
     [Test]
-    public void ADecisionWithAProvedAccount_PrintsNoAccount()
+    public void ADecisionWithAProvedAccount_PrintsNoAccountAndNoSignature()
     {
-        var d = Decide("carol", CarolPassword, bootstrap: true);
+        var d = Login("carol", CarolPassword, bootstrap: true);
         Assert.That(d.ProvedInSetup, Is.Not.Null);
+        Assert.That(d.ServerSignature, Is.Not.Null);
         Assert.That(d.ToString(), Is.EqualTo("LoginDecision { Accepted = False, Reason = , Account = <redacted> }"));
         Assert.That(d.ToString(), Does.Not.Contain("arol"));
         Assert.That(d.ToString(), Does.Not.Contain(carolHash));
+        Assert.That(d.ToString(), Does.Not.Contain(Convert.ToBase64String(d.ServerSignature!)));
     }
 
     [Test]
     public void Texts_AreAccountTexts()
     {
-        AssertText(Decide("mallory", MalloryPassword), AccountTexts.Banned);
+        AssertText(Login("mallory", MalloryPassword), AccountTexts.Banned);
         Add(accounts.Map["mallory"] with { BanReason = "griefing" });
-        AssertText(Decide("mallory", MalloryPassword), AccountTexts.BannedWithReason("griefing"));
-        AssertText(Decide("zed", ServerPassword), AccountTexts.NotListed);
-        AssertText(Decide("carol", ServerPassword), AccountTexts.HasPassword);
-        AssertText(Decide("bob", ServerPassword), AccountTexts.SetupRequired);
+        AssertText(Login("mallory", MalloryPassword), AccountTexts.BannedWithReason("griefing"));
+        AssertText(Login("zed", ServerPassword), AccountTexts.NotListed);
+        AssertText(Login("carol", ServerPassword), AccountTexts.HasPassword);
+        AssertText(Login("bob", ServerPassword), AccountTexts.SetupRequired);
         Tick(10);
-        AssertText(Decide("carol", LoginField.BuildChange(CarolPassword, "x", null)), AccountTexts.PasswordNotAllowed);
+        AssertText(Change("carol", CarolPassword, ServerPassword), AccountTexts.PasswordNotAllowed);
         accounts.Status = SetPasswordStatus.NotStored;
-        AssertText(Decide("bob", Set(ServerPassword)), AccountTexts.SaveFailed);
+        AssertText(Claim("bob"), AccountTexts.SaveFailed);
     }
 
     [Test]
     public void UnlistedName_IsNotNamedInTheLogOrTheEvent()
     {
-        AssertBad(Decide("zed", "guess"));
+        AssertBad(Login("zed", "guess"));
         Assert.That(info, Does.Contain("Login failed for an unlisted name: wrong password."));
         Assert.That(events.Events.Single(e => e.Kind == "login.failed").Text,
             Is.EqualTo("A login as an unlisted name failed."));
         Assert.That(events.Events.Single(e => e.Kind == "login.failed").Player, Is.Null);
-        Decide("carol", "guess");
+        Login("carol", "guess");
         Assert.That(info, Does.Contain("Login failed for carol: wrong password."));
         Assert.That(events.Events.Last(e => e.Kind == "login.failed").Text, Is.EqualTo("A login as carol failed."));
-        AssertText(Decide("zed", ServerPassword), AccountTexts.NotListed);
+        AssertText(Login("zed", ServerPassword), AccountTexts.NotListed);
         Assert.That(info, Does.Contain("Login refused for zed: not on the player list."));
     }
 
@@ -1006,7 +1195,7 @@ public class LoginGateTest
     {
         for (var i = 0; i < 8; i++)
         {
-            Decide("user" + i + "x", "guess");
+            Login("user" + i + "x", "guess");
             gate.Limiter.OnSecond();
         }
 
@@ -1019,7 +1208,7 @@ public class LoginGateTest
     [Test]
     public void RepeatedFailuresOfOneName_AreSummarised()
     {
-        for (var i = 0; i < 3; i++) Decide("zed", "guess");
+        for (var i = 0; i < 3; i++) Login("zed", "guess");
         Assert.That(info.Count(l => l.StartsWith("Login failed for")), Is.EqualTo(1));
         Tick(60);
         Assert.That(info, Does.Contain("Failed logins in the last minute: 3, for 1 names."));
@@ -1028,8 +1217,8 @@ public class LoginGateTest
     [Test]
     public void QuietMinute_LogsNoSummary()
     {
-        Decide("zed", "guess");
-        Decide("bob", "guess");
+        Login("zed", "guess");
+        Login("bob", "guess");
         Assert.That(info.Count(l => l.StartsWith("Login failed for")), Is.EqualTo(2));
         Tick(60);
         Assert.That(info.Any(l => l.StartsWith("Failed logins in the last minute")), Is.False);
@@ -1048,7 +1237,7 @@ public class LoginGateTest
     public void NewDevice_AHandEditThatBansTheAccount_IsT4()
     {
         accounts.AfterWrite = k => accounts.Map[k] = accounts.Map[k] with { Banned = true };
-        var d = Decide("carol", LoginField.BuildKey(OtherKey, CarolPassword));
+        var d = Login("carol", CarolPassword, OtherKey);
         AssertText(d, AccountTexts.BannedWithReason(null));
         Assert.That(info, Does.Contain("Login refused for carol: banned."));
         Assert.That(Failures("carol"), Is.EqualTo(0));
@@ -1058,7 +1247,7 @@ public class LoginGateTest
     public void NewDevice_AHandEditThatRemovesTheAdminFlag_AcceptsWithoutIt()
     {
         accounts.AfterWrite = k => accounts.Map[k] = accounts.Map[k] with { Admin = false };
-        var d = Decide("dylan", LoginField.BuildKey(OtherKey, DylanPassword));
+        var d = Login("dylan", DylanPassword, OtherKey);
         Assert.That(d.Accepted, Is.True);
         Assert.That(d.Account!.Admin, Is.False);
         Assert.That(info, Does.Contain("Login: dylan (verified)."));
@@ -1068,8 +1257,7 @@ public class LoginGateTest
     public void NewDevice_InBootstrap_AHandEditThatRemovesTheAdminFlag_IsT10()
     {
         accounts.AfterWrite = k => accounts.Map[k] = accounts.Map[k] with { Admin = false };
-        AssertText(Decide("dylan", LoginField.BuildKey(OtherKey, DylanPassword), bootstrap: true),
-            AccountTexts.SetupAdminsOnly);
+        AssertText(Login("dylan", DylanPassword, OtherKey, bootstrap: true), AccountTexts.SetupAdminsOnly);
     }
 
     [TestCase("removed")]
@@ -1081,12 +1269,26 @@ public class LoginGateTest
         {
             if (edit == "removed") accounts.Map.Remove(k);
             else if (edit == "reset") accounts.Map[k] = accounts.Map[k] with { Hash = null };
-            else accounts.Map[k] = accounts.Map[k] with { Hash = PasswordHash.Create("another-password-1", Iterations) };
+            else accounts.Map[k] = accounts.Map[k] with { Hash = VerifierText("another-password-1", 4) };
         };
-        AssertBad(Decide("carol", LoginField.BuildKey(OtherKey, CarolPassword)));
+        AssertBad(Login("carol", CarolPassword, OtherKey));
         Assert.That(Failures("carol"), Is.EqualTo(0));
         Assert.That(Failures(LoginLimiter.ServerRecord), Is.EqualTo(0));
         Assert.That(info.Any(l => l.StartsWith("Login: carol")), Is.False);
+    }
+
+    // The account changed between the challenge and the proof: the proof was made for the old verifier and counts as a
+    // wrong password.
+    [Test]
+    public void AHashChangedAfterTheChallenge_FailsTheProof()
+    {
+        var exchange = TestLogin.Exchange("carol", LoginIntent.Login, LoginMode.Accounts, CarolPassword);
+        var round = gate.Start("carol", LoginIntent.Login, exchange.Start.clientNonce, ServerVerifierOf(ServerPassword),
+            out _)!;
+        var proof = exchange.Answer(round.Challenge)!.Value;
+        Add(accounts.Map["carol"] with { Hash = VerifierText("another-password-1", 4) });
+
+        AssertBad(gate.Decide(round, proof, false));
     }
 
     [TestCase("banned")]
@@ -1098,18 +1300,18 @@ public class LoginGateTest
             ? accounts.Map[k] with { Banned = true }
             : accounts.Map[k] with { Admin = false };
         var d = edit == "banned"
-            ? Decide("carol", LoginField.BuildChange(CarolPassword, NewPassword, null))
-            : Decide("dylan", LoginField.BuildChange(DylanPassword, NewPassword, null), bootstrap: true);
+            ? Change("carol", CarolPassword)
+            : Change("dylan", DylanPassword, bootstrap: true);
         AssertText(d, edit == "banned" ? AccountTexts.BannedWithReason(null) : AccountTexts.SetupAdminsOnly);
         Assert.That(Failures(name), Is.EqualTo(0));
         // The player proved the old password, so the new one stays stored whatever the hand edit refused.
-        Assert.That(Pbkdf2Hasher.Instance.Verify(NewPassword, accounts.Map[name].Hash!), Is.True);
+        Assert.That(IsVerifierOf(accounts.Map[name].Hash!, NewPassword), Is.True);
     }
 
     [Test]
     public void LoginEvents_NameTheAccountsSpelling()
     {
-        Decide("carol", "guess");
+        Login("carol", "guess");
         Wrong("carol", 4);
         var failed = events.Events.First(e => e.Kind == "login.failed");
         Assert.That(failed.Player, Is.EqualTo("Carol"));
@@ -1123,57 +1325,49 @@ public class LoginGateTest
     {
         Wrong("carol", 5);
         Tick(60);
-        Decide("carol", "guess");
+        Login("carol", "guess");
         Assert.That(info, Does.Contain("Logins as carol are locked for 120 seconds after 6 failures in a row."));
         Assert.That(info, Does.Contain("Setups with the server password are locked for 120 seconds after 6 failed logins."));
     }
 
     private void Drain()
     {
-        for (var i = 0; i < 10; i++) Decide("zed", "x");
-        AssertText(Decide("zed", "x"), AccountTexts.OverBudget);
+        for (var i = 0; i < 10; i++) Login("zed", "x");
+        AssertText(Login("zed", "x"), AccountTexts.OverBudget);
     }
-
-    private static string KnownKeyLogin(string password) => LoginField.BuildKey(KnownKey, password);
 
     [Test]
     public void AKnownDevice_StillLogsInWhenTheSharedBudgetIsDrained()
     {
         Drain();
-        Assert.That(Decide("carol", KnownKeyLogin(CarolPassword)).Accepted, Is.True);
+        Assert.That(Login("carol", CarolPassword, KnownKey).Accepted, Is.True);
     }
 
     [Test]
     public void AKnownDevice_FallsBackToTheSharedPool_AndGetsT6OnlyWhenBothAreEmpty()
     {
         for (var i = 0; i < LoginLimiter.ReservedTokens + LoginLimiter.BudgetTokens; i++)
-            Assert.That(Decide("carol", KnownKeyLogin(CarolPassword)).Accepted, Is.True, i.ToString());
-        AssertText(Decide("carol", KnownKeyLogin(CarolPassword)), AccountTexts.OverBudget);
+            Assert.That(Login("carol", CarolPassword, KnownKey).Accepted, Is.True, i.ToString());
+        AssertText(Login("carol", CarolPassword, KnownKey), AccountTexts.OverBudget);
     }
 
     [Test]
-    public void AKnownKeyWithAWrongPassword_DrawsOnTheReservedPool_AndCountsOnItsDeviceRecord()
+    public void AKnownKeyWithAWrongPassword_TakesFromTheSharedPool_AndCountsOnTheName()
     {
+        AssertBad(Login("carol", "guess", KnownKey));
+        Assert.That(Failures("carol"), Is.EqualTo(1));
+        Assert.That(Failures("carol/" + DeviceKey.Hash(KnownKey)), Is.EqualTo(0));
         Drain();
-        AssertBad(Decide("carol", KnownKeyLogin("guess")));
-        Assert.That(Failures("carol/" + DeviceKey.Hash(KnownKey)), Is.EqualTo(1));
-        Assert.That(Failures("carol"), Is.EqualTo(0));
+        AssertText(Login("carol", "guess", KnownKey), AccountTexts.OverBudget);
     }
 
     [Test]
     public void AnUnknownKey_AnUnlistedName_AndAPlainLogin_NeverUseTheReservedPool()
     {
         Drain();
-        AssertText(Decide("carol", LoginField.BuildKey(OtherKey, CarolPassword)), AccountTexts.OverBudget);
-        AssertText(Decide("zed", KnownKeyLogin("guess")), AccountTexts.OverBudget);
-        AssertText(Decide("carol", CarolPassword), AccountTexts.OverBudget);
-    }
-
-    [Test]
-    public void AnOversizeField_IsNotParsed_AndTakesFromTheSharedPool()
-    {
-        Drain();
-        AssertText(Decide("carol", LoginField.BuildKey(KnownKey, new string('x', 300))), AccountTexts.OverBudget);
+        AssertText(Login("carol", CarolPassword, OtherKey), AccountTexts.OverBudget);
+        AssertText(Login("zed", "guess", KnownKey), AccountTexts.OverBudget);
+        AssertText(Login("carol", CarolPassword), AccountTexts.OverBudget);
     }
 
     [Test]
@@ -1190,13 +1384,13 @@ public class LoginGateTest
     public void OverBudget_LogsL114OncePerMinute()
     {
         var decisions = new List<LoginDecision>();
-        for (var i = 0; i < 12; i++) decisions.Add(Decide("bob", "guess"));
+        for (var i = 0; i < 12; i++) decisions.Add(Login("bob", "guess"));
         Assert.That(decisions[10].Text, Is.EqualTo(AccountTexts.OverBudget));
         Assert.That(decisions[11].Text, Is.EqualTo(AccountTexts.OverBudget));
         const string line = "Login checks are over budget. Refusing logins unchecked until it refills.";
         Assert.That(info.Count(l => l == line), Is.EqualTo(1));
         Tick(60);
-        for (var i = 0; i < 11; i++) Decide("bob", "guess");
+        for (var i = 0; i < 11; i++) Login("bob", "guess");
         Assert.That(info.Count(l => l == line), Is.EqualTo(2));
     }
 }

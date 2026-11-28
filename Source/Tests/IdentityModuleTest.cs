@@ -65,6 +65,106 @@ public class IdentityModuleTest
         return server;
     }
 
+    [TestCase("[identity]\naccounts = true\n")]
+    [TestCase("[identity]\naccounts = false\n")]
+    public void AfterLoad_LoadsTheSecretBeforeAccounts(string settings)
+    {
+        var server = RunAfterLoad(settings);
+
+        Assert.That(server.loginSecret, Is.Not.Null);
+        Assert.That(File.Exists(dir.File(LoginSecret.FileName)), Is.True);
+    }
+
+    private static string VerifierText(string password) =>
+        ScramVerifier.Create(Pbkdf2Hasher.Instance, password, ScramVerifier.NewSalt(), 50000).Format();
+
+    [Test]
+    public void AfterLoad_RefusesBothKeys()
+    {
+        var text = $"hasPassword = true\npassword = \"correct horse battery\"\npasswordVerifier = \"{VerifierText("other phrase here")}\"\n";
+
+        var e = Assert.Throws<ServerStartException>(() => RunAfterLoad(text))!;
+
+        Assert.That(e.Message, Is.EqualTo(
+            "settings.toml is invalid: settings.toml, passwordVerifier: password and passwordVerifier are both set. The server does not start with a bad settings file."));
+    }
+
+    [Test]
+    public void AfterLoad_LogsThePlainTextLineOnce()
+    {
+        var server = RunAfterLoad("hasPassword = true\npassword = \"correct horse battery\"\n");
+
+        Assert.That(info.Count(l => l == ServerPasswordSetting.PlainTextLine), Is.EqualTo(1));
+        Assert.That(info, Does.Not.Contain(ServerPasswordSetting.WeakLine));
+        Assert.That(server.serverVerifier, Is.Not.Null);
+        Assert.That(server.serverVerifier!.Salt, Is.EqualTo(server.loginSecret!.PlainPasswordSalt()));
+        Assert.That(server.serverVerifier.Iterations, Is.EqualTo(PasswordHash.Iterations));
+    }
+
+    [Test]
+    public void AfterLoad_LogsTheWeakLine()
+    {
+        RunAfterLoad("hasPassword = true\npassword = \"short-pw\"\n");
+
+        Assert.That(info, Does.Contain(ServerPasswordSetting.PlainTextLine));
+        Assert.That(info, Does.Contain(ServerPasswordSetting.WeakLine));
+    }
+
+    [Test]
+    public void AfterLoad_WithAVerifier_LogsNeither()
+    {
+        var text = VerifierText("correct horse battery");
+
+        var server = RunAfterLoad($"hasPassword = true\npasswordVerifier = \"{text}\"\n");
+
+        Assert.That(info, Has.None.Contains("holds the server password in plain text"));
+        Assert.That(info, Does.Not.Contain(ServerPasswordSetting.WeakLine));
+        Assert.That(server.serverVerifier!.Format(), Is.EqualTo(text));
+    }
+
+    [Test]
+    public void AfterLoad_WithoutAPassword_LeavesNoVerifier()
+    {
+        var server = RunAfterLoad("hasPassword = false\n");
+
+        Assert.That(server.serverVerifier, Is.Null);
+    }
+
+    // Fix wave item 1: with accounts off, hasPassword with neither key refuses every login, and the start says so once.
+    [Test]
+    public void AfterLoad_AccountsOff_HasPasswordWithoutAKey_LogsTheLineOnce()
+    {
+        var server = RunAfterLoad("hasPassword = true\n[identity]\naccounts = false\n");
+
+        Assert.That(error.Count(l => l == ServerPasswordSetting.NoKeyLine), Is.EqualTo(1));
+        Assert.That(server.serverVerifier, Is.Null);
+    }
+
+    // With accounts on the same pair means no server password, as in v0.1.0, and logs no line.
+    [Test]
+    public void AfterLoad_AccountsOn_HasPasswordWithoutAKey_LogsNoLine()
+    {
+        var server = RunAfterLoad("hasPassword = true\n[identity]\naccounts = true\n");
+
+        Assert.That(info.Concat(error), Has.None.EqualTo(ServerPasswordSetting.NoKeyLine));
+        Assert.That(server.serverVerifier, Is.Null);
+        Assert.That(server.accounts, Is.Not.Null);
+    }
+
+    [Test]
+    public void WeakLine_KeepsItsText() =>
+        Assert.That(ServerPasswordSetting.WeakLine,
+            Is.EqualTo("The server password is shorter than 12 characters or a common password. Choose a new one."));
+
+    [Test]
+    public void AfterLoad_StopsOnADamagedSecret()
+    {
+        File.WriteAllBytes(dir.File(LoginSecret.FileName), new byte[5]);
+
+        var e = Assert.Throws<ServerStartException>(() => RunAfterLoad("[identity]\naccounts = true\n"))!;
+        Assert.That(e.Message, Is.EqualTo(LoginSecret.DamagedLine));
+    }
+
     [Test]
     public void AccountsOn_AttachesTheRegistry()
     {
@@ -135,30 +235,38 @@ public class IdentityModuleTest
         // Distinct names, so that no name reaches its failure lock.
         var n = 0;
         for (var i = 0; i < LoginLimiter.BudgetTokens; i++)
-            Assert.That(gate.Decide("zed" + n++, "x", null, false).Text, Is.Null);
-        Assert.That(gate.Decide("zed" + n++, "x", null, false).Text, Is.EqualTo(AccountTexts.OverBudget));
+            Assert.That(TestLogin.Decide(gate, "zed" + n++, "x", null, false).Text, Is.Null);
+        Assert.That(TestLogin.Decide(gate, "zed" + n++, "x", null, false).Text, Is.EqualTo(AccountTexts.OverBudget));
 
         server.RaiseEverySecond();
 
-        Assert.That(gate.Decide("zed" + n++, "x", null, false).Text, Is.Null);
-        Assert.That(gate.Decide("zed" + n++, "x", null, false).Text, Is.EqualTo(AccountTexts.OverBudget));
+        Assert.That(TestLogin.Decide(gate, "zed" + n++, "x", null, false).Text, Is.Null);
+        Assert.That(TestLogin.Decide(gate, "zed" + n++, "x", null, false).Text, Is.EqualTo(AccountTexts.OverBudget));
     }
 
     [Test]
-    public void Accounts_UseTheNativeHasher()
+    public void Accounts_UseTheServersLoginSecret()
     {
         WritePlayers(Players("version = 1", "", "[players.bob]", "name = \"Bob\""));
         var server = RunAfterLoad("[identity]\naccounts = true\n");
 
-        Assert.That(server.accounts!.SetPassword("bob", "Bob", "bob has a phrase", null, null),
-            Is.EqualTo(SetPasswordStatus.Stored));
+        var round = server.accounts!.Logins.Start("Bob", Multiplayer.Common.Networking.Packet.LoginIntent.Login,
+            new byte[Scram.NonceBytes], server.serverVerifier, out _)!;
+        var fake = server.loginSecret!.FakeVerifier("bob", server.accounts.IterationCounts);
+        Assert.That(round.Challenge.accountSet!.Value.salt, Is.EqualTo(fake.Salt));
+        Assert.That(round.Challenge.accountSet!.Value.iterations, Is.EqualTo(fake.Iterations));
+    }
 
-        var hash = server.accounts.Find("bob")!.Hash!;
-        Assert.That(PasswordHash.TryParse(hash, out var iterations, out var salt, out var key), Is.True);
-        Assert.That(iterations, Is.EqualTo(300000));
-        var expected = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes("bob has a phrase"), salt, 300000,
-            HashAlgorithmName.SHA256, 32);
-        Assert.That(key, Is.EqualTo(expected));
+    [Test]
+    public void Accounts_ConvertTheOldHashesAtStart()
+    {
+        WritePlayers(OneAccountFile());
+        var server = RunAfterLoad("[identity]\naccounts = true\n");
+
+        Assert.That(server.accounts!.All.Where(a => a.Hash != null).Select(a => a.Hash),
+            Has.All.StartWith(Scram.VerifierPrefix + "$"));
+        Assert.That(File.ReadAllText(Path.Combine(dir.Path, AccountFile.FileName)), Does.Not.Contain("pbkdf2-sha256"));
+        Assert.That(info, Does.Contain("Converted 1 password hashes in players.toml to login verifiers."));
     }
 
     [Test]
@@ -207,9 +315,9 @@ public class IdentityModuleTest
 
         Assert.That(server.accounts!.Count, Is.EqualTo(0));
         var gate = server.accounts.Logins;
-        Assert.That(gate.Decide("alice", "wrong", "invite-password-123", false).Reason,
+        Assert.That(TestLogin.Decide(gate, "alice", "wrong", "invite-password-123", false).Reason,
             Is.EqualTo(MpDisconnectReason.BadGamePassword));
-        Assert.That(gate.Decide("alice", "invite-password-123", "invite-password-123", false).Text,
+        Assert.That(TestLogin.Decide(gate, "alice", "invite-password-123", "invite-password-123", false).Text,
             Is.EqualTo(AccountTexts.NotListed));
     }
 
@@ -227,7 +335,7 @@ public class IdentityModuleTest
     {
         RunAfterLoad("gameName = \"T\"\n");
 
-        Assert.That(Directory.GetFileSystemEntries(dir.Path), Is.Empty);
+        Assert.That(Directory.GetFileSystemEntries(dir.Path).Select(Path.GetFileName), Is.EqualTo(new[] { LoginSecret.FileName }));
     }
 
     private string FactionsPath => Path.Combine(dir.Path, "Saved", "factions.toml");

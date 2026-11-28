@@ -100,9 +100,58 @@ public class ModSetVerbTest
     }
 
     [Test]
-    public void Import_UsesTheWorkshopDefaultWhenNoFolderIsGiven()
+    public void WorkshopFor_IsTheWorkshopFolderOfTheSteamGamesLibrary()
     {
-        ModSetStore.DefaultWorkshop.Should().Be(@"T:\SteamLibrary\steamapps\workshop\content\294100");
+        ModSetStore.WorkshopFor(@"C:\Program Files (x86)\Steam\steamapps\common\RimWorld")
+            .Should().Be(@"C:\Program Files (x86)\Steam\steamapps\workshop\content\294100");
+        ModSetStore.WorkshopFor(@"E:\Games\Steam\steamapps\common\RimWorld\")
+            .Should().Be(@"E:\Games\Steam\steamapps\workshop\content\294100");
+        ModSetStore.WorkshopFor("/games/steam/steamapps/common/RimWorld")
+            .Should().Be("/games/steam/steamapps/workshop/content/294100");
+
+        ModSetStore.WorkshopFor(@"E:\Games\Steam\SteamApps\Common\RimWorld")
+            .Should().Be(@"E:\Games\Steam\SteamApps\workshop\content\294100");
+    }
+
+    [TestCase(@"C:\RimWorld")]
+    [TestCase(@"steamapps\common\RimWorld")]
+    [TestCase(@"E:\Games\RimWorld\Game\RimWorld")]
+    [TestCase(@"E:\Games\Steam\steamapps\other\RimWorld")]
+    [TestCase(@"E:\Games\Steam\library\common\RimWorld")]
+    [TestCase("/games/common/steamapps/RimWorld")]
+    public void WorkshopFor_RefusesAFolderOutsideSteamappsCommon(string steamGame)
+    {
+        var act = () => ModSetStore.WorkshopFor(steamGame);
+
+        act.Should().Throw<ModSetException>().WithMessage("*is not a <Steam library>*give --workshop");
+    }
+
+    // Without --workshop the import reads the Workshop folder of harness.toml's steamGame, or of Steam's own folder.
+    [Test]
+    public void Import_WithoutWorkshop_ReadsTheLibraryOfHarnessTomlsSteamGame()
+    {
+        ModSetVerb.DefaultWorkshop(layout).Should().Be(ModSetStore.WorkshopFor(HarnessConfig.DefaultSteamGame));
+
+        var library = Path.Combine(temp, "library", "steamapps");
+        Directory.Move(workshop, Path.Combine(Directory.CreateDirectory(Path.Combine(library, "workshop", "content"))
+            .FullName, "294100"));
+        File.WriteAllText(layout.ConfigPath, $"steamGame = '{Path.Combine(library, "common", "RimWorld")}'\n");
+
+        var (code, text) = Verb("modset", "import", "listB");
+
+        code.Should().Be(0, text);
+        text.Should().Contain("some.mod: 2 files, sha256 ");
+    }
+
+    [Test]
+    public void Import_WithoutWorkshop_ReportsABadHarnessToml()
+    {
+        File.WriteAllText(layout.ConfigPath, "colour = 1\n");
+
+        var (code, text) = Verb("modset", "import", "listB");
+
+        code.Should().Be(3);
+        text.Should().Contain("harness.toml: unknown key 'colour'");
     }
 
     [TestCase(new[] { "modset" }, "modset needs import or check and one name")]

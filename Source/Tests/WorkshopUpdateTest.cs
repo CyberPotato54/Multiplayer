@@ -11,6 +11,8 @@ public class WorkshopUpdateTest
     [TestCase("0.11.5+abc1234; Mod moved to Steam Workshop: https://x/?id=1", "0.11.5+abc1234")]
     [TestCase("0.11.5+abc1234", "0.11.5+abc1234")]
     [TestCase("<b>0.11.5+abc</b>; hint", "b0.11.5+abc/b")]
+    [TestCase("0.1.0+abc1234\nThis server runs RimWorld 1.7, and your build is for 1.6.", "0.1.0+abc1234")]
+    [TestCase("0.1.0+abc1234; hint\nThis server runs RimWorld 1.7, and your build is for 1.6.", "0.1.0+abc1234")]
     [TestCase("", "")]
     [TestCase(null, "")]
     public void ServerBuildOf_TakesTheCleanedTextBeforeTheHint(string? version, string build) =>
@@ -23,6 +25,12 @@ public class WorkshopUpdateTest
     [TestCase(true, 5705, 5706, false)]
     [TestCase(true, 5706, 5706, false)]
     [TestCase(false, 5707, 5706, false)]
+    // A server of another line is never fixed by updating the mod.
+    [TestCase(true, 175710, 5710, false)]
+    [TestCase(true, 175709, 5710, false)]
+    [TestCase(true, 5710, 175710, false)]
+    // Upstream numbers belong to no line: the rule above applies.
+    [TestCase(true, 57, 50, true)]
     public void OffersUpdate_OnAProtocolRefusal_OnlyWhenTheServerIsNewer(bool workshop, int server, int client, bool offer) =>
         Assert.That(WorkshopUpdate.OffersUpdate(workshop, server, client), Is.EqualTo(offer));
 

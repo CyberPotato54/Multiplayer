@@ -88,7 +88,7 @@ public class ModListLimitTest
     {
         var head = new ClientInitDataPacket
         {
-            rwVersion = "1.6.4633",
+            rwVersion = GameLine.Name + ".4633",
             debugOnlySyncCmds = [],
             hostOnlySyncCmds = [],
             defInfos = [],

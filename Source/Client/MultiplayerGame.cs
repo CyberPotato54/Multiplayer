@@ -130,6 +130,7 @@ namespace Multiplayer.Client
         {
             FactionContext.Clear();
             ThingContext.Clear();
+            WastepackGoodwillOwner.Clear();
         }
 
         public IEnumerable<Session> GetSessions(Map map)

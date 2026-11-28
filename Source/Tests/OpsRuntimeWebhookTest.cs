@@ -56,7 +56,7 @@ public class OpsRuntimeWebhookTest
     public void Started_WithUrl_LogsL309()
     {
         Runtime(UrlToml).Started();
-        Assert.That(info.Snapshot(), Does.Contain("Webhook: json notifications to 127.0.0.1 for 12 event kinds."));
+        Assert.That(info.Snapshot(), Does.Contain("Webhook: json notifications to 127.0.0.1 for 13 event kinds."));
     }
 
     [Test]
@@ -67,7 +67,7 @@ public class OpsRuntimeWebhookTest
         runtime.AfterLoad();
         OpsToml.Apply(server, UrlToml);
         server.events.Raise("settings.reloaded", "Settings reloaded.");
-        Assert.That(info.Snapshot(), Does.Contain("Webhook: json notifications to 127.0.0.1 for 12 event kinds."));
+        Assert.That(info.Snapshot(), Does.Contain("Webhook: json notifications to 127.0.0.1 for 13 event kinds."));
         Assert.That(runtime.Webhook!.Settings.WebhookHost, Is.EqualTo("127.0.0.1"));
     }
 }

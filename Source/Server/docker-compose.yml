@@ -1,11 +1,11 @@
 services:
   rimworld-mp:
     # The release image. Its tag matches the build of the Workshop mod; docs/hosting.md says how to move to a new one.
-    image: ghcr.io/cyberpotato54/multiplayer:0.1.0
+    image: ghcr.io/cyberpotato54/multiplayer:0.1.1
     # Building the image yourself is optional. `docker compose up` pulls the image above and builds only when the pull
     # fails. To build, check out the release tag and pass the release build id, the one line of
     # deploy/release-build.txt, never the hash of your checkout:
-    #   MP_GIT_HASH=$(cat ../../deploy/release-build.txt) docker compose build
+    #   MP_GIT_HASH=$(tr -d '\r\n' < ../../deploy/release-build.txt) docker compose build
     # The server reports that id as its build, and a client with sameBuildOnly (the default) joins only that build.
     # The Dockerfile refuses a build without it. The context is Source/; Source/.dockerignore keeps Server/data out.
     build:

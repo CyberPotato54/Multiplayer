@@ -35,16 +35,33 @@ public class ProtocolNumberTest
     // Server_PlannedModList (53) and Client_PlannedModIds (54) are added, and Server_JoinData gains listVerified, the
     // pinned list's verified flag. A client of 5708 would ignore the command, enforce nothing, fire queued incidents in
     // other ticks, and misread the join data.
+    // 5710: the login proves the password with a challenge and proof instead of sending it: Client_LoginStart (55),
+    // Server_LoginChallenge (56), Client_LoginProof (57) and Server_LoginResult (58) are added, Client_Username carries
+    // the name only, and Client_BootstrapSettings carries passwordVerifier instead of password. A client of 5709 would
+    // send its password in Client_Username. The DLC work of v0.1.1 routes the world's queued map incidents to their
+    // colony, spreads the world's queued Anomaly incidents over the colonies, drops piled-up and orphaned entries,
+    // saves incidentQueueClocks as 2, adds the debug-only sync method HarbingerCheckDebug.CheckNow, sends wastepack
+    // goodwill to the dumping colony, forbids ejected books and apparel and keeps the custom xenotype list equal on
+    // every PC.
     [Test]
     public void Protocol_IsTheForkNumber()
     {
-        Assert.That(MpVersion.Protocol, Is.EqualTo(5709));
+        Assert.That(MpVersion.Protocol - GameLine.ProtocolOffset, Is.EqualTo(5710));
     }
 
     [Test]
     public void Protocol_IsUpstreamTimes100PlusARevision()
     {
-        Assert.That(MpVersion.Protocol / 100, Is.EqualTo(57));
-        Assert.That(MpVersion.Protocol % 100, Is.GreaterThanOrEqualTo(1));
+        Assert.That((MpVersion.Protocol - GameLine.ProtocolOffset) / 100, Is.EqualTo(57));
+        Assert.That((MpVersion.Protocol - GameLine.ProtocolOffset) % 100, Is.GreaterThanOrEqualTo(1));
+    }
+
+    [Test]
+    public void Protocol_OnThe16Line_IsTheForkNumberItself()
+    {
+        Assert.That(GameLine.Name, Is.EqualTo("1.6"));
+        Assert.That(GameLine.ProtocolOffset, Is.EqualTo(0));
+        Assert.That(MpVersion.Protocol, Is.LessThan(10000));
+        Assert.That(GameLines.LineOf(MpVersion.Protocol), Is.EqualTo("1.6"));
     }
 }

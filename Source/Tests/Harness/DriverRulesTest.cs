@@ -15,7 +15,7 @@ public class DriverRulesTest
     private static readonly string[] GameNamespaces =
         { "Verse", "RimWorld", "Multiplayer.Client", "Multiplayer.Common", "Multiplayer.API" };
 
-    private static string FindRepositoryRoot()
+    internal static string FindRepositoryRoot()
     {
         var dir = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
         while (dir != null && !File.Exists(Path.Combine(dir.FullName, "Source", "Multiplayer.sln")))
@@ -312,6 +312,70 @@ public class DriverRulesTest
         verbs.Should().Contain("Forge.Order(runner, \"forge-pilot\", args, JobDefOf.PilotConsole")
             .And.Contain("Forge.Order(runner, \"forge-activate\", args, JobDefOf.ActivateMonolith")
             .And.Contain("pawn.jobs.TryTakeOrderedJob(JobMaker.MakeJob(def, target), JobTag.Misc)");
+    }
+
+    // The read key history-letters counts the letters of the History view through Mp.HistoryView, the enumeration
+    // expect-news view reads, and walks the archive no other way.
+    [Test]
+    public void HistoryLetters_CountsTheHistoryViewsLetters()
+    {
+        var root = FindRepositoryRoot();
+        var verbs = File.ReadAllText(Path.Combine(root, "Source", "HarnessDriver", "DevActionVerbs.cs")).Replace("\r\n", "\n");
+        var news = File.ReadAllText(Path.Combine(root, "Source", "HarnessDriver", "WorldNewsVerbs.cs"));
+        var start = verbs.IndexOf("case \"history-letters\":", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0);
+        // The case runs to the next case of the read switch.
+        var end = verbs.IndexOf("                case \"", start + 1, StringComparison.Ordinal);
+        var body = verbs.Substring(start, end - start);
+        body.Should().Contain("Mp.HistoryView()").And.Contain("WorldNewsDigest.NewsFactsOf(")
+            .And.NotContain("ArchivablesListForReading").And.NotContain("Find.Archive");
+        news.Should().Contain("foreach (var item in Mp.HistoryView())");
+    }
+
+    // The read key growth-option (R-BIO2) asks the child's session for the colonist bar's window option, the call
+    // BIO-2 gates, for an entry on the session's map.
+    [Test]
+    public void GrowthOption_AsksTheSessionForTheColonistBarsWindowOption()
+    {
+        var root = FindRepositoryRoot();
+        var mp = File.ReadAllText(Path.Combine(root, "Source", "HarnessDriver", "Mp.cs")).Replace("\r\n", "\n");
+        var verbs = File.ReadAllText(Path.Combine(root, "Source", "HarnessDriver", "DevActionVerbs.cs"));
+        verbs.Should().Contain("return Mp.GrowthWindowOption(FindAnyThing(Int(subject)) as Pawn);");
+        mp.Should().Contain("growth.GetBlockingWindowOptions(new ColonistBar.Entry(pawn, growth.Map, 0)) == null");
+    }
+
+    // The read key archive-letters (R-MONO2) counts a letter def in one faction's archive as this PC holds it,
+    // through Mp.FactionArchive, the archive expect-archive reads, so B can read A's reveal letter.
+    [Test]
+    public void ArchiveLetters_CountsTheFactionArchivesLetters()
+    {
+        var verbs = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "Source", "HarnessDriver", "DevActionVerbs.cs"))
+            .Replace("\r\n", "\n");
+        var start = verbs.IndexOf("case \"archive-letters\":", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0);
+        var end = verbs.IndexOf("                case \"", start + 1, StringComparison.Ordinal);
+        var body = verbs.Substring(start, end - start);
+        body.Should().Contain("DlcChecks.ParseIdDef(key, subject)").And.Contain("Mp.FactionArchive(factionId)")
+            .And.Contain("ArchiveKind.Letter").And.Contain("facts.LetterDef == letterDef")
+            .And.NotContain("Mp.HistoryView()");
+    }
+
+    // R-MONO3: thing-count reads the map by its uniqueID and counts the def's spawned things in the map's lister, so
+    // the gate counts once it emerged and the spawner before it (another def) never counts.
+    [Test]
+    public void ThingCount_CountsTheDefsSpawnedThingsOnTheMap()
+    {
+        var verbs = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "Source", "HarnessDriver", "DevActionVerbs.cs"))
+            .Replace("\r\n", "\n");
+        var start = verbs.IndexOf("case \"thing-count\":", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0);
+        // thing-count is the last case of the read switch: its body ends at the default.
+        var end = verbs.IndexOf("                default:", start + 1, StringComparison.Ordinal);
+        end.Should().BeGreaterThan(start);
+        var body = verbs.Substring(start, end - start);
+        body.Should().Contain("DlcChecks.ParseIdDef(key, subject)").And.Contain("m.uniqueID == mapId")
+            .And.Contain("map.listerThings.ThingsOfDef(def)").And.Contain("thing.Spawned")
+            .And.Contain("return \"none\";");
     }
 
     // I-4: save-menu (Mp.SaveFromMenu) binds SaveGameWindow.Accept by name with reflection: Accept(bool) first, else

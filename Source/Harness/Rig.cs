@@ -36,11 +36,12 @@ public sealed record RigContext(RunLayout Layout, HarnessConfig Config, IProcess
 /// Build: the sha the run must find installed (--build); Exclusive: the run takes the exclusive slot (--exclusive).
 /// Create: the creation options of second-colony (--scenario, --ideo, --structure, --cancel-first).
 /// ServerAutosaveMinutes: the server's [history] autosaveMinutes (--server-autosave, item 8a); 0 writes no such key.
+/// CultureB: the culture instance B starts under (--culture-b, game argument -mpculture); null leaves the game as it is.
 public sealed record RunRequest(string Scenario, string Seed, int Ticks, int Speed, StandaloneDesyncCheck Mode,
     LaunchMode ModeA, LaunchMode ModeB, bool Password, int Sample = 600, bool Digest = true,
     string OutSeed = "two-colony", int Checkpoints = 0, string? DevMode = null, bool DebugMode = false,
     SoloOptions? Solo = null, string? Build = null, bool Exclusive = false, string? ModSet = null,
-    CreateFactionArgs? Create = null, int ServerAutosaveMinutes = 0);
+    CreateFactionArgs? Create = null, int ServerAutosaveMinutes = 0, string? CultureB = null);
 
 /// The rig (spec 3.3, steps 1 to 6, and 3.7): one server and two instances for a scenario, then the verdict.
 /// It never blocks: every wait is a loop of non-blocking reads and Clock.Sleep(Loop).
@@ -539,6 +540,7 @@ public sealed class Rig(RigContext ctx)
             $"sampleB={SampleText(plan.PlanB)}",
             $"prepatcher={prepatcher}",
         };
+        if (request.CultureB != null) lines.Add($"cultureB={request.CultureB}");
         if (modSet != null) lines.AddRange(modSet.RunLines(request.ModeA, request.ModeB));
         lines.Add($"started={runStart.ToString("O", CultureInfo.InvariantCulture)}");
         File.WriteAllText(RunTxt, string.Join("\n", lines) + "\n", new UTF8Encoding(false));
@@ -559,13 +561,27 @@ public sealed class Rig(RigContext ctx)
                 plan.ClientSaveOnQuit);
             File.WriteAllText(Path.Combine(harnessDir, "plan.txt"), PlanText.Format(rolePlan), new UTF8Encoding(false));
             File.WriteAllText(Path.Combine(harnessDir, "signals.txt"), "");
+            WriteKnownPatterns(harnessDir, role.Mode);
             role.LatestPlan = rolePlan;
             role.DigestTail = rolePlan.DigestPath == null ? null : new LogTail(rolePlan.DigestPath);
             role.Spec = new InstanceSpec(role.Role, dataDir, role.Username, $"127.0.0.1:{port}",
-                Path.Combine(harnessDir, "plan.txt"), role.Mode);
+                Path.Combine(harnessDir, "plan.txt"), role.Mode, ExtraArgsFor(request, role.Role));
         }
 
         pids = new PidFile(Path.Combine(runDir, "pids"));
+    }
+
+    /// The extra game arguments of a role: instance B gets -mpculture=&lt;name&gt; under --culture-b, A none.
+    public static IReadOnlyList<string>? ExtraArgsFor(RunRequest request, string role) =>
+        role == "b" && request.CultureB != null ? ["-mpculture=" + request.CultureB] : null;
+
+    // The known errors of the instance's mode beside its plan, for expect-no-error unknown (KnownErrorLines). A process
+    // the rig restarts reads the same folder, so the file serves every plan of the role.
+    private void WriteKnownPatterns(string harnessDir, LaunchMode mode)
+    {
+        var scope = mode == LaunchMode.Windowed ? ErrorScope.Windowed : ErrorScope.Batch;
+        File.WriteAllText(Path.Combine(harnessDir, KnownErrorLines.FileName),
+            KnownErrorLines.Format(ctx.Known.PatternsFor(scope)), new UTF8Encoding(false));
     }
 
     // 5 and 6.

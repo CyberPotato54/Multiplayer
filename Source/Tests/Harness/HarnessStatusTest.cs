@@ -59,7 +59,7 @@ public class HarnessStatusTest
 
         code.Should().Be(0);
         text.Should().Contain("limits: maxInstances=2 priority=BelowNormal affinity=0 maxMinutes=15 ownerWindow=none " +
-                              "busyProcesses=artemis\n")
+                              "busyProcesses=none\n")
             .And.NotContain("concurrentRuns").And.NotContain("slots:").And.NotContain("registry session:");
         Directory.Exists(layout.LocksDir).Should().BeFalse();
     }
@@ -71,7 +71,7 @@ public class HarnessStatusTest
 
         var (_, free) = Status();
 
-        free.Should().Contain("busyProcesses=artemis concurrentRuns=2\n")
+        free.Should().Contain("busyProcesses=none concurrentRuns=2\n")
             .And.Contain("slots: exclusive free; batch1 free; batch2 free\n")
             .And.Contain("registry session: none\n");
 

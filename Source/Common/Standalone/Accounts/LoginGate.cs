@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Multiplayer.Common.Networking.Packet;
 
 namespace Multiplayer.Common;
 
@@ -14,41 +15,48 @@ public sealed record LoginDecision(Account? Account, MpDisconnectReason? Reason,
     /// </summary>
     public Account? ProvedInSetup { get; init; }
 
-    // The generated ToString would print the account, with its hash.
+    /// <summary>
+    /// The signature of the Server_LoginResult: the server's proof that it holds the verifier the login was proved
+    /// with. Set on acceptance and on a ProvedInSetup refusal, null on every other decision.
+    /// </summary>
+    public byte[]? ServerSignature { get; init; }
+
+    // The generated ToString would print the account, with its hash, and the signature.
     public override string ToString() =>
         $"LoginDecision {{ Accepted = {Accepted}, Reason = {Reason}, Account = <redacted> }}";
 }
 
 /// <summary>
-/// Decides each login of a standalone server with accounts: one password derivation per attempt, whatever the answer,
-/// and limits on the name and on the device key.
+/// Decides each login of a standalone server with accounts from a challenge and a proof: Start makes the challenge,
+/// Decide checks the proof. Neither derives a password, so every attempt costs a few hashes whatever the answer. The
+/// limits on the name, the device key and the server password stay as before.
 /// </summary>
 public sealed class LoginGate
 {
-    public const int MaxFieldLength = 300;
     public const int LinesPerMinute = 5;
     private const int SecondsPerMinute = 60;
     private const string UnlistedName = "an unlisted name";
 
     private readonly MultiplayerServer server;
     private readonly IAccountTable accounts;
-    private readonly ICredentialHasher hasher;
+    private readonly LoginSecret secret;
 
     private int secondsInMinute;
     private int linesThisMinute;
     private bool overBudgetLogged;
     private bool unloggedAttempt;
     private int failedAttempts;
-    private bool serverPasswordKnown;
-    private string? lastServerPassword;
+    private bool serverVerifierKnown;
+    private string? lastServerVerifier;
     private readonly HashSet<string> failedNames = new(StringComparer.Ordinal);
     private readonly HashSet<string> namesWithALine = new(StringComparer.Ordinal);
 
-    public LoginGate(MultiplayerServer server, IAccountTable accounts, ICredentialHasher hasher)
+    /// <param name="secret">The server's login secret: a name without a verifier gets a fake one made with it.</param>
+    public LoginGate(MultiplayerServer server, IAccountTable accounts, LoginSecret secret)
     {
         this.server = server;
         this.accounts = accounts;
-        this.hasher = hasher;
+        this.secret = secret;
         Limiter = new LoginLimiter(key =>
         {
             var slash = key.IndexOf('/');
@@ -58,36 +66,70 @@ public sealed class LoginGate
 
     public LoginLimiter Limiter { get; }
 
+    /// <summary>The iteration count of a new verifier. Tests lower it; the game uses PasswordHash.Iterations.</summary>
+    internal int NewIterations { get; set; } = PasswordHash.Iterations;
+
     /// <summary>
-    /// <paramref name="serverPassword"/> is the server's configured value at the time of the call, null when there is
-    /// none. A change between two calls clears #server, so a caller passes nothing else. <paramref name="source"/> is
-    /// the connection's source address, for the per-source share of the budget, or null.
+    /// The challenge for a login, or null with the refusal when the name breaks the rules. name is the name as the
+    /// client sent it; the account is looked up by its key. A name without a verifier, listed or not, gets a fake
+    /// verifier from the secret, the same for every call, so the challenge does not tell the names apart.
+    /// <paramref name="serverVerifier"/> is the server's verifier at the time of the call, null when there is none. A
+    /// change between two calls clears #server, so a caller passes nothing else. The caller refuses a client nonce of
+    /// another length than 24 bytes before this.
     /// </summary>
-    public LoginDecision Decide(string name, string? password, string? serverPassword, bool bootstrap,
-        string? source = null)
+    public LoginRound? Start(string name, LoginIntent intent, byte[] clientNonce, ScramVerifier? serverVerifier,
+        out LoginDecision? refusal)
     {
         // A new server password clears #server (review 7, I4). Only the owner changes it, so a guesser cannot cause
         // this. No proof clears #server (ruling A33a).
-        if (serverPasswordKnown && !string.Equals(lastServerPassword, serverPassword, StringComparison.Ordinal))
+        var verifierText = serverVerifier?.Format();
+        if (serverVerifierKnown && !string.Equals(lastServerVerifier, verifierText, StringComparison.Ordinal))
             Limiter.RecordSuccess(LoginLimiter.ServerRecord);
-        serverPasswordKnown = true;
-        lastServerPassword = serverPassword;
+        serverVerifierKnown = true;
+        lastServerVerifier = verifierText;
 
+        refusal = null;
         if (name.Length < MultiplayerServer.MinUsernameLength || name.Length > MultiplayerServer.MaxUsernameLength)
-            return new LoginDecision(null, MpDisconnectReason.UsernameLength, null);
-        if (!Account.NamePattern.IsMatch(name))
-            return new LoginDecision(null, MpDisconnectReason.UsernameChars, null);
+            refusal = new LoginDecision(null, MpDisconnectReason.UsernameLength, null);
+        else if (!Account.NamePattern.IsMatch(name))
+            refusal = new LoginDecision(null, MpDisconnectReason.UsernameChars, null);
+        if (refusal != null) return null;
 
         var key = name.ToLowerInvariant();
-        var field = password ?? "";
         var account = accounts.Find(key);
+        var accountVerifier = StoredVerifier(account) ?? secret.FakeVerifier(key, accounts.IterationCounts);
+        return LoginRound.Begin(name, intent, clientNonce, accountVerifier, serverVerifier,
+            newIterations: NewIterations);
+    }
 
-        // A field of 300 characters or fewer is parsed before the budget, so that a login with a device key that the
-        // account holds can draw on the reserved pool (ruling A33b). The key's hash is computed for every key-bearing
-        // field, so a listed and an unlisted name cost the same here. A longer field is not parsed.
-        var oversize = field.Length > MaxFieldLength;
-        var parsed = oversize ? new LoginField(LoginFieldKind.NotUnderstood, "", "", "", null) : LoginField.Parse(field);
-        var deviceHash = parsed.DeviceKey != null ? DeviceKey.Hash(parsed.DeviceKey) : null;
+    /// <summary>
+    /// The decision on the proof that answers round's challenge. <paramref name="source"/> is the connection's source
+    /// address, for the per-source share of the budget, or null.
+    /// </summary>
+    public LoginDecision Decide(LoginRound round, ClientLoginProofPacket proof, bool bootstrap, string? source = null)
+    {
+        var name = round.Name;
+        var key = name.ToLowerInvariant();
+        var intent = round.Intent;
+
+        // A new verifier of another length is refused before any proof, so it counts no guess (P17).
+        if (!round.HasNewVerifierLength(proof))
+            return Refuse(name, key, "the new password breaks the rules", AccountTexts.PasswordNotAllowed);
+
+        var account = accounts.Find(key);
+        // The account's proof holds only against the verifier the challenge was made from. A hash changed since then
+        // fails it.
+        var stored = StoredVerifier(account);
+        var accountCurrent = stored != null && round.Account != null
+            && string.Equals(stored.Format(), round.Account.Format(), StringComparison.Ordinal);
+        var accountKey = Array.Empty<byte>();
+        var accountOk = accountCurrent && round.CheckAccountProof(proof, out accountKey);
+        var serverProofOk = round.CheckServerProof(proof, out var serverKey);
+
+        // The device key opens only with the client key of the proof the game made first, and only when that proof
+        // holds, so a wrong password never names a device (ruling 11).
+        var primaryKey = intent == LoginIntent.SetPassword ? serverProofOk ? serverKey : null : accountOk ? accountKey : null;
+        var deviceHash = primaryKey != null ? round.OpenDevice(proof, primaryKey) : null;
         var knownDevice = deviceHash != null && account != null && account.Devices.Contains(deviceHash);
 
         if (!Limiter.TryTakeDerivation(knownDevice, source))
@@ -101,95 +143,87 @@ public sealed class LoginGate
             return Text(AccountTexts.OverBudget);
         }
 
-        if (oversize) return Fail(name, key, key, account, false);
-
         var recordKey = knownDevice ? key + "/" + deviceHash : key;
-        var understood = parsed.Kind != LoginFieldKind.NotUnderstood;
-        var proof = understood ? parsed.Proof : "";
         var locked = Limiter.IsLocked(recordKey);
-        var highest = accounts.HighestIterations;
         // The server password's answers are given only while neither the record that applies nor the server record
         // is locked (ruling A33a). A locked record turns them into the plain failure.
         var serverOpen = !locked && !Limiter.IsLocked(LoginLimiter.ServerRecord);
-        var serverMatch = serverOpen && understood && parsed.Kind != LoginFieldKind.Change
-            && !string.IsNullOrEmpty(serverPassword) && PasswordHash.FixedTimeEquals(parsed.ServerProof, serverPassword!);
-        // A wrong Plain, Key or Set field is a guess at the server password as well as at the account's.
-        var guess = parsed.Kind is LoginFieldKind.Plain or LoginFieldKind.Key or LoginFieldKind.Set;
+        var serverMatch = serverOpen && intent != LoginIntent.ChangePassword && serverProofOk;
+        // A wrong Login or SetPassword is a guess at the server password as well as at the account's.
+        var guess = intent is LoginIntent.Login or LoginIntent.SetPassword;
 
         if (account?.Hash != null)
         {
-            if (parsed.Kind == LoginFieldKind.Set)
+            if (intent == LoginIntent.SetPassword)
             {
-                hasher.Verify(proof, PasswordHash.DummyHash(highest));
                 if (serverMatch) return Refuse(name, key, "the name has a password already", AccountTexts.HasPassword);
                 return Fail(name, key, recordKey, account, guess);
             }
 
-            var hash = locked ? PasswordHash.DummyHash(highest) : account.Hash;
-            var verified = hasher.Verify(proof, hash);
-            var count = PasswordHash.IterationsOf(hash);
-            if (count < highest) hasher.Spend(highest - count);
-            var match = understood && !locked && verified;
-
-            if (match)
+            if (accountOk && !locked)
             {
+                var signature = round.Signature(round.Account!, proof);
                 if (account.Banned)
                     return Refuse(name, key, "banned", AccountTexts.BannedWithReason(account.BanReason));
-                // The player proved the account's own password: the join sends them the planned mod list before this
-                // refusal (plan M deviation 2).
+                // The player proved the account's own password: the join sends them the result and the planned mod
+                // list before this refusal (plan M deviation 2).
                 if (bootstrap && !account.Admin)
                     return Refuse(name, key, "setup allows admins only", AccountTexts.SetupAdminsOnly)
-                        with { ProvedInSetup = account };
+                        with { ProvedInSetup = account, ServerSignature = signature };
 
-                if (parsed.Kind == LoginFieldKind.Change)
+                if (intent == LoginIntent.ChangePassword)
                 {
-                    if (PasswordRules.Check(parsed.NewPassword, name, serverPassword) != PasswordCheck.Ok)
+                    // The new password may not be the server password; the game checks the other rules.
+                    var verifier = round.OpenNewVerifier(proof, accountKey);
+                    if (verifier == null || round.CheckNewServerProof(proof))
                         return Refuse(name, key, "the new password breaks the rules", AccountTexts.PasswordNotAllowed);
-                    var status = accounts.SetPassword(key, name, parsed.NewPassword, account.Hash, parsed.DeviceKey);
-                    var stored = status == SetPasswordStatus.Stored ? accounts.Find(key) : null;
-                    if (stored == null) return Text(AccountTexts.SaveFailed);
+                    var status = accounts.SetPassword(key, name, verifier.Format(), account.Hash, deviceHash);
+                    var changed = status == SetPasswordStatus.Stored ? accounts.Find(key) : null;
+                    if (changed == null) return Text(AccountTexts.SaveFailed);
                     // The new password stays stored: the player proved the old one. A hand edit that landed during
                     // the write is checked again here.
-                    return AcceptCurrent(name, key, recordKey, stored, bootstrap);
+                    return AcceptCurrent(name, key, recordKey, changed, bootstrap, signature);
                 }
 
-                if (parsed.DeviceKey != null && recordKey == key)
+                if (deviceHash != null && recordKey == key)
                 {
-                    accounts.AddDevice(key, parsed.DeviceKey, account.Hash);
+                    accounts.AddDevice(key, deviceHash, account.Hash);
                     // The write re-read players.toml and may have applied a hand edit (review 6 M4). The account
                     // is read again. The registry logged the edit as L124, so a changed hash or a missing account adds no
                     // count and no line here.
                     var current = accounts.Find(key);
                     if (current?.Hash == null || !string.Equals(current.Hash, account.Hash, StringComparison.Ordinal))
                         return new LoginDecision(null, MpDisconnectReason.BadGamePassword, null);
-                    return AcceptCurrent(name, key, recordKey, current, bootstrap);
+                    return AcceptCurrent(name, key, recordKey, current, bootstrap, signature);
                 }
 
-                return Accept(name, recordKey, account);
+                return Accept(name, recordKey, account, signature);
             }
 
-            // A key form counts as a plain password here (spec 3.4): the fork's client sends every login to a marked
-            // server as a key form.
-            if ((parsed.Kind == LoginFieldKind.Plain || parsed.Kind == LoginFieldKind.Key) && serverMatch)
-                return Refuse(name, key, "the name has a password already", AccountTexts.HasPassword);
+            if (serverMatch) return Refuse(name, key, "the name has a password already", AccountTexts.HasPassword);
             return Fail(name, key, recordKey, account, guess);
         }
 
-        hasher.Verify(proof, PasswordHash.DummyHash(highest));
         if (!serverMatch) return Fail(name, key, recordKey, account, guess);
 
         if (bootstrap) return Refuse(name, key, "setup allows admins only", AccountTexts.SetupAdminsOnly);
         if (account == null) return Refuse(name, key, "not on the player list", AccountTexts.NotListed);
         if (account.Banned) return Refuse(name, key, "banned", AccountTexts.BannedWithReason(account.BanReason));
-        if (parsed.Kind != LoginFieldKind.Set) return Text(AccountTexts.SetupRequired);
+        if (intent != LoginIntent.SetPassword) return Text(AccountTexts.SetupRequired);
 
-        if (PasswordRules.Check(parsed.NewPassword, name, serverPassword) != PasswordCheck.Ok)
+        var first = round.OpenNewVerifier(proof, serverKey);
+        if (first == null)
             return Refuse(name, key, "the new password breaks the rules", AccountTexts.PasswordNotAllowed);
-        var first = accounts.SetPassword(key, name, parsed.NewPassword, null, parsed.DeviceKey);
-        var claimed = first == SetPasswordStatus.Stored ? accounts.Find(key) : null;
+        var claimStatus = accounts.SetPassword(key, name, first.Format(), null, deviceHash);
+        var claimed = claimStatus == SetPasswordStatus.Stored ? accounts.Find(key) : null;
         if (claimed == null) return Text(AccountTexts.SaveFailed);
-        return Accept(name, key, claimed);
+        return Accept(name, key, claimed, round.Signature(round.Server!, proof));
     }
+
+    // The account's stored hash as a verifier, in either stored form (P4), or null when it has none or it does not
+    // parse.
+    private static ScramVerifier? StoredVerifier(Account? account) =>
+        account?.Hash != null && ScramVerifier.TryFromStored(account.Hash, out var verifier) ? verifier : null;
 
     public void OnSecond()
     {
@@ -209,23 +243,24 @@ public sealed class LoginGate
 
     private static LoginDecision Text(string text) => new(null, null, text);
 
-    private LoginDecision Accept(string name, string recordKey, Account account)
+    private LoginDecision Accept(string name, string recordKey, Account account, byte[] signature)
     {
         Limiter.RecordSuccess(recordKey);
         ServerLog.Log($"Login: {name} (verified{(account.Admin ? ", admin" : "")}).");
-        return new LoginDecision(account, null, null);
+        return new LoginDecision(account, null, null) { ServerSignature = signature };
     }
 
     // The two checks that a login repeats on an account read after a write: banned, and an account without the admin
     // flag during the setup. The second proved the password, so it names the account as read.
-    private LoginDecision AcceptCurrent(string name, string key, string recordKey, Account current, bool bootstrap)
+    private LoginDecision AcceptCurrent(string name, string key, string recordKey, Account current, bool bootstrap,
+        byte[] signature)
     {
         if (current.Banned)
             return Refuse(name, key, "banned", AccountTexts.BannedWithReason(current.BanReason));
         if (bootstrap && !current.Admin)
             return Refuse(name, key, "setup allows admins only", AccountTexts.SetupAdminsOnly)
-                with { ProvedInSetup = current };
-        return Accept(name, recordKey, current);
+                with { ProvedInSetup = current, ServerSignature = signature };
+        return Accept(name, recordKey, current, signature);
     }
 
     private bool TakeLine()
@@ -250,7 +285,7 @@ public sealed class LoginGate
     }
 
     // A wrong password, or a refused attempt while the record is locked. A lock changes nothing about the record.
-    // A guess (a wrong Plain, Key or Set field) also counts on the server record, on any account and any record.
+    // A guess (a wrong Login or SetPassword) also counts on the server record, on any account and any record.
     private LoginDecision Fail(string name, string key, string recordKey, Account? account, bool guess)
     {
         Count(key);

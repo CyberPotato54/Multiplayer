@@ -105,6 +105,41 @@ public class RunCommandRefusalsTest
         text.Should().Contain("--server-autosave applies to rig scenarios");
     }
 
+    // --culture-b <name> starts instance B under another culture (the rig's culture rows).
+    [Test]
+    public void Run_KnowsCultureB()
+    {
+        var (code, text) = Run("run", "pair-run", "--culture-b", "de-DE");
+
+        code.Should().NotBe(0);
+        text.Should().NotContain("unknown flag").And.NotContain("usage:").And.NotContain("--culture-b");
+        RequestOf("run", "pair-run", "--culture-b", "de-DE").CultureB.Should().Be("de-DE");
+        RequestOf("run", "pair-run").CultureB.Should().BeNull();
+    }
+
+    [TestCase("hosted")]
+    [TestCase("replay-twice")]
+    public void CultureB_AppliesToRigScenarios(string scenario)
+    {
+        var (code, text) = Run("run", scenario, "--culture-b", "de-DE");
+
+        code.Should().Be(3);
+        text.Should().Contain("--culture-b applies to rig scenarios");
+    }
+
+    [Test]
+    public void CultureB_NeedsAKnownCulture()
+    {
+        // The premise: the name is not one of the cultures the runtime lists, whatever ICU does with unknown names.
+        System.Globalization.CultureInfo.GetCultures(System.Globalization.CultureTypes.AllCultures)
+            .Select(c => c.Name).Should().NotContain("xx-NOPE");
+
+        var (code, text) = Run("run", "pair-run", "--culture-b", "xx-NOPE");
+
+        code.Should().Be(3);
+        text.Should().Contain("--culture-b needs a culture name such as de-DE");
+    }
+
     // hosted and replay-twice do not read --build, so they refuse it instead of running another build in silence.
     [TestCase("hosted")]
     [TestCase("replay-twice")]
@@ -351,6 +386,20 @@ public class RunCommandRefusalsTest
         request.ModeB.Should().Be(LaunchMode.Batch);
         request.Ticks.Should().Be(6600);
         RequestOf("run", "vl1", "--debugmode").ModeA.Should().Be(LaunchMode.Batch);
+    }
+
+    [Test]
+    public void DlcAno4_NeedsAWindowedA()
+    {
+        var (code, text) = Run("run", "dlc-ano4", "--debugmode");
+        code.Should().Be(3);
+        text.Should().Contain("dlc-ano4 needs a windowed A (a batch camera's view rect holds no cell): run it with --mixed");
+
+        DlcScenarios.ModeRefusal("dlc-ano4", LaunchMode.Windowed, LaunchMode.Batch).Should().BeNull();
+        DlcScenarios.ModeRefusal("dlc-ano4", LaunchMode.Windowed, LaunchMode.Windowed).Should().BeNull();
+        DlcScenarios.ModeRefusal("dlc-ano4", LaunchMode.Batch, LaunchMode.Batch).Should().NotBeNull();
+        foreach (var row in DlcScenarios.Names.Where(n => n != "dlc-ano4"))
+            DlcScenarios.ModeRefusal(row, LaunchMode.Batch, LaunchMode.Batch).Should().BeNull(row);
     }
 
     [Test]

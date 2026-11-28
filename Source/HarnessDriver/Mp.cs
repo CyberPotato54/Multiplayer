@@ -306,7 +306,16 @@ namespace Multiplayer.Harness.Driver
         /// server's UnsafeActions command; plan U).</summary>
         public static bool UnsafeActionsAllowed() => MP.GameComp.unsafeActionsAllowed;
 
+        /// <summary>The tooltip the guard of this unsafe action gives the gizmo it greys out
+        /// (UnsafeActionTable.TooltipOf), or null for no id.</summary>
+        public static string UnsafeActionTooltip(string id) => id == null ? null : UnsafeActionTable.TooltipOf(id);
+
         public static int SpectatorFactionId() => MP.WorldComp.spectatorFaction.loadID;
+
+        /// <summary>The spectator faction's id, or null without a game, outside multifaction or before the world
+        /// has one (the read key queue's subject spectator).</summary>
+        public static int? SpectatorFactionIdOrNull() =>
+            MP.game == null || !MP.GameComp.multifaction ? null : MP.WorldComp?.spectatorFaction?.loadID;
 
         /// <summary>What the sidebar's Settle button and its pages do, with the scenario picked on the Create Faction
         /// tab. Without a preset the pawn page opens alone and the command carries no preset, as the rig's creation
@@ -923,6 +932,33 @@ namespace Multiplayer.Harness.Driver
         public static void QueueIncident(int factionId, int mapId, int delayTicks, IncidentDef def) =>
             Multiplayer.Client.AsyncTime.QueuedIncidentDebug.QueueIncident(factionId, mapId, delayTicks, def);
 
+        /// <summary>harbinger-check (R-INCIDENT-ROUTE): the client's debug-only synced HarbingerCheckDebug.CheckNow.
+        /// Called outside a command, its sync prefix sends it as a world command; on every client it moves the world's
+        /// next harbinger tree check to the next world tick, which runs the check itself.</summary>
+        public static void ForceHarbingerCheck() => Multiplayer.Client.AsyncTime.HarbingerCheckDebug.CheckNow();
+
+        /// <summary>The read key route-cursor: the game comp's field incidentRouteCursor, the harbinger picker's saved
+        /// turn, or none without a game. Read by name, so a control build without the field reads none.</summary>
+        public static string IncidentRouteCursorText()
+        {
+            if (MP.game?.gameComp == null)
+                return "none";
+            var field = typeof(Multiplayer.Client.Comp.MultiplayerGameComp).GetField("incidentRouteCursor");
+            return field == null
+                ? "none"
+                : ((int)field.GetValue(MP.game.gameComp)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>pit-collapse (R-MONO3): the synced, debug-only PitGate.BeginCollapsing of the pit gate with the
+        /// thing id, on any map. Called outside a command, its sync prefix sends it as a command that runs on every PC
+        /// (the server drops it for a player without dev rights). Throws when no map holds a pit gate with the id.</summary>
+        public static void BeginPitGateCollapse(int thingId)
+        {
+            if (PodArgs.FindThingOnAnyMap(thingId, out _) is not PitGate gate)
+                throw new InvalidOperationException("pit-collapse: no pit gate " + thingId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            gate.BeginCollapsing();
+        }
+
         /// <summary>The entries of the faction's own incident queue (its FactionWorldData storyteller), in the
         /// queue's order; null when the faction has no world data or no storyteller. A target is its map id, world,
         /// caravan or none.</summary>
@@ -1370,6 +1406,29 @@ namespace Multiplayer.Harness.Driver
                     if (session is GrowthMomentSession growth && growth.Pawn == pawn)
                         return true;
             return false;
+        }
+
+        /// <summary>The read key growth-option (R-BIO2): whether the pawn's growth moment session offers this PC the
+        /// colonist bar's option to open the growth window, for an entry on the session's map
+        /// (GrowthMomentSession.GetBlockingWindowOptions, the option a player of any faction with a pawn on that map
+        /// is offered). "1" or "0", "none" without a session for the pawn on a map. BIO-2 offers it to the child's own
+        /// players only.</summary>
+        public static string GrowthWindowOption(Pawn pawn)
+        {
+            if (MP.game == null || pawn == null)
+                return "none";
+            foreach (var map in Find.Maps)
+            {
+                var comp = map.MpComp();
+                if (comp == null)
+                    continue;
+                foreach (var session in comp.sessionManager.AllSessions)
+                    if (session is GrowthMomentSession growth && growth.Pawn == pawn)
+                        return growth.GetBlockingWindowOptions(new ColonistBar.Entry(pawn, growth.Map, 0)) == null
+                            ? "0"
+                            : "1";
+            }
+            return "none";
         }
 
         /// <summary>Sets the zone's "Pause when satisfied" inside a watch of SyncFields.SyncFishingZoneValues, as the

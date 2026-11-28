@@ -26,14 +26,18 @@ public static class WorkshopUpdate
     {
         if (string.IsNullOrEmpty(refusalVersion)) return "";
         var text = refusalVersion!;
+        // A refusal of another game line carries a second line of text.
+        var lineBreak = text.IndexOf('\n');
+        if (lineBreak >= 0) text = text.Substring(0, lineBreak);
         var cut = text.IndexOf("; ", StringComparison.Ordinal);
         if (cut >= 0) text = text.Substring(0, cut);
         return BuildCheck.Clean(text);
     }
 
-    // A protocol refusal helps only when the server is newer; updating cannot fix an older server.
+    // A protocol refusal helps only when the server is newer; updating cannot fix an older server. A server of another
+    // game line is never fixed by updating the mod. Protocol numbers of no line (upstream's) follow the first rule.
     public static bool OffersUpdate(bool workshop, int serverProtocol, int clientProtocol) =>
-        workshop && serverProtocol > clientProtocol;
+        workshop && serverProtocol > clientProtocol && GameLines.LineOf(serverProtocol) == GameLines.LineOf(clientProtocol);
 
     // A build is "<simple version>+<hash>" or the simple version alone. The hash has no order, so only the simple
     // versions can show which side is newer. Equal or unparseable simple versions give Unknown. A missing part counts

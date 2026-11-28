@@ -2,6 +2,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Multiplayer.Common;
 using Multiplayer.Harness;
+using Multiplayer.Harness.Shared;
 
 namespace Tests.Harness;
 
@@ -75,6 +76,24 @@ public class EconRigTest
         Verdict().GetProperty("detail").GetString().Should().Be("b: thing 5 expected allowed, found not allowed");
         Verdict().GetProperty("checks").GetProperty("b").GetProperty("failed").GetArrayLength().Should().Be(1);
         f.Out.ToString().Should().Contain("verdict fail check (exit 5)");
+    }
+
+    // expect-no-error unknown: the rig writes the known patterns of each instance's mode beside its plan (batch here:
+    // the batch and any entries, never a server one).
+    [Test]
+    public void TheRig_WritesTheKnownPatternsOfTheInstancesModeBesideItsPlan()
+    {
+        PairRunEnds();
+
+        f.Run().Should().Be(0);
+
+        foreach (var role in new[] { "a", "b" })
+        {
+            var text = File.ReadAllText(Path.Combine(f.RunDir, role, "harness", KnownErrorLines.FileName));
+            var expected = KnownErrors.Load(Path.Combine(f.ExeDir, KnownErrors.FileName)).PatternsFor(ErrorScope.Batch);
+            text.Should().Be(KnownErrorLines.Format(expected), role);
+            text.Should().Contain("Verse\\.Text").And.NotContain("SendRaw").And.NotContain("ShirtBasic_Child");
+        }
     }
 
     [Test]

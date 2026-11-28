@@ -43,6 +43,13 @@ namespace Multiplayer.Client
         {
             base.PostOpen();
 
+            if (!tabChosen)
+            {
+                tabChosen = true;
+                if (RejoinTarget.OpensOnDirect(Multiplayer.settings.rejoinConnect))
+                    tab = Tabs.Direct;
+            }
+
             var arch = RuntimeInformation.ProcessArchitecture;
             if (simulateMacOsForCompatWindow || arch is Architecture.Arm or Architecture.Arm64)
             {
@@ -54,6 +61,7 @@ namespace Multiplayer.Client
         private Vector2 steamScroll;
         private static Vector2 hostScroll;
         private static Tabs tab;
+        private static bool tabChosen;
 
         enum Tabs
         {

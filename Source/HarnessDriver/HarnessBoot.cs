@@ -33,7 +33,9 @@ namespace Multiplayer.Harness.Driver
                 }
 
                 var events = new EventWriter(plan.EventsPath);
-                ErrorWatch.Install(GenFilePaths.SaveDataFolderPath);
+                var watch = ErrorWatch.Install(GenFilePaths.SaveDataFolderPath);
+                watch.LoadKnownPatterns(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(planPath)) ?? "",
+                    KnownErrorLines.FileName));
                 var mode = Application.isBatchMode ? "batch" : "windowed";
                 events.Write("boot", ("version", Mp.Version()), ("mode", mode));
                 events.Flush();
@@ -41,6 +43,9 @@ namespace Multiplayer.Harness.Driver
 
                 if (Application.isBatchMode)
                     BatchPatch.Apply();
+
+                if (GenCommandLine.TryGetCommandLineArg(CultureOverride.Arg, out var cultureName) && !string.IsNullOrEmpty(cultureName))
+                    CultureOverride.Apply(cultureName, events);
 
                 var go = new GameObject("MultiplayerHarness");
                 UnityEngine.Object.DontDestroyOnLoad(go);

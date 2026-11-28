@@ -19,6 +19,8 @@ namespace Multiplayer.Client
         public int playerId;
         // "Server: <build> · You: <build>", set when the join data arrives. Null before. Shown by the connecting window.
         public string buildsLine;
+        // The server's build, cleaned, set when the join data arrives. Null before. Read by Make a report.
+        public string serverBuild;
 
         public int receivedCmds;
         public int remoteTickUntil;
@@ -118,14 +120,36 @@ namespace Multiplayer.Client
         public void Disconnected(SessionDisconnectInfo info)
         {
             var offer = Reconnector.Offer(ref info, this);
+            // Built while the session still exists: the window shows after the session is gone.
+            var report = ReportFactsOf(info);
 
             MpUI.ClearWindowStack();
 
             Find.WindowStack.Add(new DisconnectedWindow(info)
             {
                 reconnect = offer,
+                report = report,
+                reportConnect = connector?.GetConnectionString(),
+                pinWait = PinWaitRetrier.Offer(info, this),
                 returnToServerBrowser = Multiplayer.Client?.State != ConnectionStateEnum.ClientPlaying
             });
+        }
+
+        // The facts of Make a report for a disconnect. The text is the server's own text for a keyed refusal and the
+        // window's title and description otherwise; ProblemReport cleans it.
+        private ReportFacts ReportFactsOf(SessionDisconnectInfo info)
+        {
+            var text = info.keyedText ?? $"{info.titleTranslated} {info.descTranslated}".Trim();
+
+            return new ReportFacts(
+                System.DateTime.UtcNow,
+                ReportKind.Disconnect,
+                MpVersion.Version,
+                serverBuild ?? info.serverBuild,
+                info.reason?.ToString(),
+                text,
+                Current.ProgramState == ProgramState.Playing ? TickPatch.Timer : null,
+                ConnectionText.HostOf(connector?.GetConnectionString()));
         }
 
         public void ReapplyPrefs()

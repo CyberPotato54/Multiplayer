@@ -13,15 +13,18 @@ public sealed record ArchiveSelector(string Kind, int Id);
 
 /// <summary>The arguments of expect-archive: the faction whose archive is read, the kind and the target of the entries
 /// it counts, the least and the most count, and the game tick from which entries count. A null Max has no upper bound;
-/// a null Since counts every entry.</summary>
+/// a null Since counts every entry. A LetterDef counts only letters of that def, and a LabelWord only entries whose
+/// archived label holds that word in any case; both are set for the kind letter only.</summary>
 public sealed record ArchiveCheckArgs(int FactionId, ArchiveKind Kind, ArchiveSelector Target, int Min, int? Max,
-    int? Since = null);
+    int? Since = null, string? LetterDef = null, string? LabelWord = null);
 
 /// <summary>What one archive entry names: its kind, the ids of the world objects its look targets hold, the ids of the
 /// things they hold and the uniqueIDs of the maps they lie on, and the game tick it was created at
-/// (IArchivable.CreatedTicksGame: a message's startingTick, a letter's arrivalTick, a dialog's createdTick).</summary>
+/// (IArchivable.CreatedTicksGame: a message's startingTick, a letter's arrivalTick, a dialog's createdTick), the def
+/// name of a letter (null for another kind) and its archived label.</summary>
 public sealed record ArchiveEntryFacts(ArchiveKind Kind, IReadOnlyList<int> WorldObjectIds,
-    IReadOnlyList<int> ThingIds, IReadOnlyList<int> MapIds, int CreatedTick = 0);
+    IReadOnlyList<int> ThingIds, IReadOnlyList<int> MapIds, int CreatedTick = 0, string? LetterDef = null,
+    string? Label = null);
 
 /// <summary>What expect-news reads: the History view (the entries the History tab lists) or this PC's letter stack.
 /// </summary>
@@ -40,7 +43,7 @@ public sealed record NewsCheckArgs(NewsSource Source, ArchiveKind Kind, NewsMatc
 public sealed record NewsEntryFacts(ArchiveKind Kind, int Id, string? LetterDef, string Label);
 
 /// <summary>The pure half of expect-archive &lt;faction id&gt; &lt;kind&gt; &lt;target&gt; &lt;min&gt; [max]
-/// [since:&lt;game tick&gt;] (world news design 8.2), the item of the f&lt;id&gt;.letters digest field, and the pure half of expect-news &lt;view|stack&gt;
+/// [def:&lt;LetterDef&gt;] [label:&lt;word&gt;] [since:&lt;game tick&gt;] (world news design 8.2), the item of the f&lt;id&gt;.letters digest field, and the pure half of expect-news &lt;view|stack&gt;
 /// &lt;kind&gt; &lt;match&gt; &lt;min&gt; [max] (design 6.8, row WM5). The driver reads the archive, the History view or
 /// the letter stack and builds an ArchiveEntryFacts or a NewsEntryFacts per entry.</summary>
 public static class ArchiveCheck
@@ -59,24 +62,59 @@ public static class ArchiveCheck
 
     private const string SincePrefix = "since:";
 
-    /// <summary>The parsed arguments; throws ArgumentException with the refusal text. An optional last argument
-    /// since:&lt;game tick&gt; bounds the count to the entries created at or after that tick.</summary>
+    private const string DefPrefix = "def:";
+
+    private const string LabelPrefix = "label:";
+
+    /// <summary>The parsed arguments; throws ArgumentException with the refusal text. After the least count come the
+    /// optional most count and the optional parts def:&lt;LetterDef&gt;, label:&lt;word&gt; and since:&lt;game tick&gt;,
+    /// in that order. def: and label: need the kind letter; since: bounds the count to the entries created at or after
+    /// that tick.</summary>
     public static ArchiveCheckArgs Parse(IReadOnlyList<string> args)
     {
-        if (args.Count < 4 || args.Count > 6)
-            throw new ArgumentException($"{Verb} takes 4 to 6 arguments, got {args.Count}");
+        if (args.Count < 4 || args.Count > 8)
+            throw new ArgumentException($"{Verb} takes 4 to 8 arguments, got {args.Count}");
 
+        // The optional parts are taken from the end of the list; what stays is the head and the most count.
+        var rest = args.Skip(4).ToList();
         int? since = null;
-        var last = args[args.Count - 1];
-        if (args.Count > 4 && last.StartsWith(SincePrefix, StringComparison.Ordinal))
+        string? letterDef = null, labelWord = null;
+        if (rest.Count > 0 && rest[rest.Count - 1].StartsWith(SincePrefix, StringComparison.Ordinal))
         {
+            var last = rest[rest.Count - 1];
             if (!TryCount(last.Substring(SincePrefix.Length), out var tick))
                 throw new ArgumentException($"{Verb}: the bound must be since:<game tick of 0 or more>, got '{last}'");
             since = tick;
-            args = args.Take(args.Count - 1).ToList();
+            rest.RemoveAt(rest.Count - 1);
         }
-        else if (args.Count == 6)
-            throw new ArgumentException($"{Verb}: the bound must be since:<game tick of 0 or more>, got '{last}'");
+        if (rest.Count > 0 && rest[rest.Count - 1].StartsWith(LabelPrefix, StringComparison.Ordinal))
+        {
+            var part = rest[rest.Count - 1];
+            if (part.Length == LabelPrefix.Length)
+                throw new ArgumentException($"{Verb}: the label must be label:<word>, got '{part}'");
+            labelWord = part.Substring(LabelPrefix.Length);
+            rest.RemoveAt(rest.Count - 1);
+        }
+        if (rest.Count > 0 && rest[rest.Count - 1].StartsWith(DefPrefix, StringComparison.Ordinal))
+        {
+            var part = rest[rest.Count - 1];
+            if (part.Length == DefPrefix.Length)
+                throw new ArgumentException($"{Verb}: the def must be def:<LetterDef>, got '{part}'");
+            letterDef = part.Substring(DefPrefix.Length);
+            rest.RemoveAt(rest.Count - 1);
+        }
+        var misplaced = rest.Count > 0 && (rest[rest.Count - 1].StartsWith(DefPrefix, StringComparison.Ordinal) ||
+                                           rest[rest.Count - 1].StartsWith(LabelPrefix, StringComparison.Ordinal));
+        if (rest.Count > 1 || misplaced)
+        {
+            var extra = rest[rest.Count - 1];
+            throw new ArgumentException(
+                extra.StartsWith(DefPrefix, StringComparison.Ordinal) || extra.StartsWith(LabelPrefix, StringComparison.Ordinal)
+                    ? $"{Verb}: the parts must come in the order def:, label:, since:, got '{extra}'"
+                    : $"{Verb}: the bound must be since:<game tick of 0 or more>, got '{extra}'");
+        }
+        if (args.Count > 4)
+            args = args.Take(4).Concat(rest).ToList();
 
         if (!TryCount(args[0], out var faction))
             throw new ArgumentException($"{Verb}: the faction must be a faction id, got '{args[0]}'");
@@ -101,7 +139,12 @@ public static class ArchiveCheck
             max = most;
         }
 
-        return new ArchiveCheckArgs(faction, (ArchiveKind)kindAt, target, min, max, since);
+        if (letterDef != null && (ArchiveKind)kindAt != ArchiveKind.Letter)
+            throw new ArgumentException($"{Verb}: def: needs the kind letter, got '{args[1]}'");
+        if (labelWord != null && (ArchiveKind)kindAt != ArchiveKind.Letter)
+            throw new ArgumentException($"{Verb}: label: needs the kind letter, got '{args[1]}'");
+
+        return new ArchiveCheckArgs(faction, (ArchiveKind)kindAt, target, min, max, since, letterDef, labelWord);
     }
 
     /// <summary>Whether the check counts the entry: the entry was created at or after the check's since tick (when it
@@ -112,6 +155,11 @@ public static class ArchiveCheck
         if (check.Since != null && entry.CreatedTick < check.Since.Value)
             return false;
         if (check.Kind != ArchiveKind.Any && entry.Kind != check.Kind)
+            return false;
+        var news = new NewsEntryFacts(entry.Kind, 0, entry.LetterDef, entry.Label ?? "");
+        if (check.LetterDef != null && !NewsFits(new NewsMatch("def", check.LetterDef, 0), news))
+            return false;
+        if (check.LabelWord != null && !NewsFits(new NewsMatch("text", check.LabelWord, 0), news))
             return false;
         return check.Target.Kind switch
         {
@@ -131,9 +179,11 @@ public static class ArchiveCheck
     public static string Text(ArchiveCheckArgs check, int count)
     {
         var range = check.Max == null ? Number(check.Min) + " or more" : Number(check.Min) + " to " + Number(check.Max.Value);
+        var parts = (check.LetterDef == null ? "" : " def:" + check.LetterDef) +
+                    (check.LabelWord == null ? "" : " label:" + check.LabelWord);
         var bound = check.Since == null ? "" : " since tick " + Number(check.Since.Value);
         return "faction " + Number(check.FactionId) + " archive: expected " + range + " " + Kinds[(int)check.Kind] +
-               " naming " + TargetText(check.Target) + bound + ", found " + Number(count);
+               " naming " + TargetText(check.Target) + parts + bound + ", found " + Number(count);
     }
 
     /// <summary>The item of one letter in the f&lt;id&gt;.letters digest field: Fnv64.OfInts(letterId, defShortHash).
@@ -191,15 +241,18 @@ public static class ArchiveCheck
     {
         if (check.Kind != ArchiveKind.Any && entry.Kind != check.Kind)
             return false;
-        return check.Match.Kind switch
-        {
-            "any" => true,
-            "def" => entry.Kind == ArchiveKind.Letter && entry.LetterDef == check.Match.Text,
-            "text" => entry.Label.IndexOf(check.Match.Text, StringComparison.OrdinalIgnoreCase) >= 0,
-            "id" => entry.Id == check.Match.Id,
-            _ => false
-        };
+        return NewsFits(check.Match, entry);
     }
+
+    // The def and word comparison of expect-news, which the def: and label: parts of expect-archive reuse.
+    private static bool NewsFits(NewsMatch match, NewsEntryFacts entry) => match.Kind switch
+    {
+        "any" => true,
+        "def" => entry.Kind == ArchiveKind.Letter && entry.LetterDef == match.Text,
+        "text" => entry.Label.IndexOf(match.Text, StringComparison.OrdinalIgnoreCase) >= 0,
+        "id" => entry.Id == match.Id,
+        _ => false
+    };
 
     /// <summary>The text of the check event, for example "history view: expected 1 or more message matching
     /// text:aurora, found 0".</summary>

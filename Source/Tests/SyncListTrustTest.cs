@@ -45,7 +45,7 @@ public class SyncListTrustTest
                 Admin: admin, Banned: adminBanned, Created: "2026-11-20"),
             new Account("alice", "Alice", Created: "2026-11-20"),
         ]));
-        var registry = new AccountRegistry(server, dir.Path, Pbkdf2Hasher.Instance);
+        var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
         Assert.That(registry.LoadAtStart(), Is.Null);
         server.accounts = registry;
     }

@@ -214,4 +214,32 @@ public class OpsRuntimeStatusTest
         server.RaiseEverySecond();
         Assert.That(ops.StatusWriter.TryWritePending(), Is.True);
     }
+
+    [Test]
+    public void AfterLoad_SetsHostStatusExtras_WithTheWebhookHostOnly()
+    {
+        var server = TestServers.Standalone();
+        server.UtcNow = () => new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+        OpsToml.Apply(server, "[webhook]" + Environment.NewLine +
+                              "url = \"http://127.0.0.1:9/hook/TOKENSECRET\"" + Environment.NewLine);
+        Runtime(server);
+
+        var extras = server.hostStatusExtras!();
+
+        Assert.That(extras.WebhookHost, Is.EqualTo("127.0.0.1"));
+        Assert.That(extras.WebhookLast, Is.EqualTo("none"));
+        Assert.That(extras.ToString(), Does.Not.Contain("TOKENSECRET"));
+    }
+
+    [Test]
+    public void AfterLoad_WithoutAWebhook_SetsExtrasThatSayOff()
+    {
+        var server = TestServers.Standalone();
+        Runtime(server);
+
+        var extras = server.hostStatusExtras!();
+
+        Assert.That(extras.WebhookHost, Is.Null);
+        Assert.That(extras.WebhookLast, Is.EqualTo("off"));
+    }
 }

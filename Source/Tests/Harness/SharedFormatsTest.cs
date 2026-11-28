@@ -60,19 +60,19 @@ public class SharedFormatsTest
     [Test]
     public void ErrorKey_Normalize_TakesTheFirstLineAndReplacesTheDataFolder()
     {
-        ErrorKey.Normalize("Could not read D:\\rwmp-harness\\runs\\r1\\a\\Config\\x.xml\r\n  at Foo()",
-                @"D:\rwmp-harness\runs\r1\a")
+        ErrorKey.Normalize("Could not read X:\\harness-root\\runs\\r1\\a\\Config\\x.xml\r\n  at Foo()",
+                @"X:\harness-root\runs\r1\a")
             .Should().Be(@"Could not read <data>\Config\x.xml");
 
-        ErrorKey.Normalize("Could not read d:/rwmp-harness/runs/r1/a/Config/x.xml", @"D:\rwmp-harness\runs\r1\a")
+        ErrorKey.Normalize("Could not read x:/harness-root/runs/r1/a/Config/x.xml", @"X:\harness-root\runs\r1\a")
             .Should().Be("Could not read <data>/Config/x.xml");
     }
 
     [Test]
     public void ErrorKey_Of_IsEqualForTwoInstances()
     {
-        var a = ErrorKey.Of(@"Could not read D:\rwmp-harness\runs\r1\a\Config\x.xml", @"D:\rwmp-harness\runs\r1\a");
-        var b = ErrorKey.Of(@"Could not read D:\rwmp-harness\runs\r2\b\Config\x.xml", @"D:\rwmp-harness\runs\r2\b");
+        var a = ErrorKey.Of(@"Could not read X:\harness-root\runs\r1\a\Config\x.xml", @"X:\harness-root\runs\r1\a");
+        var b = ErrorKey.Of(@"Could not read X:\harness-root\runs\r2\b\Config\x.xml", @"X:\harness-root\runs\r2\b");
 
         a.Should().Be(b);
         a.Should().Be(Fnv64.Of(@"Could not read <data>\Config\x.xml"));

@@ -30,7 +30,7 @@ public class AdminPowersTest
         File.WriteAllText(dir.File("players.toml"), AccountFile.Serialize(
             [new Account("dylan", "Dylan", PasswordHash.Create("dylan-password-0000", 50000), "2026-11-01",
                 Admin: dylanAdmin)]));
-        var registry = new AccountRegistry(server, dir.Path, Pbkdf2Hasher.Instance);
+        var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
         Assert.That(registry.LoadAtStart(), Is.Null);
         return registry;
     }

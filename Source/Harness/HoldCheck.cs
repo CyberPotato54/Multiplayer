@@ -5,8 +5,12 @@ using Multiplayer.Harness.Shared;
 namespace Multiplayer.Harness;
 
 /// <summary>A save hash pair the rig asked for while a colony was away: the hash files of `Role` at TickA and TickB,
-/// read for the elements of map MapId.</summary>
-public sealed record HeldHash(string Role, int MapId, int TickA, int TickB);
+/// read for the elements of map MapId. Required: the row's proof rests on the pair, so a pair H4 cannot judge because
+/// it lies outside the absence or lacks the reloads is missing, not skipped, and the run is inconclusive. A pair with no
+/// pause or a late pause stays skipped, since H1 fails the run for that; a late pause fails H1 only past 360 timers
+/// after the leave, so a Required pair needs TickA more than 360 timers after the leave (HELD: about 1,200).
+/// </summary>
+public sealed record HeldHash(string Role, int MapId, int TickA, int TickB, bool Required = false);
 
 /// <summary>What the hold check reads. Digests: each role's digest lines in file order. Events: each role's events.
 /// OwnMaps: the map ids of each role's colony. SpeedSteps: the absolute timers of each role's own-map speed
@@ -29,8 +33,9 @@ public sealed record HoldFacts(
 public sealed record HoldFigure(string Role, int MapId, int Left, int Back, int? PausedAt, int? Leak);
 
 /// <summary>Violations fail the check. Skipped: held hashes outside the absence or without the reloads that make them a
-/// test. Missing: held hashes the rig asked for whose file was never written, so H4 could not run (the runner can
-/// make them inconclusive).</summary>
+/// test. Missing: held hashes the rig asked for whose file was never written or holds no element of the map, or a
+/// Required pair outside the absence or without the reloads, so H4 could not run (the runner can make them
+/// inconclusive).</summary>
 public sealed record HoldResult(IReadOnlyList<string> Violations, IReadOnlyList<HoldFigure> Figures,
     IReadOnlyList<string> Skipped, IReadOnlyList<string> Missing);
 
@@ -210,6 +215,18 @@ public static class HoldCheck
             var abs = absences.FirstOrDefault(a => f.OwnMaps.TryGetValue(a.Role, out var m) && m.Contains(h.MapId)
                 && PausedOf(paused, a, h.MapId) is { } p && p < h.TickA && h.TickB < a.Back);
             var label = $"held hash of {h.Role} for map {h.MapId} at {h.TickA} and {h.TickB}";
+            // A required pair that cannot be judged for a reason H1 does not judge (outside the absence, the reloads
+            // missing) is missing: the row's proof did not run. A missing or late pause stays skipped for every pair,
+            // because H1 already fails the run for it, and a missing entry would turn that `fail hold` into
+            // `inconclusive hold-missing` (Verdict.Decide looks at inconclusive reasons first).
+            void Skip(string why, bool h1Judges = false)
+            {
+                if (h.Required && !h1Judges)
+                    missing.Add($"H4 missing: {why}, and the row requires the pair");
+                else
+                    skipped.Add($"H4 skipped: {why}");
+            }
+
             if (abs == null)
             {
                 // An absence that holds both hashes but had no pause, or paused only after the first hash, is no
@@ -218,17 +235,18 @@ public static class HoldCheck
                     && a.Left < h.TickA && h.TickB < a.Back).ToList();
                 var unpaused = inside.Any(a => PausedOf(paused, a, h.MapId) == null);
                 var late = inside.Select(a => PausedOf(paused, a, h.MapId)).FirstOrDefault(p => p != null);
-                skipped.Add(unpaused
-                    ? $"H4 skipped: {label} lies inside the absence of the colony, which had no pause (L425)"
-                    : late != null
-                        ? $"H4 skipped: {label} lies inside the absence of the colony, before its pause at {late}"
-                        : $"H4 skipped: {label} lies outside the absence of the colony");
+                if (unpaused)
+                    Skip($"{label} lies inside the absence of the colony, which had no pause (L425)", h1Judges: true);
+                else if (late != null)
+                    Skip($"{label} lies inside the absence of the colony, before its pause at {late}", h1Judges: true);
+                else
+                    Skip($"{label} lies outside the absence of the colony");
                 continue;
             }
             var pt = PausedOf(paused, abs, h.MapId)!.Value;
             if (!reloads.Any(s => s > pt && s < h.TickA) || !reloads.Any(s => s > h.TickA && s < h.TickB))
             {
-                skipped.Add($"H4 skipped: {label} lacks a join point reload before and between them");
+                Skip($"{label} lacks a join point reload before and between them");
                 continue;
             }
             var a = f.ReadSha(h.Role, h.TickA);
@@ -239,7 +257,16 @@ public static class HoldCheck
                 continue;
             }
             var prefix = "maps/" + h.MapId.ToString(CultureInfo.InvariantCulture) + "/";
-            foreach (var path in SaveHashes.Differs(OfMap(a, prefix), OfMap(b, prefix), NoIgnores))
+            var mapA = OfMap(a, prefix);
+            var mapB = OfMap(b, prefix);
+            // Two empty element sets compare equal and prove nothing (a hash file that keys the map otherwise). A map
+            // present in one file only is a change, which Differs reports as a violation.
+            if (mapA.Count == 0 && mapB.Count == 0)
+            {
+                missing.Add($"H4 missing: {label} has no {prefix} element in save-{h.TickA} or save-{h.TickB}");
+                continue;
+            }
+            foreach (var path in SaveHashes.Differs(mapA, mapB, NoIgnores))
                 violations.Add($"H4: {path} differs between save-{h.TickA} and save-{h.TickB} of {h.Role}");
         }
 

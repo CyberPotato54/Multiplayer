@@ -42,8 +42,12 @@ command -v zip >/dev/null || fail "zip is not installed"
 
 # grep exits 1 without a match, which would end the script under set -e without a word.
 version="$(grep -Po '(?<=SimpleVersion = ")[0-9\.]+' Source/Common/Version.cs || true)"
-protocol="$(grep -Po '(?<=Protocol = )[0-9]+' Source/Common/Version.cs || true)"
-[ -n "$version" ] && [ -n "$protocol" ] || fail "could not read the version and the protocol from Source/Common/Version.cs"
+[ -n "$version" ] || fail "could not read the version from Source/Common/Version.cs"
+# The wire protocol is computed: GameLine.ProtocolOffset plus the fork number (T6). tools/protocol.sh says why it fails.
+protocol="$(bash "$repo/tools/protocol.sh" "$repo")" || fail "could not compute the protocol (tools/protocol.sh)"
+line="$(grep -Po '^\s*public const string Name = "\K[0-9.]+(?=";)' Source/Common/GameLine.cs || true)"
+[ -n "$line" ] || fail "could not read the line name from Source/Common/GameLine.cs"
+echo "package-mod: protocol $protocol (RimWorld $line line)"
 full_version="$version+$hash"
 
 stage="$(mktemp -d)"

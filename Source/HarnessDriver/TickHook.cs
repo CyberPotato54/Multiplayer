@@ -4,8 +4,9 @@ using Multiplayer.Harness.Shared;
 
 namespace Multiplayer.Harness.Driver
 {
-    /// <summary>The driver's second Harmony patch (rule 6): a postfix on ConstantTicker.Tick. It writes the digest
-    /// lines and fires the plan's tick steps. It is installed only when the plan has a digest header or a tick step.</summary>
+    /// <summary>A Harmony patch of the driver (rule 6), beside BatchPatch and CultureOverride: a postfix on
+    /// ConstantTicker.Tick. It writes the digest lines and fires the plan's tick steps. It is installed only when the
+    /// plan has a digest header or a tick step.</summary>
     internal static class TickHook
     {
         private static PlanRunner runner;

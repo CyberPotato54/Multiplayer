@@ -14,15 +14,15 @@ You need:
 ## Getting the image
 
 ```bash
-docker pull ghcr.io/cyberpotato54/multiplayer:0.1.0
+docker pull ghcr.io/cyberpotato54/multiplayer:0.1.1
 ```
 
-The image's tag must match the build of the Workshop mod. Image `0.1.0` is the server of the Workshop build of
-version 0.1.0, which runs protocol 5709, and a client joins only a server of its own build. The build string is
-`0.1.0+` followed by the build id in `deploy/release-build.txt`. The server logs its build and protocol at every start,
-in a line that starts with `Build 0.1.0+`, and the tooltip of the Multiplayer button in the game's main menu shows the
-client's. Use a version tag, never `latest`. When the Workshop mod updates, move to the image with the matching tag
-(see "Updating and rolling back").
+The image's tag must match the build of the Workshop mod. Image `0.1.1` is the server of the Workshop build of version
+0.1.1, which runs protocol 5710 with the new login. Version 0.1.0 ran protocol 5709, and a client joins only a server of
+its own build. The build string is `0.1.1+` followed by the build id in `deploy/release-build.txt`. The server logs its
+build and protocol at every start, in a line that starts with `Build 0.1.1+`, and the tooltip of the Multiplayer button
+in the game's main menu shows the client's. Use a version tag, never `latest`. When the Workshop mod updates, move to
+the image with the matching tag (see "Updating and rolling back").
 
 ### Platforms
 
@@ -31,14 +31,14 @@ Docker pulls the one that matches the machine, and both carry the same build, so
 same on both. To see which one you have:
 
 ```bash
-docker image inspect -f '{{.Os}}/{{.Architecture}}' ghcr.io/cyberpotato54/multiplayer:0.1.0
+docker image inspect -f '{{.Os}}/{{.Architecture}}' ghcr.io/cyberpotato54/multiplayer:0.1.1
 ```
 
 There is no image for 32-bit Arm. To build the image yourself for another machine, pass the platform and the release
 build id, from the repository root:
 
 ```bash
-docker buildx build --platform linux/arm64 --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t multiplayer:0.1.0-arm64 --load -f Source/Server/Dockerfile Source
+docker buildx build --platform linux/arm64 --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t multiplayer:0.1.1-arm64 --load -f Source/Server/Dockerfile Source
 ```
 
 The build needs BuildKit (`docker buildx version` prints a version). The compiler runs on your own machine's
@@ -51,13 +51,25 @@ its built-in emulation. On Docker Engine on Linux, install the emulation once be
 The server keeps everything in `/data` inside the container: `settings.toml`, the world, the accounts and the world's
 history. It runs as uid 99, gid 100, it must own `/data`, and it refuses to start without `/data/settings.toml`.
 
-Make your first settings file from `deploy/settings.first-run.toml`. Copy it to a file named `settings.toml` and
-replace `SET_ON_THE_SERVER` with a password of your own; the server refuses to start with the placeholder. A random
-password on Linux or macOS:
+Make your first settings file from `deploy/settings.first-run.toml`. Copy it to a file named `settings.toml`. The server
+password has at least 12 characters, and the server refuses to start with the placeholder `SET_ON_THE_SERVER`. Make a
+password and keep it in your own notes, because the server does not keep it in readable form and never shows it again. A
+random password on Linux or macOS:
 
 ```bash
 tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24; echo
 ```
+
+Turn the password into the line that `settings.toml` holds. The command asks for the password without showing it and
+prints a `passwordVerifier = "..."` line:
+
+```bash
+docker run --rm -it ghcr.io/cyberpotato54/multiplayer:0.1.1 --server-password
+```
+
+Put that line in `settings.toml` in place of the `password` line. The file holds no readable password then. A plain
+`password` line still loads, and the server logs that it holds the password in plain text. A file with both keys stops
+the start. Once the container runs, `docker exec -it rimworld-mp mpctl server-password` does the same.
 
 Set the world rules in it now (`asyncTime`, `multifaction` and `timeControl`). They are fixed when the world is
 created, and `docs/hosting-unraid.md` explains them under "The world rules come from settings.toml".
@@ -75,19 +87,19 @@ server can read it. `docker cp` writes files as root, and the server cannot read
 In bash, from the folder that holds `settings.toml`:
 
 ```bash
-docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.0 -c 'cat > /data/settings.toml && chmod 600 /data/settings.toml' < settings.toml
+docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.1 -c 'cat > /data/settings.toml && chmod 600 /data/settings.toml' < settings.toml
 ```
 
 In PowerShell, from the folder that holds `settings.toml`:
 
 ```powershell
-docker run --rm --user 99:100 -v rimworld-mp-data:/data -v "${PWD}\settings.toml:/in/settings.toml:ro" --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.0 -c "cp /in/settings.toml /data/settings.toml && chmod 600 /data/settings.toml"
+docker run --rm --user 99:100 -v rimworld-mp-data:/data -v "${PWD}\settings.toml:/in/settings.toml:ro" --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.1 -c "cp /in/settings.toml /data/settings.toml && chmod 600 /data/settings.toml"
 ```
 
 Check the result. The file must belong to `99 100` with mode `-rw-------`:
 
 ```bash
-docker run --rm --user 99:100 -v rimworld-mp-data:/data --entrypoint ls ghcr.io/cyberpotato54/multiplayer:0.1.0 -ln /data
+docker run --rm --user 99:100 -v rimworld-mp-data:/data --entrypoint ls ghcr.io/cyberpotato54/multiplayer:0.1.1 -ln /data
 ```
 
 Use the same command to replace `settings.toml` later, while the server runs, then apply it with
@@ -119,7 +131,7 @@ docker run -d --name rimworld-mp \
   --cap-drop ALL --security-opt no-new-privileges=true \
   --memory 1g --memory-swap 1g --pids-limit 128 \
   -p 30502:30502/udp -v rimworld-mp-data:/data \
-  ghcr.io/cyberpotato54/multiplayer:0.1.0
+  ghcr.io/cyberpotato54/multiplayer:0.1.1
 ```
 
 The same in PowerShell:
@@ -132,7 +144,7 @@ docker run -d --name rimworld-mp `
   --cap-drop ALL --security-opt no-new-privileges=true `
   --memory 1g --memory-swap 1g --pids-limit 128 `
   -p 30502:30502/udp -v rimworld-mp-data:/data `
-  ghcr.io/cyberpotato54/multiplayer:0.1.0
+  ghcr.io/cyberpotato54/multiplayer:0.1.1
 ```
 
 | Option | Why |
@@ -181,11 +193,11 @@ A new server has no world and no admin. Keep the port closed to the internet unt
 
 1. **Start with the first-run settings.** With the `settings.toml` from `deploy/settings.first-run.toml` in `/data`,
    start the container. The log shows `Waiting for a client to upload world data.`
-2. **Upload the first world.** In RimWorld, open Multiplayer, Connect, and enter the server's LAN address with
-   `:30502`. Enter the password from `settings.toml`. The bootstrap window lists the world rules from
-   `settings.toml`. Press `Create game and upload save` and create the colony. The server logs
-   `Bootstrap: wrote save.zip. Configuration complete; stopping server.` and exits with code 0. The restart policy
-   starts it again, and the new run logs `Seeded Saved/ directory from save.zip`. Connect again: the world loads.
+2. **Upload the first world.** In RimWorld, open Multiplayer, Connect, and enter the server's LAN address with `:30502`.
+   Enter the server password from your notes. The bootstrap window lists the world rules from `settings.toml`. Press
+   `Create game and upload save` and create the colony. The server logs `Bootstrap: wrote save.zip. Configuration
+   complete; stopping server.` and exits with code 0. The restart policy starts it again, and the new run logs `Seeded
+   Saved/ directory from save.zip`. Connect again: the world loads.
 3. **Make yourself the first admin.** Set `accounts = true` under `[identity]` in your `settings.toml`, put it in
    `/data` again and reload. Then list your name and join:
 
@@ -199,20 +211,22 @@ A new server has no world and no admin. Keep the port closed to the internet unt
    `docker exec rimworld-mp mpctl admin add <your name>`. The reply names the date your password was set.
    `players.toml` in `/data` now holds your account with `admin = true`. `docs/hosting-unraid.md` describes the file
    route as well, under "Accounts and admins".
-4. **Switch to the play settings.** Make a new `settings.toml` from `deploy/settings.example.toml`: the same world
-   rules as before, a new password, accounts on, colonies owned by their players and the mod pin on. Put it in
-   `/data`, leave the game and restart the container with `docker restart rimworld-mp`. A reload is not enough here:
-   it keeps the unpinned mod list of your earlier joins in memory. Then join first, so the server pins the mod list
-   from an admin's join, and click Join on your own colony. `docker exec rimworld-mp mpctl mods status` shows the
-   pinned list. Then open the port (see "Networking").
+4. **Switch to the play settings.** Make a new `settings.toml` from `deploy/settings.example.toml`: the same world rules
+   as before, a new server password (make its `passwordVerifier` line as above), accounts on, colonies owned by their
+   players and the mod pin on. Put it in `/data`, leave the game and restart the container with `docker restart
+   rimworld-mp`. A reload is not enough here: it keeps the unpinned mod list of your earlier joins in memory. Then join
+   first, so the server pins the mod list from an admin's join, and click Join on your own colony. `docker exec
+   rimworld-mp mpctl mods status` shows the pinned list. Then open the port (see "Networking").
 
 For each friend: `docker exec rimworld-mp mpctl player add <name>`, then send them the address, their name and the
 server password. They choose their own password at the first login, as `docs/joining.md` says. When every friend has
 a password, change the server password ("The server password's life" in `docs/hosting-unraid.md`).
 
-**Open bootstrap.** `-e MP_REQUIRE_SETTINGS=0` lets the server start without `settings.toml`, and then the first
-client to connect sets up the server, its password included. Use it on a LAN only, never while the port is forwarded
-or reachable from the internet.
+**Open bootstrap.** `-e MP_REQUIRE_SETTINGS=0` lets the server start without `settings.toml`, and then the first client
+to connect sets up the server, its password included. The game sends the server password as a verifier, and the server
+writes `passwordVerifier` to the new `settings.toml`. The upload carries that verifier readable on the network: a person
+who records it and any later login with the server password can log in with the server password. Use it on a LAN only,
+never while the port is forwarded or reachable from the internet.
 
 ## Mods
 
@@ -253,10 +267,10 @@ names a problem, it does not start. These frozen copies keep
 their game on the pinned versions when Steam updates a mod. The one-click Sync needs the pin on. With the pin off, the
 `Mod list` tab shows `Subscribe to missing` in that place for the world's missing mods, as before: it subscribes on
 the Workshop, and the friend presses `Sync with server` after Steam has downloaded the mods. The window that says the
-server refused a friend offers `Get the server's mods` only for a planned list (see below), and there it only
-downloads. The button is off without Steam running, and when no missing mod has a Workshop id. A mod without a
-Workshop id shows `No Workshop id. Ask the owner.`, and a failed download stops everything before Sync and names the
-mod. `docs/joining.md` section 5 explains the windows.
+server refused a friend offers `Get the server's mods` only for a planned list (see below) and only while Steam is
+running, and there it only downloads. The button is off without Steam running, and when no missing mod has a Workshop
+id. A mod without a Workshop id shows `No Workshop id. Ask the owner.`, and a failed download stops everything before
+Sync and names the mod. `docs/joining.md` section 5 explains the windows.
 
 If you do not want the button, or a mod has no Workshop id, send the friends the list instead: `modlist.json`, or a
 list saved from the game's Mods page. Each friend subscribes to every mod on it on the Workshop, joins and presses
@@ -273,7 +287,7 @@ from it (see below).
   it in as the server's user, so the server can read it. In bash, from the folder that holds it:
 
   ```bash
-  docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.0 -c 'cat > /data/modlist-planned.xml' < Use_me.xml
+  docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.1 -c 'cat > /data/modlist-planned.xml' < Use_me.xml
   ```
 
   With a bind mount (option B), copy the file into the data folder on the host as `modlist-planned.xml`. The server
@@ -304,10 +318,12 @@ from it (see below).
   refuses them with `The server has no mod reference yet. An admin must join first.` That refusal window carries
   `Get the server's mods` when an admin's join has already given the server verified Workshop ids. Any later join
   offers the list too.
-- Friends learn of a new list at their next join only. A player who is in the game now is not told. A friend whose
-  mods already match is offered the list once per game start, when Steam is running and the list is verified and has
-  Workshop mods they lack, as a background download that leaves their active mods as they are. Tell your friends in
-  your channel when you plan new mods.
+- When a new verified planned list is ready, every player in the game gets one chat line that gives the number of new
+  and removed mods, and the webhook gets `mods.planned`. The list is ready after you edit `modlist-planned.xml` and
+  run `mpctl mods plan reload`, or when an admin's join gives the Workshop ids that verify it. The server says nothing
+  about the list it read at its start. A friend whose mods already match is offered the list once per game start, when Steam is
+  running and the list is verified and has Workshop mods they lack, as a background download that leaves their active
+  mods as they are.
 - With a planned list, `Get the server's mods` only downloads. The refusal window offers it for the planned list. With
   the pin on, the join window's button always serves the pinned list. With the pin off, the join window offers the
   planned list only when the world's list misses no mod with a Workshop id. The friend's active mods stay as they are
@@ -328,7 +344,8 @@ a mod is usually safe; read its Workshop page first. Then:
    your mod versions.
 5. Each friend presses `Get the server's mods` at their next join. On this pinned server it subscribes to the new mods
    and syncs. When the pinned list matches the planned list, `mods status` says so, and `mods plan clear` removes the
-   file.
+   file. If you pin another list later and keep the file, the server stops offering the planned list to friends,
+   because it was the world's list already, and the log says so. A changed file is offered again.
 
 `docs/hosting-unraid.md` has the full reference under "After a mod update" and "How friends follow the list".
 
@@ -343,9 +360,16 @@ The server uses one port, UDP 30502. No TCP port is needed.
 - **Docker Desktop on Windows:** allow inbound UDP 30502 in Windows Defender Firewall if Windows asks or if friends on
   the LAN cannot connect.
 
-Passwords cross the network in plain text under the current login protocol. Anyone who can read the traffic between
-a player and the server can read that player's password. Every player should use a password that they use nowhere
-else.
+No password crosses the network. The game proves the password with a challenge and a proof, and a new password travels
+sealed. Before it has a name, a connection may send only the protocol packet, then the login start and the proof on a
+server with a password or accounts (or the username packet on a server with neither), each at most 64 KiB. A person who
+records a login can still guess a weak password offline, so the server password and every new password need 12 or more
+characters and must not be a common password (the Host window of a hosted game has no such rule). The game traffic
+itself is not encrypted, and a person in the middle who controls the connection can take over a session after a correct
+login. Every player should use a password that they use nowhere else. `SECURITY.md` lists the limits.
+
+A game that a player hosts from the Host window uses the same login with the host's password. The arbiter, the headless
+helper game of a hosted game, cannot join a hosted game that has a password. This was so before v0.1.1 too.
 
 ## Updating and rolling back
 
@@ -362,22 +386,58 @@ docker rm rimworld-mp
 
 Then run the run line above with `<new tag>` in place of `0.1.0`. The world stays in the volume. Every player moves
 to the matching Workshop build, and with the mod pin on an admin joins first, so the server pins the list on the new
-build.
+build. After an update, the webhook says when friends can join (`server.ready`), so the owner no longer relays it by hand.
+
+After an update, `docker exec rimworld-mp mpctl status full` shows the build, the pin state and anything that needs
+attention. `docker exec rimworld-mp mpctl status --json` prints the same values as one line for scripts.
+
+The update from 0.1.0 to 0.1.1 has two more steps, one before the start and one after it. Before the start, if
+`settings.toml` has `hasPassword = true` with `password = ""` and accounts are off, set `hasPassword = false`: on 0.1.1
+that pair refuses every login. With accounts on it keeps meaning no server password. The first start with accounts on
+rewrites `players.toml` in the new form and logs `Converted <n> password hashes in players.toml to login verifiers.` A
+start with accounts off and a reload leave the old form, so restart once after you turn accounts on. The server still
+loads a plain `password` and warns about it. Make the verifier of your current server password and swap the line, as in
+"Preparing the data". Type the password when the command asks for it. Every swap changes the salt, whatever the
+password: the verifier has a random salt of its own, and the plain key was salted from `server-secret.bin`. On a server
+with accounts off every saved login then stops fitting: the game shows `The saved password was rejected and has been
+forgotten.` and each friend types the password once. A server with accounts on keeps its players' own saved logins, and
+a set-up needs nothing saved. The same happens when `server-secret.bin` is lost while a plain `password` is in use. If
+the command refuses the password because it has fewer than 12 characters or is a common one, choose a new password of 12
+or more characters and give it to the players. With accounts off every player needs it, and with accounts on only a
+first login does.
+
+```bash
+docker exec -it rimworld-mp mpctl server-password
+```
+
+Put the printed `passwordVerifier = "..."` line in `settings.toml` in place of the `password` line, then reload:
+
+```bash
+docker exec rimworld-mp mpctl reload
+```
+
+Every player then updates the mod, since a game of protocol 5709 is refused.
 
 To roll back, do the same with the older tag. Take a backup before every update, because an older build may not read
-what a newer one wrote. `docs/hosting-unraid.md` covers the cases under "Going back to an older build".
+what a newer one wrote. Going back from 5710 to 5709 means restoring the backup from before the update: a `players.toml`
+in the new form does not load on 5709. `docs/hosting-unraid.md` covers the cases under "Going back to an older build".
+
+The server marks a new data directory with `line.txt` (`1.6`) and refuses a folder that a RimWorld 1.7 server marked,
+before it writes anything into it. Going back from a 1.7 server means giving this server its 1.6 data directory again;
+`docs/hosting-unraid.md` has the steps under "Going back to RimWorld 1.6".
 
 ## Backups
 
 Stop the server first, so the files are not written while you copy them, and start it again afterwards. Copy all of
-`/data`: `settings.toml`, `players.toml`, `save.zip`, `Saved/`, `history/` (the stored generations of the world), the
-`modpin.*` files, the `modlist-planned.*` files and `mailbox.toml`. `desyncs/` holds desync reports and can be left out.
+`/data`: `settings.toml`, `players.toml`, `server-secret.bin`, `save.zip`, `Saved/`, `history/` (the stored generations
+of the world), the `modpin.*` files, the `modlist-planned.*` files and `mailbox.toml`. `desyncs/` holds desync reports
+and can be left out.
 
 For a named volume, in bash:
 
 ```bash
 docker stop rimworld-mp
-docker run --rm -v rimworld-mp-data:/data:ro --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.0 -czf - -C /data . > rimworld-mp-data-$(date +%Y%m%d).tar.gz
+docker run --rm -v rimworld-mp-data:/data:ro --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.1 -czf - -C /data . > rimworld-mp-data-$(date +%Y%m%d).tar.gz
 docker start rimworld-mp
 ```
 
@@ -385,15 +445,21 @@ In PowerShell, into the current folder:
 
 ```powershell
 docker stop rimworld-mp
-docker run --rm -v rimworld-mp-data:/data:ro -v "${PWD}:/backup" --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.0 -czf /backup/rimworld-mp-data.tar.gz -C /data .
+docker run --rm -v rimworld-mp-data:/data:ro -v "${PWD}:/backup" --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.1 -czf /backup/rimworld-mp-data.tar.gz -C /data .
 docker start rimworld-mp
 ```
+
+A `players.toml` from before 0.1.1, in a backup or in the tar of an update, holds each password in a form that works as
+a login key for its account. The rewritten file does not. Only a start with accounts on rewrites it, so restart once
+after you turn accounts on. Keep such copies as private as the live file, or delete them once the upgrade is settled. A
+player who changes their password after the upgrade makes old copies useless unless the holder also recorded the change
+and a later login.
 
 To restore, stop the server, then unpack a backup into an empty volume as uid 99:
 
 ```bash
 docker volume create rimworld-mp-data-restored
-docker run --rm -i --user 99:100 -v rimworld-mp-data-restored:/data --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.0 -xzf - -C /data < rimworld-mp-data-20261124.tar.gz
+docker run --rm -i --user 99:100 -v rimworld-mp-data-restored:/data --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.1 -xzf - -C /data < rimworld-mp-data-20261124.tar.gz
 ```
 
 and start the container with that volume. With a bind mount, stop the server and copy the folder. The server keeps

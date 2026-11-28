@@ -145,7 +145,7 @@ public static class AccountFile
         if (entry.TryGetValue("hash", out var hashValue))
         {
             if (hashValue is not string h) return Bad("hash", SettingsProblemKind.WrongType);
-            if (!PasswordHash.TryParse(h, out _, out _, out _)) return Bad("hash", SettingsProblemKind.HashDoesNotParse);
+            if (!ScramVerifier.TryFromStored(h, out _)) return Bad("hash", SettingsProblemKind.HashDoesNotParse);
             hash = h;
         }
 

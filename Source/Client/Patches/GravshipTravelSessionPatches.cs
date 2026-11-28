@@ -30,7 +30,7 @@ namespace Multiplayer.Client.Patches
     // so it sits in the shared <>c class and its instance holds no engine or map. Its command is routed by the
     // issuer's selection (SyncContext.MapSelected), or runs as a world command when nothing is selected, so
     // Find.CurrentMap there can be each viewer's own map. The postfix closes the sessions that wait at a pre-launch
-    // confirmation, which every client holds equally.
+    // confirmation, which every client holds equally, and each client closes those maps' dialogs.
     [HarmonyPatch]
     public static class PatchGravshipPreLaunchCancel
     {
@@ -44,8 +44,7 @@ namespace Multiplayer.Client.Patches
             if (Multiplayer.Client == null) return;
             if (!Multiplayer.ExecutingCmds) return;
 
-            GravshipTravelUtils.CloseEverySessionAtPreLaunchConfirmation();
-            GravshipTravelUtils.CloseGravshipPrelaunchDialog();
+            GravshipTravelUtils.CancelEveryPreLaunchConfirmation();
         }
     }
 
@@ -57,7 +56,8 @@ namespace Multiplayer.Client.Patches
             if (Multiplayer.Client == null) return;
             if (!launching) return;
 
-            GravshipTravelUtils.CloseGravshipPrelaunchDialog();
+            // The confirm closes its own map's dialog, so another map's pre-launch question stays on screen.
+            GravshipTravelUtils.CloseGravshipPrelaunchDialog(__instance.engine?.Map);
             // Harmony runs this postfix also when a prefix skipped the method. The unsafe action cancel
             // (Guardrails/UnsafeActionCancels.cs, ChooseDestinationCancel) skips it while the server forbids the launch.
             // No picker opens then, so no session opens either.

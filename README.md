@@ -25,16 +25,18 @@ happen with the original mod belong to [rwmt/Multiplayer](https://github.com/rwm
 The server image is `ghcr.io/cyberpotato54/multiplayer:<version>`. A client joins only a server of its own build, so
 the image tag must match the Workshop build.
 
-The Workshop build of version 0.1.0 is this repository's v0.1.0 tag. The part of its build string after the `+` is the
+The Workshop build of version 0.1.1 is this repository's v0.1.1 tag. The part of its build string after the `+` is the
 build id, not a commit here. Development happens in another repository, and this one receives a snapshot of each
 release. The build id names the release's commit there. `deploy/release-build.txt` holds it, and a local build of the
 server image uses it (see `docs/hosting.md`).
 
 ## Security note
 
-Under the current login protocol, passwords cross the network in plain text. Anyone who can read the traffic between a
-player and the server can read that player's password. Use a unique password for each server, one that you use
-nowhere else.
+No password, server password, new password or device key crosses the network. The game proves the password with a
+challenge and a proof, and the server stores verifiers of the passwords. A person who records a login can still guess a
+weak password offline, so new passwords need 12 or more characters and must not be a common password. Use a unique
+password for each server, one that you use nowhere else. The game traffic itself is not encrypted, and a person in the
+middle who controls the connection can take over a session after a correct login. `SECURITY.md` lists the limits.
 
 ## Credits
 

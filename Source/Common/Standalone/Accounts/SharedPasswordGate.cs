@@ -71,12 +71,13 @@ public sealed class SharedPasswordGate
 
     /// <summary>
     /// The refusal text for a spent budget, else null, and the login goes on as the password says. The budget comes
-    /// before the answer, so a refusal tells nothing about the password. deviceKey is the key of a key form, else null.
+    /// before the answer, so a refusal tells nothing about the password. deviceHash is the DeviceKey.Hash text the
+    /// proof sealed, else null; the seal opens only with a correct proof.
     /// </summary>
-    public string? Decide(string name, string? source, bool correct, string? deviceKey = null)
+    public string? Decide(string name, string? source, bool correct, string? deviceHash = null)
     {
         var key = RecordKey(name, source);
-        var device = deviceKey != null ? DevicePrefix + DeviceKey.Hash(deviceKey) : null;
+        var device = deviceHash != null ? DevicePrefix + deviceHash : null;
 
         // Only the device's own logins can fail under its key, so only they can take it off the reserve.
         var reserved = device != null && known.ContainsKey(device.Substring(4)) &&

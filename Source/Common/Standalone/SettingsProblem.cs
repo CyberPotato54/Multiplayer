@@ -20,7 +20,9 @@ public enum SettingsProblemKind
     FileNotFound,
     MissingTable,
     Unreadable,
-    PlaceholderPassword
+    PlaceholderPassword,
+    VerifierDoesNotParse,
+    PasswordAndVerifier
 }
 
 /// <summary>
@@ -60,6 +62,8 @@ public sealed record SettingsProblem(string File, int? Line, string? Table, stri
         SettingsProblemKind.MissingTable => "missing table",
         SettingsProblemKind.Unreadable => "unreadable",
         SettingsProblemKind.PlaceholderPassword => "still the example's placeholder",
+        SettingsProblemKind.VerifierDoesNotParse => "verifier does not parse",
+        SettingsProblemKind.PasswordAndVerifier => "password and passwordVerifier are both set",
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
 }

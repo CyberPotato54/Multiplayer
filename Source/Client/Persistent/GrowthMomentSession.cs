@@ -67,12 +67,35 @@ public class GrowthMomentSession(Map map) : ExposableSession(null), ITickingSess
     // Windows are only for the players of the child's faction
     private bool IsLocalPlayersChild => Pawn?.Faction == Multiplayer.RealPlayerFaction;
 
+    // v0.1.1: the window is only offered to the child's players, but a modified client can send the synced commands
+    // directly. A command runs under its issuer's faction on every client: AsyncTimeComp and AsyncWorldTimeComp push
+    // cmd.GetFaction(), which the server takes from the sending player, so Faction.OfPlayer is the issuer's faction
+    // here. Every client refuses the same commands. Without multifaction there is one player faction and every
+    // command passes. Each synced entry point that changes the choices or ends the moment calls this first.
+    public static bool IssuerMayChoose(Pawn child)
+    {
+        if (Multiplayer.Client == null || Multiplayer.game?.gameComp is not { multifaction: true }) return true;
+
+        var issuer = Faction.OfPlayer;
+        if (child?.Faction == issuer) return true;
+
+        Log.Warning($"Growth moment: refused a command for {child?.Name?.ToStringShort ?? "no child"} from faction " +
+                    $"{issuer?.loadID.ToString() ?? "none"}, the child's faction is {child?.Faction?.loadID.ToString() ?? "none"}.");
+        return false;
+    }
+
+    // The cancel of the letter's synced MakeChoices (SyncDelegates.InitChoiceLetters)
+    public static bool RefusesLetterCommand(object target) =>
+        !IssuerMayChoose((target as ChoiceLetter_GrowthMoment)?.pawn);
+
     // The indexes come from another client's command (SEC1 N5). Every client drops what does not index the letter's
     // choices, which TryAddSession drew on every client: an unknown trait becomes no choice, and an unknown or repeated
     // passion is left out. The indexes only drive the window, so this changes no simulation state.
     [SyncMethod]
     public void UpdateChoices(int traitIdx, List<int> passionIndexes)
     {
+        if (!IssuerMayChoose(Pawn)) return;
+
         var traitCount = letter?.traitChoices?.Count ?? 0;
         var passionCount = letter?.passionChoices?.Count ?? 0;
         this.traitIdx = traitIdx == NoTraitTraitIdx || (traitIdx >= 0 && traitIdx < traitCount) ? traitIdx : NullTraitIdx;
@@ -113,6 +136,9 @@ public class GrowthMomentSession(Map map) : ExposableSession(null), ITickingSess
         Scribe_Collections.Look(ref passionIndexes, "passionIndexes", LookMode.Value);
     }
 
+    // No issuer check: the letter stack calls this in the simulation (ReceiveLetterPatch), where Faction.OfPlayer is
+    // the ticking context. It adds the session every client already adds for the letter and draws the seeded choices.
+    // It changes no choice and ends no moment.
     [SyncMethod]
     public static GrowthMomentSession TryAddSession(ChoiceLetter_GrowthMoment letter)
     {
@@ -243,6 +269,8 @@ public class GrowthMomentWindow : Dialog_GrowthMomentChoices
     [SyncMethod]
     static void OpenSessionWindow(ChoiceLetter_GrowthMoment letter)
     {
+        if (!GrowthMomentSession.IssuerMayChoose(letter?.pawn)) return;
+
         var sess = GrowthMomentSession.TryAddSession(letter);
         if (Multiplayer.ExecutingCmds && TickPatch.currentExecutingCmdIssuedBySelf)
             using (LocalOnlyScope.Enter())

@@ -23,6 +23,18 @@ public class DockerBuildFilesTest
         Assert.That(compose, Does.Contain("\n      args:\n        MP_GIT_HASH: ${MP_GIT_HASH:-}\n"));
     }
 
+    // A Windows checkout with autocrlf gives release-build.txt a CR, which $(cat ...) keeps and the Dockerfile's build
+    // id check refuses. The compose comment strips it, as docs/hosting.md does (n1 docs audit, finding 11).
+    [Test]
+    public void Compose_TellsHowToReadTheBuildId_WithoutALineEnd()
+    {
+        var compose = Read("Source", "Server", "docker-compose.yml");
+
+        Assert.That(compose, Does.Contain(
+            "#   MP_GIT_HASH=$(tr -d '\\r\\n' < ../../deploy/release-build.txt) docker compose build\n"));
+        Assert.That(compose, Does.Not.Contain("$(cat "));
+    }
+
     [Test]
     public void Dockerfile_RefusesABuildWithoutTheHash()
     {

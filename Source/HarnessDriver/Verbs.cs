@@ -117,6 +117,8 @@ namespace Multiplayer.Harness.Driver
                 ["forge-pilot"] = runner => new ForgePilotVerb(runner),
                 ["forge-activate"] = runner => new ForgeActivateVerb(runner),
                 ["queue-incident"] = runner => new QueueIncidentVerb(runner),
+                ["pit-collapse"] = runner => new PitCollapseVerb(runner),
+                ["harbinger-check"] = runner => new HarbingerCheckVerb(runner),
             };
     }
 

@@ -283,6 +283,16 @@ public class PlannedModListTest
     }
 
     [Test]
+    public void IdsFile_OneBadLine_IsCountedInTheSingular()
+    {
+        WriteIds("junk", "example.alpha\t7\tv\tA");
+        LoadRimPy();
+
+        Assert.That(logs, Does.Contain("Mods: modlist-planned.ids has 1 line the server cannot read. It is skipped."));
+        Assert.That(Entry("example.alpha").WorkshopId, Is.EqualTo(7UL));
+    }
+
+    [Test]
     public void IdsFile_HandEdited_WithAByteOrderMarkAndWindowsLineEnds_IsRead()
     {
         File.WriteAllText(list.IdsFilePath, "example.alpha\t7\tu\tA\r\nexample.beta\t8\tv\r\n",
@@ -292,6 +302,36 @@ public class PlannedModListTest
         Assert.That(logs, Has.None.Contains("cannot read"));
         Assert.That(Entry("example.alpha"), Is.EqualTo(new PlannedEntry("example.alpha", "A", 7, false)));
         Assert.That(Entry("example.beta"), Is.EqualTo(new PlannedEntry("example.beta", null, 8, true)));
+    }
+
+    // A header of another version comes from a newer server. This server neither reads its lines nor writes over
+    // them, as for a file it cannot read, so going back to an older build keeps the newer file.
+    [Test]
+    public void IdsFile_OfAnotherVersion_IsNotRead_AndNotWritten()
+    {
+        const string newer = "# modlist-planned.ids 2\nexample.alpha\t7\tv\tA\textra\n";
+        File.WriteAllText(list.IdsFilePath, newer);
+        LoadRimPy();
+
+        Assert.That(logs, Does.Contain("Mods: modlist-planned.ids is version 2, which this server does not read. " +
+                                       "The server keeps the Workshop ids it read before."));
+        Assert.That(Entry("example.alpha").WorkshopId, Is.EqualTo(0UL));
+
+        list.SetId("example.beta", 1002, true, null);
+        Assert.That(File.ReadAllText(list.IdsFilePath), Is.EqualTo(newer));
+        Assert.That(Entry("example.beta").WorkshopId, Is.EqualTo(1002UL));
+    }
+
+    // The header this server writes, and a hand-edited file without one, are read.
+    [TestCase("# modlist-planned.ids 1\n")]
+    [TestCase("")]
+    public void IdsFile_OfThisVersionOrWithoutAHeader_IsRead(string header)
+    {
+        File.WriteAllText(list.IdsFilePath, header + "# a comment\nexample.alpha\t7\tv\tA\n");
+        LoadRimPy();
+
+        Assert.That(Entry("example.alpha").WorkshopId, Is.EqualTo(7UL));
+        Assert.That(logs, Has.None.Contains("version"));
     }
 
     [Test]
@@ -333,7 +373,7 @@ public class PlannedModListTest
 
         Assert.That(Entry("example.alpha"), Is.EqualTo(new PlannedEntry("example.alpha", "Alpha", 2222, true)));
 
-        // Pin Off: the reference stays in memory, but nothing is pinned.
+        // A server with no pin loaded (a new ModPin): the reference stays in memory, but nothing is pinned.
         server.modPin = new ModPin(server, dir.Path);
         Assert.That(server.modPin.Pinned, Is.False);
         Assert.That(Entry("example.alpha"), Is.EqualTo(new PlannedEntry("example.alpha", null, 1111, false)));
@@ -537,5 +577,168 @@ public class PlannedModListTest
         Assert.That(list.Clear(), Is.True);
         Assert.That(list.Refusal, Is.Null);
         Assert.That(list.StatusLines(), Is.Empty);
+    }
+
+    // ---- v0.1.1 backlog, plan M Minor 4: a planned list that an earlier pin matched is not served after a re-pin ----
+
+    private static readonly ClientInitDataPacket.ModData[] RimPyMods =
+    {
+        Mod("Core", "ludeon.rimworld"), Mod("Alpha", "example.alpha"), Mod("Beta", "example.beta"),
+        Mod("Multiplayer", ForkIds.PackageId)
+    };
+
+    // A later pin stores another list, as ModPin.RaisePinned does: the init data first, then OnPinned.
+    private void RePin(params ClientInitDataPacket.ModData[] mods)
+    {
+        var packet = new ClientInitDataPacket
+        {
+            rwVersion = "1.6.4633",
+            debugOnlySyncCmds = [1, 2],
+            hostOnlySyncCmds = [3],
+            modCtorRoundMode = RoundModeEnum.ToNearest,
+            staticCtorRoundMode = RoundModeEnum.ToNearest,
+            defInfos = [new KeyedDefInfo { name = "Def0", count = 10, hash = 100 }],
+            includeConfigs = false,
+            rawMods = []
+        };
+        packet.Mods = mods.ToList();
+        server.SetInitData(ModPin.InitDataOf(packet));
+        list.OnPinned(packet.Mods);
+    }
+
+    // The planned list with both Workshop ids verified, pinned once by the owner's join (the list matched).
+    private void PlannedAndPinned()
+    {
+        server.plannedMods = list;
+        LoadRimPy();
+        list.SetId("example.alpha", 1001, true, null);
+        list.SetId("example.beta", 1002, true, null);
+        Pin(RimPyMods);
+        Assert.That(list.MatchesPin, Is.True);
+    }
+
+    [Test]
+    public void AMatchingPin_KeepsServingTheList()
+    {
+        PlannedAndPinned();
+
+        Assert.That(list.PacketFor(AccountTestPlayers.AddJoining(server, "bob")), Is.Not.Null);
+    }
+
+    [Test]
+    public void ADifferentRePin_StopsServingAListAnEarlierPinMatched()
+    {
+        PlannedAndPinned();
+        logs.Clear();
+
+        RePin(Mod("Core", "ludeon.rimworld"), Mod("Gamma", "example.gamma"), Mod("Multiplayer", ForkIds.PackageId));
+
+        Assert.That(list.PacketFor(AccountTestPlayers.AddJoining(server, "bob")), Is.Null);
+        Assert.That(logs, Does.Contain(
+            "Mods: the pinned list no longer matches the planned list in modlist-planned.xml, which an earlier pin " +
+            "matched, so friends are not offered it. Change the file, remove it with mods plan clear, or offer it " +
+            "again by deleting the line that starts with # pinned in modlist-planned.ids and running mods plan " +
+            "reload."));
+        Assert.That(list.StatusLines()[0], Is.EqualTo(
+            "Planned list: 4 mods, 2 with a Workshop id. An earlier pin matched it, so friends are not offered it."));
+    }
+
+    // The server remembers the match in the ids file, so a restart does not serve the old list again.
+    [Test]
+    public void ARestart_AfterADifferentRePin_DoesNotServeTheOldListAgain()
+    {
+        PlannedAndPinned();
+        RePin(Mod("Core", "ludeon.rimworld"), Mod("Gamma", "example.gamma"), Mod("Multiplayer", ForkIds.PackageId));
+
+        var restarted = new PlannedModList(server, dir.Path);
+        restarted.Load();
+
+        Assert.That(restarted.PacketFor(AccountTestPlayers.AddJoining(server, "bob")), Is.Null);
+    }
+
+    // A changed file is a new plan, and the server offers it.
+    [Test]
+    public void AChangedFile_AfterADifferentRePin_IsServed()
+    {
+        PlannedAndPinned();
+        RePin(Mod("Core", "ludeon.rimworld"), Mod("Gamma", "example.gamma"), Mod("Multiplayer", ForkIds.PackageId));
+
+        WritePlanned("ludeon.rimworld", "example.alpha", "example.beta", "example.delta", ForkIds.PackageId);
+        list.Load();
+
+        Assert.That(list.PacketFor(AccountTestPlayers.AddJoining(server, "bob")), Is.Not.Null);
+        Assert.That(list.StatusLines()[0], Does.EndWith("It is the next list."));
+    }
+
+    // Pinning the planned list again makes it the pinned list, and the server offers it again.
+    [Test]
+    public void PinningTheListAgain_ServesItAgain()
+    {
+        PlannedAndPinned();
+        RePin(Mod("Core", "ludeon.rimworld"), Mod("Gamma", "example.gamma"), Mod("Multiplayer", ForkIds.PackageId));
+
+        RePin(RimPyMods);
+
+        Assert.That(list.PacketFor(AccountTestPlayers.AddJoining(server, "bob")), Is.Not.Null);
+    }
+
+    // A planned list that no pin ever matched stays the next list, whatever the pin holds.
+    [Test]
+    public void APlannedListNoPinMatched_IsStillServed_AfterAPin()
+    {
+        server.plannedMods = list;
+        LoadRimPy();
+        list.SetId("example.alpha", 1001, true, null);
+        list.SetId("example.beta", 1002, true, null);
+
+        Pin(Mod("Core", "ludeon.rimworld"), Mod("Gamma", "example.gamma"), Mod("Multiplayer", ForkIds.PackageId));
+
+        Assert.That(list.PacketFor(AccountTestPlayers.AddJoining(server, "bob")), Is.Not.Null);
+    }
+
+    // Only a pin of another list makes the list superseded. With no pin loaded (pin Off by a reload, a new build before
+    // its re-pin) the list is offered as before (review M2).
+    [Test]
+    public void NoPinLoaded_AfterAMatch_OffersTheListAsBefore()
+    {
+        PlannedAndPinned();
+
+        server.modPin = new ModPin(server, dir.Path);
+        Assert.That(server.modPin.Pinned, Is.False);
+
+        Assert.That(list.Superseded, Is.False);
+        Assert.That(list.PacketFor(AccountTestPlayers.AddJoining(server, "bob")), Is.Not.Null);
+        Assert.That(list.StatusLines()[0], Does.EndWith("It is the next list."));
+    }
+
+    // The re-pin's advice works: without the # pinned line, a reload offers the same list again (review M3).
+    [Test]
+    public void DeletingThePinnedLine_AndAReload_OffersTheListAgain()
+    {
+        PlannedAndPinned();
+        RePin(Mod("Core", "ludeon.rimworld"), Mod("Gamma", "example.gamma"), Mod("Multiplayer", ForkIds.PackageId));
+        Assert.That(list.Superseded, Is.True);
+
+        var lines = File.ReadAllLines(list.IdsFilePath).Where(l => !l.StartsWith("# pinned ")).ToArray();
+        File.WriteAllText(list.IdsFilePath, string.Join("\n", lines) + "\n");
+        list.Load();
+
+        Assert.That(list.Superseded, Is.False);
+        Assert.That(list.PacketFor(AccountTestPlayers.AddJoining(server, "bob")), Is.Not.Null);
+        Assert.That(Entry("example.alpha").WorkshopId, Is.EqualTo(1001UL), "the learned ids stay");
+    }
+
+    // mods plan clear forgets the match with the files.
+    [Test]
+    public void Clear_ForgetsTheMatch()
+    {
+        PlannedAndPinned();
+        RePin(Mod("Core", "ludeon.rimworld"), Mod("Gamma", "example.gamma"), Mod("Multiplayer", ForkIds.PackageId));
+        list.Clear();
+
+        LoadRimPy();
+        list.SetId("example.alpha", 1001, true, null);
+
+        Assert.That(list.PacketFor(AccountTestPlayers.AddJoining(server, "bob")), Is.Not.Null);
     }
 }

@@ -38,9 +38,10 @@ public static class PlannedModListFile
     private const string DtdRefusal = "it holds a DTD, which the server does not read";
 
     // The game's ModMetaData.PackageIdFormatRegex, with \z for $ so a trailing newline does not pass. The id is
-    // trimmed first, so a trailing newline in the file never reaches this check.
+    // trimmed first, so a trailing newline in the file never reaches this check. The length comes from
+    // MaxPackageIdChars, so the two cannot drift apart.
     private static readonly Regex PackageIdRegex = new(
-        @"^(?=.{1,60}\z)(?!\.)(?!.*\.\.)(?=.*\.)[A-Za-z0-9.]*[A-Za-z0-9]\z",
+        @"^(?=.{1," + MaxPackageIdChars + @"}\z)(?!\.)(?!.*\.\.)(?=.*\.)[A-Za-z0-9.]*[A-Za-z0-9]\z",
         RegexOptions.CultureInvariant);
 
     public static PlannedListRead Parse(byte[] bytes)
@@ -103,8 +104,9 @@ public static class PlannedModListFile
             var id = Normalize(raw, out var mapped);
             if (id == null)
             {
-                lines.Add($"Mods: the planned list skips entry {n}: \"{HistoryText.Clean(raw, LogIdChars)}\" " +
-                          "is not a package id.");
+                // A double quote in the text would end the quoted part early, so the line shows it as a single quote.
+                lines.Add($"Mods: the planned list skips entry {n}: " +
+                          $"\"{HistoryText.Clean(raw, LogIdChars).Replace('"', '\'')}\" is not a package id.");
                 continue;
             }
 
@@ -125,7 +127,9 @@ public static class PlannedModListFile
             if (names != null && i < names.Count)
             {
                 if (HoldsElements(names[i]!)) return Refuse($"name {n} holds XML elements");
-                var cut = CutName(HistoryText.Clean(names[i]!.InnerText.Trim(), MaxNameBytes));
+                // Tabs and line breaks become spaces before the other control characters are replaced.
+                var spaced = names[i]!.InnerText.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
+                var cut = CutName(HistoryText.Clean(spaced, MaxNameBytes));
                 if (cut.Length > 0) name = cut;
             }
 

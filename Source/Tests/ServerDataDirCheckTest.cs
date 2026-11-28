@@ -307,6 +307,17 @@ public class ServerDataDirCheckTest
         Assert.That(ServerDataDirCheck.ParseProcStatus(status), Is.Null);
 
     [Test]
+    public void UnreadableServerSecret_Fails()
+    {
+        RequireEnforcedPermissions();
+        var secret = Path.Combine(data, "server-secret.bin");
+        File.WriteAllBytes(secret, new byte[32]);
+        File.SetUnixFileMode(secret, NoAccess);
+
+        Assert.That(ServerDataDirCheck.Check(data, User), Does.StartWith(Expected("read", secret)));
+    }
+
+    [Test]
     public void UnreadableModPin_Fails()
     {
         RequireEnforcedPermissions();

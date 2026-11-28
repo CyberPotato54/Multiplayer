@@ -49,7 +49,7 @@ public class FactionCommandTest
             new Account("bob", "Bob", Created: "2026-11-01"),
         ]));
         server.standaloneSettings = SettingsFile.Read("[identity]\naccounts = true").Tables;
-        var registry = new AccountRegistry(server, dir.Path, Pbkdf2Hasher.Instance);
+        var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
         Assert.That(registry.LoadAtStart(), Is.Null);
         server.accounts = registry;
         memory = new FactionMemory(server, saved, FactionMemoryMode.Owned);

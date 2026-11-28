@@ -53,7 +53,7 @@ public class ServerModulesTest
         foreach (var phase in Enum.GetValues<ServerPhase>())
             Assert.DoesNotThrow(() => ServerModules.Run(phase, host));
 
-        Assert.That(Directory.GetFileSystemEntries(dir.Path), Is.Empty);
+        Assert.That(Directory.GetFileSystemEntries(dir.Path).Select(Path.GetFileName), Is.EqualTo(new[] { "server-secret.bin" }));
     }
 
     private static IEnumerable<string[]> ClientArgs()

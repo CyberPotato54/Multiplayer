@@ -1,5 +1,8 @@
+using System.Text;
 using Multiplayer.Common;
+using Multiplayer.Common.Networking.Packet;
 using Multiplayer.Common.Util;
+using Tests.Fuzz;
 
 namespace Tests;
 
@@ -58,7 +61,110 @@ public class BootstrapSettingsTest
         Assert.That(File.ReadAllText(path), Does.Contain("gameName = \"Bootstrap Test\""));
     }
 
-    // Final sweep L-9: the uploaded settings.toml holds the server password and the webhook URL.
+    private const string MadeUpPassword = "made-up phrase 1";
+
+    private static string VerifierText() => TestLogin.Verifier(MadeUpPassword).Format();
+
+    [Test]
+    public void Binder_CarriesTheVerifierAndNeverThePassword()
+    {
+        var verifier = VerifierText();
+        var settings = new ServerSettings
+        {
+            gameName = "Made-up game", hasPassword = true, password = MadeUpPassword, passwordVerifier = verifier
+        };
+
+        var bytes = new ClientBootstrapSettingsPacket(settings).Serialize().data;
+        var read = new ClientBootstrapSettingsPacket();
+        read.Bind(new PacketReader(new ByteReader(bytes)));
+
+        var arrived = read.settings!;
+        Assert.That(IndexOf(bytes, Encoding.UTF8.GetBytes(MadeUpPassword)), Is.EqualTo(-1));
+        Assert.That(arrived.passwordVerifier, Is.EqualTo(verifier));
+        Assert.That(arrived.password, Is.EqualTo(""));
+        Assert.That(arrived.hasPassword, Is.True);
+        Assert.That(arrived.gameName, Is.EqualTo("Made-up game"));
+    }
+
+    [Test]
+    public void Binder_RefusesAVerifierLongerThanAVerifierCanBe()
+    {
+        var w = new ByteWriter();
+        new ClientBootstrapSettingsPacket(new ServerSettings
+        {
+            hasPassword = true, passwordVerifier = new string('a', ScramVerifier.MaxTextLength + 1)
+        }).Bind(new LenientPacketWriter(w));
+
+        var read = new ClientBootstrapSettingsPacket();
+        Assert.Throws<ReaderException>(() => read.Bind(new PacketReader(new ByteReader(w.ToArray()))));
+    }
+
+    private static int IndexOf(byte[] haystack, byte[] needle)
+    {
+        for (var i = 0; i + needle.Length <= haystack.Length; i++)
+            if (haystack.AsSpan(i, needle.Length).SequenceEqual(needle))
+                return i;
+        return -1;
+    }
+
+    // hasPassword, password, verifier ("valid" makes one)
+    [TestCase(true, MadeUpPassword, "")]
+    [TestCase(true, "", "")]
+    [TestCase(true, "", "scram-sha256$nonsense")]
+    [TestCase(true, MadeUpPassword, "valid")]
+    [TestCase(false, MadeUpPassword, "")]
+    [TestCase(false, MadeUpPassword, "valid")]
+    public void TryWriteSettings_RefusesAPasswordWithoutAVerifier(bool hasPassword, string password, string verifier)
+    {
+        var dir = tempDir = Directory.CreateTempSubdirectory("mp-bootstrap-").FullName;
+        var path = Path.Combine(dir, "settings.toml");
+        var settings = new ServerSettings
+        {
+            hasPassword = hasPassword, password = password,
+            passwordVerifier = verifier == "valid" ? VerifierText() : verifier
+        };
+
+        var e = Assert.Throws<FormatException>(() => ServerBootstrapState.TryWriteSettings(path, settings))!;
+
+        Assert.That(e.Message, Is.EqualTo("the server password must arrive as a verifier"));
+        Assert.That(Directory.GetFiles(dir), Is.Empty);
+    }
+
+    [Test]
+    public void TryWriteSettings_RefusesABrokenVerifier_WithThePasswordOff()
+    {
+        var dir = tempDir = Directory.CreateTempSubdirectory("mp-bootstrap-").FullName;
+        var path = Path.Combine(dir, "settings.toml");
+
+        var e = Assert.Throws<FormatException>(() => ServerBootstrapState.TryWriteSettings(path,
+            new ServerSettings { hasPassword = false, passwordVerifier = "scram-sha256$nonsense" }))!;
+
+        Assert.That(e.Message, Is.EqualTo("settings.toml, passwordVerifier: verifier does not parse"));
+        Assert.That(Directory.GetFiles(dir), Is.Empty);
+    }
+
+    [Test]
+    public void TryWriteSettings_WritesPasswordVerifier()
+    {
+        var dir = tempDir = Directory.CreateTempSubdirectory("mp-bootstrap-").FullName;
+        var path = Path.Combine(dir, "settings.toml");
+        var verifier = VerifierText();
+
+        var written = ServerBootstrapState.TryWriteSettings(path,
+            new ServerSettings { hasPassword = true, passwordVerifier = verifier });
+
+        Assert.That(written, Is.True);
+        var text = File.ReadAllText(path);
+        Assert.That(text, Does.Contain("passwordVerifier = \"scram-sha256$"));
+        var read = SettingsFile.Read(text);
+        Assert.That(read.Problem, Is.Null);
+        Assert.That(read.Flat.hasPassword, Is.True);
+        Assert.That(read.Flat.password, Is.Empty);
+        Assert.That(read.Flat.passwordVerifier, Is.EqualTo(verifier));
+        Assert.That(ServerPasswordSetting.Check(read.Flat), Is.Null);
+    }
+
+    // Final sweep L-9: the uploaded settings.toml holds the server password's verifier and the webhook URL.
     [Test]
     public void TryWriteSettings_RestrictsTheFileToItsOwner()
     {
@@ -73,7 +179,8 @@ public class BootstrapSettingsTest
         };
         try
         {
-            Assert.That(ServerBootstrapState.TryWriteSettings(path, new ServerSettings { password = "pw" }), Is.True);
+            Assert.That(ServerBootstrapState.TryWriteSettings(path,
+                new ServerSettings { hasPassword = true, passwordVerifier = VerifierText() }), Is.True);
         }
         finally
         {

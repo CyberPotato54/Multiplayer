@@ -119,11 +119,15 @@ namespace Multiplayer.Common
         public ServerAutosave? autosave;   // set by HistoryModule on every standalone server, history on or off
         public StandaloneHistory? history;   // set only by HistoryModule; null on a hosted game
         public ModPin? modPin;   // set only by HistoryModule; null on a hosted game
+        public ReadySignal? readySignal;   // set only by HistoryModule; null on a hosted game
         public PlannedModList? plannedMods;   // set only by HistoryModule; null on a hosted game
     public EvidencePolicy? evidence;   // set only by HistoryModule; null on a hosted game
+        public Func<HostStatusExtras>? hostStatusExtras;   // set only by OpsRuntime.AfterLoad; null on a hosted game
         public ShutdownCountdown? shutdown;
         public SettingsReloader? settingsReloader;
         public AccountRegistry? accounts;
+        public LoginSecret? loginSecret;   // set by IdentityModule.AfterLoad
+        public ScramVerifier? serverVerifier;   // the server password as a verifier; set by IdentityModule.AfterLoad and every reload
         public FactionMemory? factionMemory;
         public ServerTimings? timings;   // set only by OpsModule.AfterLoad; null on a hosted game
 

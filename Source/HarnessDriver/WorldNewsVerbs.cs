@@ -253,7 +253,8 @@ namespace Multiplayer.Harness.Driver
         /// <summary>The kind of the entry, the ids its look targets name (each world object's ID, each thing's
         /// thingIDNumber, and the uniqueID of the map a target lies on: the map of a cell, the map holding a thing, or
         /// the map of a map parent) and its CreatedTicksGame (a message's startingTick, a letter's arrivalTick, a
-        /// dialog's createdTick: the clock of the context that raised it).</summary>
+        /// dialog's createdTick: the clock of the context that raised it), the letter def's name (letters only) and the
+        /// archived label.</summary>
         public static ArchiveEntryFacts FactsOf(IArchivable item)
         {
             var kind = item is Message ? ArchiveKind.Message
@@ -281,7 +282,9 @@ namespace Multiplayer.Harness.Driver
                         maps.Add(map.uniqueID);
                 }
             }
-            return new ArchiveEntryFacts(kind, worldObjects, things, maps, item.CreatedTicksGame);
+            var news = NewsFactsOf(item);
+            return new ArchiveEntryFacts(kind, worldObjects, things, maps, item.CreatedTicksGame, news.LetterDef,
+                news.Label);
         }
 
         /// <summary>The kind, the id, the letter def's name (letters only) and the archived label of one entry. The id

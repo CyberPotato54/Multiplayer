@@ -122,6 +122,9 @@ public class PlannedModListFileTest
     [TestCase("a b.c")]
     [TestCase("a_b.c")]
     [TestCase("&lt;x&gt;.y", "<x>.y")]
+    // A double quote inside the id would end the quoted text early, so the line shows it as a single quote.
+    [TestCase("a\"b.c", "a'b.c")]
+    [TestCase("\"a.b\"", "'a.b'")]
     public void BadPackageIds_AreSkippedWithALine(string bad, string? shown = null)
     {
         var read = ReadActive("good.first", bad, "good.last");
@@ -156,6 +159,14 @@ public class PlannedModListFileTest
     }
 
     [Test]
+    public void IsPackageId_TakesItsLengthFromMaxPackageIdChars()
+    {
+        var longest = "a." + new string('b', PlannedModListFile.MaxPackageIdChars - 2);
+        Assert.That(PlannedModListFile.IsPackageId(longest), Is.True);
+        Assert.That(PlannedModListFile.IsPackageId(longest + "c"), Is.False);
+    }
+
+    [Test]
     public void ADtd_IsRefused_AndNothingIsRead()
     {
         const string xml = """
@@ -175,6 +186,21 @@ public class PlannedModListFileTest
                            "<ModsConfigData><activeMods><li>a.b</li></activeMods></ModsConfigData>";
         var bytes = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(xml)).ToArray();
         Assert.That(PlannedModListFile.Parse(bytes).Refusal, Is.EqualTo("it holds a DTD, which the server does not read"));
+    }
+
+    // The byte scan looks at UTF-8 and UTF-16 only, so a UTF-32 file passes it. The reader's own guard
+    // (DtdProcessing.Prohibit) refuses the DTD then.
+    [Test]
+    public void ADtd_InUtf32_IsRefusedByTheReader()
+    {
+        const string xml = "<?xml version=\"1.0\" encoding=\"utf-32\"?><!DOCTYPE x [<!ENTITY e \"x\">]>" +
+                           "<ModsConfigData><activeMods><li>&e;.b</li></activeMods></ModsConfigData>";
+        var utf32 = new UTF32Encoding(false, true);
+        var bytes = utf32.GetPreamble().Concat(utf32.GetBytes(xml)).ToArray();
+        var read = PlannedModListFile.Parse(bytes);
+        // The DTD reason, not "not XML": the reader decoded the file and reached its DTD guard.
+        Assert.That(read.Refusal, Is.EqualTo("it holds a DTD, which the server does not read"));
+        Assert.That(read.Mods, Is.Empty);
     }
 
     [Test]
@@ -268,6 +294,17 @@ public class PlannedModListFileTest
         var name = PlannedModListFile.Parse(Encoding.UTF8.GetBytes(rml)).Mods.Single().Name!;
         Assert.That(name, Does.StartWith("x?y"));
         Assert.That(Encoding.UTF8.GetByteCount(name), Is.LessThanOrEqualTo(PlannedModListFile.MaxNameBytes));
+    }
+
+    // Tabs and line breaks in an .rml name become spaces, as the server's other names do (PlannedModList.CleanName),
+    // and do not show as question marks.
+    [Test]
+    public void Names_TurnTabsAndLineBreaksIntoSpaces()
+    {
+        var rml = "<savedModList><modList><ids><li>a.one</li></ids><names><li>One\tTwo\r\nThree\nFour</li></names>" +
+                  "</modList></savedModList>";
+        Assert.That(PlannedModListFile.Parse(Encoding.UTF8.GetBytes(rml)).Mods.Single().Name,
+            Is.EqualTo("One Two Three Four"));
     }
 
     [Test]

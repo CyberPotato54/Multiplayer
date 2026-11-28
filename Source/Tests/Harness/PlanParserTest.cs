@@ -6,13 +6,13 @@ namespace Tests.Harness;
 [TestFixture]
 public class PlanParserTest
 {
-    private const string Header = "role = a\nevents = D:\\rwmp-harness\\runs\\r\\a\\harness\\events.log\n";
+    private const string Header = "role = a\nevents = X:\\harness-root\\runs\\r\\a\\harness\\events.log\n";
 
     [Test]
     public void Parse_ReadsHeaderAndEveryCondition()
     {
         var text = "role = a\n" +
-                   "events = D:\\rwmp-harness\\runs\\r\\a\\harness\\events.log\n" +
+                   "events = X:\\harness-root\\runs\\r\\a\\harness\\events.log\n" +
                    "# comment\n" +
                    "\n" +
                    "when menu do connect 127.0.0.1:30512\n" +
@@ -25,7 +25,7 @@ public class PlanParserTest
         var plan = PlanParser.Parse(text);
 
         plan.Role.Should().Be("a");
-        plan.EventsPath.Should().Be("D:\\rwmp-harness\\runs\\r\\a\\harness\\events.log");
+        plan.EventsPath.Should().Be("X:\\harness-root\\runs\\r\\a\\harness\\events.log");
         plan.Steps.Should().HaveCount(6);
         plan.Steps.Select(s => s.Condition.Kind).Should().Equal(ConditionKind.Menu, ConditionKind.Playing,
             ConditionKind.TimerAtLeast, ConditionKind.TimerAfter, ConditionKind.TickEquals, ConditionKind.Event);
@@ -115,6 +115,7 @@ public class PlanParserTest
     [TestCase("when playing do expect-quest ThreatReward_Raid_Joiner any 1 1 map:$aMap", "expect-quest", 5)]
     [TestCase("when playing do quest-clock ThreatReward_Raid_Joiner $bMap done", "quest-clock", 3)]
     [TestCase("when playing do expect-no-error", "expect-no-error", 0)]
+    [TestCase("when playing do expect-no-error unknown", "expect-no-error", 1)]
     [TestCase("when playing do expect-read forage $animal true", "expect-read", 3)]
     [TestCase("when playing do wait-read growth-session $child 1 s1", "wait-read", 4)]
     [TestCase("when playing do view-map $aMap", "view-map", 1)]
@@ -128,8 +129,12 @@ public class PlanParserTest
     [TestCase("when playing do gizmo-click $monolith Activate", "gizmo-click", 2)]
     [TestCase("when playing do dialog-option Dialog_MessageBox 0", "dialog-option", 2)]
     [TestCase("when playing do expect-gizmo $monolith Activate disabled", "expect-gizmo", 3)]
+    [TestCase("when event flag-off do expect-gizmo $monolith @targeter guarded", "expect-gizmo", 3)]
+    [TestCase("when playing do gizmo-click $monolith @targeter", "gizmo-click", 2)]
     [TestCase("when playing do expect-option $console $pawn Pilot dead", "expect-option", 4)]
     [TestCase("when playing do psychic-ritual $spot SummonAnimals", "psychic-ritual", 2)]
+    [TestCase("when playing do pit-collapse $pitgate", "pit-collapse", 1)]
+    [TestCase("when playing do view-map $aMap $corpseCell", "view-map", 2)]
     public void Parse_AcceptsEveryVerbAtItsArgumentCounts(string step, string verb, int args)
     {
         var plan = PlanParser.Parse(Header + step + "\n");
@@ -176,9 +181,9 @@ public class PlanParserTest
     [TestCase("when playing do deconstruct 3", "deconstruct takes 2 arguments, got 1")]
     [TestCase("when playing do expect-stock 16 1", "expect-stock takes 3 to 4 arguments, got 2")]
     [TestCase("when playing do expect-stock 16 1 0 1 1", "expect-stock takes 3 to 4 arguments, got 5")]
-    [TestCase("when playing do expect-archive 16 message any", "expect-archive takes 4 to 6 arguments, got 3")]
-    [TestCase("when playing do expect-archive 16 message any 0 0 since:1 2",
-        "expect-archive takes 4 to 6 arguments, got 7")]
+    [TestCase("when playing do expect-archive 16 message any", "expect-archive takes 4 to 8 arguments, got 3")]
+    [TestCase("when playing do expect-archive 16 message any 0 0 a b since:1 2",
+        "expect-archive takes 4 to 8 arguments, got 9")]
     [TestCase("when playing do expect-news view message any", "expect-news takes 4 to 5 arguments, got 3")]
     [TestCase("when playing do expect-news view any any 0 1 2", "expect-news takes 4 to 5 arguments, got 6")]
     [TestCase("when playing do world-condition Aurora", "world-condition takes 2 arguments, got 1")]
@@ -193,7 +198,8 @@ public class PlanParserTest
         "expect-quest: the faction must be a faction id, a $name or any, got 'x'")]
     [TestCase("when playing do quest-clock X 0", "quest-clock takes 3 arguments, got 2")]
     [TestCase("when playing do quest-clock X 0 Done", "quest-clock: the signal must be [a-z0-9-]+, got 'Done'")]
-    [TestCase("when playing do expect-no-error x", "expect-no-error takes 0 arguments, got 1")]
+    [TestCase("when playing do expect-no-error x", "expect-no-error: the argument must be unknown, got 'x'")]
+    [TestCase("when playing do expect-no-error unknown x", "expect-no-error takes 0 to 1 arguments, got 2")]
     [TestCase("when playing do expect-read forage x true", "expect-read: forage needs a thing id, got 'x'")]
     [TestCase("when playing do wait-read forage 5 true", "wait-read takes 4 arguments, got 3")]
     [TestCase("when playing do view-map 0 52", "view-map: the cell must be x,z, got '52'")]
@@ -202,7 +208,9 @@ public class PlanParserTest
     [TestCase("when playing do animal-column fly 5 on", "animal-column: the column must be forage or dig, got 'fly'")]
     [TestCase("when playing do expect-option 5 6 Pilot", "expect-option takes 4 arguments, got 3")]
     [TestCase("when playing do expect-gizmo 5 Activate maybe",
-        "expect-gizmo: the state must be enabled, disabled or absent, got 'maybe'")]
+        "expect-gizmo: the state must be enabled, disabled, guarded or absent, got 'maybe'")]
+    [TestCase("when playing do expect-gizmo 5 @activate disabled",
+        "expect-gizmo: the gizmo must be a label word or @targeter, got '@activate'")]
     public void Parse_RefusesWrongArgumentCounts(string step, string reason)
     {
         var act = () => PlanParser.Parse(Header + step + "\n");
@@ -307,7 +315,23 @@ public class PlanParserTest
             "expect-news", "world-condition", "wait-condition", "devaction",
             "expect-quest", "quest-clock", "expect-no-error", "expect-read", "wait-read", "view-map", "bind-thing",
             "animal-column", "fish-zone", "fish-tab", "save-menu", "order-job", "gizmo-click", "dialog-option",
-            "expect-gizmo", "expect-option", "psychic-ritual", "forge-pilot", "forge-activate", "queue-incident");
+            "expect-gizmo", "expect-option", "psychic-ritual", "forge-pilot", "forge-activate", "queue-incident", "pit-collapse",
+            "harbinger-check");
+    }
+
+    [Test]
+    public void PitCollapse_TakesOneThingId()
+    {
+        PlanParser.Parse(Header + "when playing do pit-collapse $pitgate\n").Steps[0].Args.Should().Equal("$pitgate");
+        PlanParser.Parse(Header + "when playing do pit-collapse 4711\n").Steps[0].Args.Should().Equal("4711");
+
+        var none = () => PlanParser.Parse(Header + "when playing do pit-collapse\n");
+        none.Should().Throw<PlanException>().Where(e => e.Line == 3 && e.Reason == "pit-collapse takes 1 arguments, got 0");
+        var two = () => PlanParser.Parse(Header + "when playing do pit-collapse a b\n");
+        two.Should().Throw<PlanException>().Where(e => e.Line == 3 && e.Reason == "pit-collapse takes 1 arguments, got 2");
+        var word = () => PlanParser.Parse(Header + "when playing do pit-collapse gate\n");
+        word.Should().Throw<PlanException>().Where(e => e.Line == 3 &&
+            e.Reason == "pit-collapse: the gate must be a thing id or a $name, got 'gate'");
     }
 
     [Test]

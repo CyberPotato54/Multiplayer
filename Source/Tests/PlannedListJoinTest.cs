@@ -58,7 +58,7 @@ public class PlannedListJoinTest
     private static ClientInitDataPacket Reference() =>
         new()
         {
-            rwVersion = "1.6.4633",
+            rwVersion = GameLine.Name + ".4633",
             debugOnlySyncCmds = [],
             hostOnlySyncCmds = [],
             modCtorRoundMode = RoundModeEnum.ToNearest,
@@ -278,8 +278,7 @@ public class PlannedListJoinTest
         Start(s =>
         {
             PinOn(s);
-            s.settings.hasPassword = true;
-            s.settings.password = "pw";
+            TestServers.SetServerPassword(s, "pw");
             LoadPlanned(s, dir.Path);
             SpyOnPacketFor(s, () => built = true);
         });
@@ -361,21 +360,12 @@ public class PlannedListJoinTest
     private const int Iterations = 50000;
     private const int T = MultiplayerServer.NetTicksPerSecond;
 
-    // 50,000 iterations keep each hash fast; the registry reads the count from the hash.
-    private sealed class FastHasher : ICredentialHasher
-    {
-        public string Create(string password) => PasswordHash.Create(password, Iterations);
-        public bool Verify(string password, string hash) => Pbkdf2Hasher.Instance.Verify(password, hash);
-        public void Spend(int iterations) => Pbkdf2Hasher.Instance.Spend(iterations);
-    }
-
     // Bootstrap mode with accounts on, as AccountJoinTest builds them: carol is listed with a password and is no
     // admin, mallory is banned, bob has no password yet. The server password is set.
     private void SetupWithAccounts(MultiplayerServer s)
     {
         s.BootstrapMode = true;
-        s.settings.hasPassword = true;
-        s.settings.password = ServerPassword;
+        TestServers.SetServerPassword(s, ServerPassword);
         s.standaloneSettings = SettingsFile.Read("[identity]\naccounts = true").Tables;
         File.WriteAllText(dir.File("players.toml"), AccountFile.Serialize(
         [
@@ -385,7 +375,7 @@ public class PlannedListJoinTest
                 Banned: true, Created: "2026-11-01"),
             new Account("bob", "Bob", Created: "2026-11-01"),
         ]));
-        var registry = new AccountRegistry(s, dir.Path, new FastHasher());
+        var registry = new AccountRegistry(s, dir.Path, TestServers.TestSecret);
         Assert.That(registry.LoadAtStart(), Is.Null);
         s.accounts = registry;
         LoadPlanned(s, dir.Path);
@@ -464,6 +454,31 @@ public class PlannedListJoinTest
         Assert.That(log, Does.Contain("Mods: ignored the Workshop ids that Carol sent for the planned list. Only an " +
                                       "admin's game supplies them."));
         Assert.That(log, Has.None.StartsWith("Login: carol"));
+    }
+
+    // Ruling 1: the proved-setup refusal is the one refusal that sends Server_LoginResult. It comes before the planned
+    // list, and the refusal comes after the answer to the list.
+    [Test]
+    public void Accounts_ProvedInSetup_GetsResultThenPlannedListThenRefusal()
+    {
+        WritePlanned();
+        Start(SetupWithAccounts);
+        PlannedListJoiningState.ExpectJoin = false;
+        PlannedListJoiningState.Name = "carol";
+        PlannedListJoiningState.Password = CarolPassword;
+        var listener = ConnectPlanned();
+
+        Assert.That(WaitUntil(() => listener.Disconnected), Is.True);
+        StopServer();
+
+        var received = listener.Received.ToList();
+        var result = received.IndexOf(Packets.Server_LoginResult);
+        Assert.That(result, Is.GreaterThan(received.IndexOf(Packets.Server_LoginChallenge)));
+        Assert.That(received.IndexOf(Packets.Server_PlannedModList), Is.GreaterThan(result));
+        Assert.That(PlannedListJoiningState.LoginProved, Is.True, "the result carried the signature of carol's verifier");
+        Assert.That(PlannedListJoiningState.Reached, Is.EqualTo("planned"));
+        var refusal = ClientLoginPolicy.ReadRefusal(listener.RefusalBytes);
+        Assert.That(refusal!.Value.Text, Is.EqualTo(AccountTexts.SetupAdminsOnly));
     }
 
     // Only a login that proved its own password gets the list. The spy on IsVerifiedAdmin (PacketFor asks it first)

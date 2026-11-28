@@ -29,6 +29,14 @@ public sealed class WebhookCommand(MultiplayerServer server, WebhookSender sende
             CommandReply.Fail(context, UsageText);
     }
 
+    /// <summary>The last result as "ok 40 s ago", or "none". The text of webhook status and of status full.</summary>
+    public static string LastText(WebhookCounters c, DateTime now)
+    {
+        if (c.LastUtc is not { } at) return "none";
+        var seconds = Math.Max(0, (long)(now - at).TotalSeconds);
+        return $"{c.LastResult} {seconds} s ago";
+    }
+
     private void Status(ChatCommandContext context)
     {
         var c = sender.Counters;
@@ -38,14 +46,7 @@ public sealed class WebhookCommand(MultiplayerServer server, WebhookSender sende
             return;
         }
 
-        string last;
-        if (c.LastUtc is { } at)
-        {
-            var seconds = Math.Max(0, (long)(server.UtcNow() - at).TotalSeconds);
-            last = $"{c.LastResult} {seconds} s ago";
-        }
-        else
-            last = "none";
+        var last = LastText(c, server.UtcNow());
 
         context.Source.SendMsg(
             $"Webhook: {c.Format} to {c.Host}, {c.Kinds} kinds, queued {c.Queued}, sent {c.Sent}, failed {c.Failed}, dropped {c.Dropped}, last {last}.");

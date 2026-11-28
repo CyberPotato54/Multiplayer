@@ -132,8 +132,10 @@ public class IncidentRowsTest
     {
         var p = Build(Held);
         p.Settings.ExtraToml.Should().Contain("holdMaps = true");
-        p.HeldHashes.Should().ContainSingle().Which.Should().Be(new HeldHash("a", 1, T(7200), T(9600)));
-        p.Actions.Should().Contain(new ConsoleAt(T(8400), "joinpoint"));
+        p.HeldHashes.Should().ContainSingle().Which.Should()
+            .Be(new HeldHash("a", 1, T(7200), T(9000), Required: true));
+        p.Actions.OfType<ConsoleAt>().Where(c => c.Command == "joinpoint").Should()
+            .Equal(new ConsoleAt(T(6600), "joinpoint"), new ConsoleAt(T(8400), "joinpoint"));
         p.Actions.OfType<RestartInstanceAfterQuit>().Should().ContainSingle(r => r.Role == "b");
 
         var b = Lines(p.PlanB);
@@ -146,14 +148,118 @@ public class IncidentRowsTest
             $"timer >= {T(7500)} queue-incident 18 1 600 ResourcePodCrash",
             $"timer >= {T(7800)} expect-read queue {Count} 1",
             "playing expect-read queue 18 *>waiting",
+            $"tick == {T(9000)} savehash xml",
             $"timer >= {T(9300)} expect-read queue {Count} 1",
             "playing expect-read queue 18 $waiting",
-            $"tick == {T(9600)} savehash xml",
             $"playing wait-read queue {Count} 0 fired",
             "event fired expect-read map-ticks 1 *",
             "playing expect-read queue 18 *",
             "event fired mark settled");
         a.Count(l => l.Contains("queue-incident")).Should().Be(1);
+    }
+
+    // R1Q 3.1: with the 8,400 join point alone the held hash pair spanned the first reload of the held map, which sets
+    // pawn fields only a map tick clears (lifeStageChange, recentMemory.lastLightTick), so maps/1/things differed and
+    // the verdict's H4 skipped the pair. As offline-hold, a join point after B's leave pause and before the first hash
+    // makes both hashes reloaded states with a reload between them, so H4 compares the pair.
+    [Test]
+    public void Held_JoinPoints_BracketTheHeldHashes_AsH4Needs()
+    {
+        var p = Build(Held);
+        var hash = p.HeldHashes!.Single();
+        var quit = p.PlanB.Steps.Single(s => s.Verb == "quit-save").Condition.Number;
+        var joins = p.Actions.OfType<ConsoleAt>().Where(c => c.Command == "joinpoint").Select(c => c.Tick).ToList();
+        joins.Should().Contain(t => t > quit && t < hash.TickA, "a reload after the leave and before the first hash");
+        joins.Should().Contain(t => t > hash.TickA && t < hash.TickB, "a reload between the hashes");
+        // The queue readings still bracket the join point that carries the entry.
+        joins.Should().Contain(t => t > T(7800) && t < T(9300));
+    }
+
+    // The hold check over HELD's own schedule (pause 4 timers after B's quit save, each console join point taken 100
+    // timers after its step, B back at 10,500): the pair is judged, equal hashes pass, a changed map 1 element fails.
+    // Without the 6,600 join point (R1Q's frame) the pair cannot be judged; it is required, so it is missing (the run
+    // inconclusive) where it used to be skipped and the run passed.
+    [TestCase(true, true, null)]
+    [TestCase(true, false, "H4: maps/1/things differs")]
+    [TestCase(false, true, null)]
+    public void Held_HoldCheck_JudgesTheHeldHashes(bool withEarlyJoinPoint, bool equal, string? violation)
+    {
+        var p = Build(Held);
+        var joins = p.Actions.OfType<ConsoleAt>().Where(c => c.Command == "joinpoint").Select(c => c.Tick)
+            .Where(t => withEarlyJoinPoint || t != T(6600)).ToList();
+        var result = HoldCheck.Of(HeldRun(p, joins, equal));
+
+        if (!withEarlyJoinPoint)
+        {
+            result.Violations.Should().BeEmpty();
+            result.Skipped.Should().NotContain(s => s.StartsWith("H4", StringComparison.Ordinal));
+            result.Missing.Should().ContainSingle().Which.Should()
+                .Be($"H4 missing: held hash of a for map 1 at {T(7200)} and {T(9000)} lacks a join point reload " +
+                    "before and between them, and the row requires the pair");
+            return;
+        }
+        result.Skipped.Should().NotContain(s => s.StartsWith("H4", StringComparison.Ordinal));
+        result.Missing.Should().BeEmpty();
+        if (violation == null)
+            result.Violations.Should().BeEmpty();
+        else
+            result.Violations.Should().ContainSingle().Which.Should().StartWith(violation);
+    }
+
+    // M-7: B's return is wall-clock driven. R1Q's HELD came back about 1,500 timers after the 9,000 hash. A return
+    // before the second hash leaves the pair outside the absence: missing, so the run is inconclusive, never a pass.
+    [Test]
+    public void Held_BBackBeforeTheSecondHash_IsMissing()
+    {
+        var p = Build(Held);
+        var joins = p.Actions.OfType<ConsoleAt>().Where(c => c.Command == "joinpoint").Select(c => c.Tick).ToList();
+        var result = HoldCheck.Of(HeldRun(p, joins, equalHashes: true, backAt: T(8800)));
+        result.Violations.Should().BeEmpty();
+        result.Missing.Should().ContainSingle().Which.Should()
+            .Be($"H4 missing: held hash of a for map 1 at {T(7200)} and {T(9000)} lies outside the absence of the " +
+                "colony, and the row requires the pair");
+    }
+
+    private static HoldFacts HeldRun(ScenarioPlan p, List<int> joinSteps, bool equalHashes, int? backAt = null)
+    {
+        var t0 = new DateTime(2026, 11, 26, 3, 0, 0, DateTimeKind.Utc);
+        int left = T(6000), paused = T(6004), back = backAt ?? T(10500), resume = back + 600,
+            end = T(18000);
+        int Map1(int t) => t <= paused ? t : t < resume ? paused : paused + (t - resume);
+        List<string> Lines(int from, int to)
+        {
+            var lines = new List<string>();
+            for (var t = from; t <= to; t += 100)
+                lines.Add($"t={t} w=1:2 m0={t}:5 m1={Map1(t)}:7");
+            return lines;
+        }
+        HarnessEvent Playing(int timer) => HarnessEvent.Create(t0, "playing", ("timer", timer.ToString()));
+        var connecting = HarnessEvent.Create(t0, "connecting");
+
+        var server = new List<string> { $"Offline: sent a pause for map 1 of faction 18 at tick {paused} (hold)." };
+        server.AddRange(joinSteps.Select(t => $"Join point started at tick {t + 100} by HarnessA."));
+        var hash = p.HeldHashes!.Single();
+        IReadOnlyList<KeyValuePair<string, string>> Sha(int tick) =>
+        [
+            new("maps/1/things", equalHashes || tick == hash.TickA ? "aa" : "bb"),
+            new("maps/1/compressedPlantsDeflate", "cc"),
+            new("maps/0/things", tick.ToString()),
+        ];
+        return new HoldFacts(
+            new Dictionary<string, IReadOnlyList<string>>
+            {
+                ["a"] = Lines(T(0), T(16000)),
+                ["b"] = Lines(T(0), left).Concat(Lines(back, T(16000))).ToList(),
+            },
+            server,
+            new Dictionary<string, IReadOnlyList<HarnessEvent>>
+            {
+                ["a"] = [connecting, Playing(T(100))],
+                ["b"] = [connecting, Playing(T(100)), HarnessEvent.Create(t0, "done"), connecting, Playing(back)],
+            },
+            new Dictionary<string, IReadOnlyList<int>> { ["a"] = [0], ["b"] = [1] },
+            new Dictionary<string, IReadOnlyList<int>> { ["b"] = [resume] },
+            end, p.HeldHashes!, (role, tick) => role == "a" ? Sha(tick) : null);
     }
 
     // B's return plan watches for the fire too, on its own map's clock, after it has joined its colony again.
@@ -169,6 +275,113 @@ public class IncidentRowsTest
             "event fired expect-read map-ticks 1 *",
             "playing expect-read queue 18 *",
             $"timer >= {T(18000 - 120)} expect-no-error");
+    }
+
+    // ---- R-INCIDENT-ROUTE ----
+
+    private const string Route = "incident-route";
+
+    [Test]
+    public void IncidentRoute_ReadsTheSpectatorsQueue()
+    {
+        Scenarios.AllNames.Should().Contain(Route);
+        DlcScenarios.SeedOf(Route).Should().Be("dlc-two-colony");
+        DlcScenarios.Required[Route].Should().Equal(["aFaction", "bFaction", "aMap", "bMap"]);
+        Scenarios.DefaultTicks(Route).Should().Be(24000);
+        Scenarios.NeedsDebugMode(Route).Should().BeTrue();
+        DlcScenarios.NeedsUnsafeActions(Route).Should().BeFalse();
+        var other = () => Build(Route, SeedNamed("dlc-day6"));
+        other.Should().Throw<ArgumentException>().WithMessage($"{Route} runs on the seed dlc-two-colony*");
+
+        var p = Build(Route);
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+            Lines(plan).Should().ContainInOrder(
+                $"timer >= {T(3600)} expect-read queue spectator *",
+                $"timer >= {T(4200)} expect-read queue spectator:HarbingerTreeSpawn 0",
+                "playing expect-read queue 16:HarbingerTreeSpawn 2",
+                "playing expect-read queue 18:HarbingerTreeSpawn 2",
+                $"timer >= {T(24000 - 120)} expect-read queue spectator:HarbingerTreeSpawn 0",
+                "playing expect-read queue 16 *",
+                "playing expect-read queue 18 *",
+                $"timer >= {T(24000 - 120)} expect-no-error");
+    }
+
+    // A alone queues four harbinger checks into the spectator's queue through queue-incident, which names the map: two
+    // for A's map and two for B's. Each must still wait at the ActAt + 600 read, when a map at speed 3 has run 3,600
+    // ticks (6 a timer).
+    [Test]
+    public void IncidentRoute_AQueuesFourHarbingerChecksIntoTheSpectatorsQueue()
+    {
+        var p = Build(Route);
+        Lines(p.PlanA).Should().ContainInOrder(
+            $"timer >= {T(3600)} expect-read queue spectator *",
+            "playing bind-spectators",
+            "playing queue-incident $spectators 0 6000 HarbingerTreeSpawn",
+            "playing queue-incident $spectators 0 9000 HarbingerTreeSpawn",
+            "playing queue-incident $spectators 1 12000 HarbingerTreeSpawn",
+            "playing queue-incident $spectators 1 15000 HarbingerTreeSpawn",
+            $"timer >= {T(4200)} expect-read queue spectator:HarbingerTreeSpawn 0");
+        Lines(p.PlanA).Count(l => l.Contains("queue-incident")).Should().Be(4);
+        Lines(p.PlanB).Should().NotContain(l => l.Contains("queue-incident"));
+        DlcScenarios.RoutedDef.Should().Be("HarbingerTreeSpawn");
+        DlcScenarios.RoutedDelays.Should().OnlyContain(d => d > 600 * 6);
+    }
+
+    // The picker in game: A forces the world's harbinger check twice; both roles keep the cursor after the first and
+    // expect a different one after the second, so the two checks went to two different colonies. The forced checks
+    // come after the last queued entry has fired (15,000 ticks at 6 a timer).
+    [Test]
+    public void IncidentRoute_ForcesTwoHarbingerChecks_AndReadsTheCursorMove()
+    {
+        var p = Build(Route);
+        var at = DlcScenarios.ForcedCheckAt;
+        at.Should().BeGreaterThan(DlcScenarios.ActAt + DlcScenarios.RoutedDelays.Max() / 6);
+        Lines(p.PlanA).Should().ContainInOrder(
+            $"timer >= {T(at)} expect-read route-cursor - *",
+            "playing harbinger-check",
+            $"timer >= {T(at + 300)} expect-read route-cursor - *>pick1",
+            "playing expect-read queue spectator:HarbingerTreeSpawn 0",
+            "playing harbinger-check",
+            $"timer >= {T(at + 600)} expect-read route-cursor - !$pick1",
+            "playing expect-read queue spectator:HarbingerTreeSpawn 0");
+        Lines(p.PlanA).Count(l => l.EndsWith("harbinger-check")).Should().Be(2);
+        Lines(p.PlanB).Should().ContainInOrder(
+            $"timer >= {T(at)} expect-read route-cursor - *",
+            $"timer >= {T(at + 300)} expect-read route-cursor - *>pick1",
+            "playing expect-read queue spectator:HarbingerTreeSpawn 0",
+            $"timer >= {T(at + 600)} expect-read route-cursor - !$pick1",
+            "playing expect-read queue spectator:HarbingerTreeSpawn 0");
+        Lines(p.PlanB).Should().NotContain(l => l.Contains("harbinger-check"), "only A forces the checks");
+    }
+
+    // expect-no-error counts known errors too (a start logs many known lines), so each role has only the usual end
+    // check, after its mark start. A transpiler's error at patch time shows in the run's verdict as an unknown error.
+    [Test]
+    public void IncidentRoute_ChecksForErrorsOnlyAfterTheMark()
+    {
+        var p = Build(Route);
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            var lines = Lines(plan);
+            lines.Count(l => l.EndsWith("expect-no-error")).Should().Be(1, plan.Role);
+            lines.FindIndex(l => l.EndsWith("expect-no-error")).Should()
+                .BeGreaterThan(lines.FindIndex(l => l.EndsWith("mark start")), plan.Role);
+        }
+    }
+
+    [Test]
+    public void HarbingerCheck_IsAPlanVerbWithoutArguments_AndRouteCursorAReadKey()
+    {
+        PlanVerbs.ArgCounts["harbinger-check"].Should().Be((0, 0));
+        PlanVerbs.TickVerbs.Should().NotContain("harbinger-check");
+        DlcChecks.ReadKeys.Should().Contain(new KeyValuePair<string, DlcChecks.ReadSubject>(
+            "route-cursor", DlcChecks.ReadSubject.None));
+        DlcChecks.CheckRead("expect-read", "route-cursor - *>pick1".Split(' ')).Should().BeNull();
+        DlcChecks.CheckRead("expect-read", "route-cursor - !$pick1".Split(' ')).Should().BeNull();
+        DlcChecks.CheckRead("expect-read", "route-cursor 5 1".Split(' ')).Should()
+            .Be("expect-read: route-cursor takes - as its subject, got '5'");
+        var act = () => PlanParser.Parse("role = a\nevents = e.log\nwhen playing do harbinger-check now\n");
+        act.Should().Throw<PlanException>().WithMessage("*harbinger-check takes 0 arguments, got 1");
     }
 
     // ---- the verb and the reads ----
@@ -205,9 +418,9 @@ public class IncidentRowsTest
     [TestCase("queue $bFaction empty", null)]
     [TestCase("queue 18:ResourcePodCrash 1", null)]
     [TestCase("queue $bFaction:ResourcePodCrash 0", null)]
-    [TestCase("queue x 1", "expect-read: queue needs <factionId> or <factionId>:<IncidentDef>, got 'x'")]
-    [TestCase("queue 18:Resource.Pod 1", "expect-read: queue needs <factionId> or <factionId>:<IncidentDef>, got '18:Resource.Pod'")]
-    [TestCase("queue 18: 1", "expect-read: queue needs <factionId> or <factionId>:<IncidentDef>, got '18:'")]
+    [TestCase("queue x 1", "expect-read: queue needs <factionId> or spectator, alone or with :<IncidentDef>, got 'x'")]
+    [TestCase("queue 18:Resource.Pod 1", "expect-read: queue needs <factionId> or spectator, alone or with :<IncidentDef>, got '18:Resource.Pod'")]
+    [TestCase("queue 18: 1", "expect-read: queue needs <factionId> or spectator, alone or with :<IncidentDef>, got '18:'")]
     [TestCase("map-ticks $bMap *", null)]
     [TestCase("map-ticks 1 204000", null)]
     [TestCase("map-ticks here *", "expect-read: map-ticks needs a map id, got 'here'")]
@@ -225,6 +438,9 @@ public class IncidentRowsTest
         def.Should().Be("ResourcePodCrash");
         var act = () => DlcChecks.ParseQueueSubject("$bFaction", out _, out _);
         act.Should().Throw<ArgumentException>();
+        DlcChecks.ParseQueueSubject("spectator:HarbingerTreeSpawn", out faction, out def);
+        faction.Should().BeNull("spectator is the spectator faction of the reading PC");
+        def.Should().Be("HarbingerTreeSpawn");
     }
 
     // The listing keeps the queue's order (the game's queue sorts by fire tick); a tried entry is marked. With a def
@@ -249,7 +465,7 @@ public class IncidentRowsTest
     [Test]
     public void BothPlans_Parse()
     {
-        foreach (var name in new[] { OwnTick, Held })
+        foreach (var name in new[] { OwnTick, Held, Route })
         {
             var p = Build(name);
             var plans = new List<Plan> { p.PlanA, p.PlanB };

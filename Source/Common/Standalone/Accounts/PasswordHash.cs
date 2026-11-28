@@ -30,22 +30,8 @@ public static class PasswordHash
 
         var parts = text.Split('$');
         if (parts.Length != 4 || parts[0] != Prefix) return false;
-        if (parts[1].Length == 0 || parts[1].Length > 7) return false;
-        foreach (var c in parts[1])
-            if (c < '0' || c > '9') return false;
-        if (!int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var count)
-            || count < MinIterations || count > MaxIterations) return false;
-
-        byte[] s, k;
-        try
-        {
-            s = Convert.FromBase64String(parts[2]);
-            k = Convert.FromBase64String(parts[3]);
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
+        if (!TryParseCount(parts[1], out var count)) return false;
+        if (!TryDecodeBase64(parts[2], out var s) || !TryDecodeBase64(parts[3], out var k)) return false;
 
         if (s.Length != SaltBytes || k.Length != KeyBytes) return false;
         iterations = count;
@@ -54,18 +40,36 @@ public static class PasswordHash
         return true;
     }
 
-    /// <summary>The iteration count of a hash, or 0 when it does not parse.</summary>
-    public static int IterationsOf(string hash) => TryParse(hash, out var n, out _, out _) ? n : 0;
+    /// <summary>An iteration count in digits only, within the minimum and maximum. Both stored formats use this.</summary>
+    internal static bool TryParseCount(string text, out int count)
+    {
+        count = 0;
+        if (text.Length == 0 || text.Length > 7) return false;
+        foreach (var c in text)
+            if (c < '0' || c > '9') return false;
+        return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out count)
+               && count >= MinIterations && count <= MaxIterations;
+    }
+
+    internal static bool TryDecodeBase64(string text, out byte[] bytes)
+    {
+        try
+        {
+            bytes = Convert.FromBase64String(text);
+            return true;
+        }
+        catch (FormatException)
+        {
+            bytes = Array.Empty<byte>();
+            return false;
+        }
+    }
 
     public static bool Verify(string password, string hash)
     {
         if (!TryParse(hash, out var n, out var salt, out var key)) return false;
         return FixedTimeEquals(Derive(Encoding.UTF8.GetBytes(password), salt, n), key);
     }
-
-    /// <summary>A hash with a zero salt and a zero key: it parses with the given count and matches nothing.</summary>
-    public static string DummyHash(int iterations) =>
-        Format(iterations, new byte[SaltBytes], new byte[KeyBytes]);
 
     public static string Format(int iterations, byte[] salt, byte[] key) =>
         Prefix + "$" + iterations.ToString(CultureInfo.InvariantCulture) + "$"
@@ -106,28 +110,18 @@ public static class PasswordHash
     }
 }
 
-/// <summary>The seam through which the server hashes passwords. The server passes its native implementation.</summary>
+/// <summary>The seam through which a password is derived. The server passes its native implementation.</summary>
 public interface ICredentialHasher
 {
-    /// <summary>A new hash at <see cref="PasswordHash.Iterations"/>.</summary>
-    string Create(string password);
-
-    /// <summary>One derivation at the hash's own count.</summary>
-    bool Verify(string password, string hash);
-
-    /// <summary>A throwaway derivation of that many iterations, with no result.</summary>
-    void Spend(int iterations);
+    /// <summary>PBKDF2 with HMAC-SHA256 over the UTF-8 bytes of the password: the 32-byte salted password of SCRAM.</summary>
+    byte[] SaltedPassword(string password, byte[] salt, int iterations);
 }
 
-/// <summary>The managed hasher that Common's own tests use.</summary>
+/// <summary>The managed hasher: the game's, and the one Common's own tests use.</summary>
 public sealed class Pbkdf2Hasher : ICredentialHasher
 {
     public static readonly Pbkdf2Hasher Instance = new();
 
-    public string Create(string password) => PasswordHash.Create(password);
-
-    public bool Verify(string password, string hash) => PasswordHash.Verify(password, hash);
-
-    public void Spend(int iterations) =>
-        PasswordHash.Derive(new byte[] { 1 }, new byte[PasswordHash.SaltBytes], iterations);
+    public byte[] SaltedPassword(string password, byte[] salt, int iterations) =>
+        Scram.SaltedPassword(password, salt, iterations);
 }

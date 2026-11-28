@@ -12,11 +12,30 @@ namespace Tests;
 internal static class ClientCompile
 {
     public static Assembly Compile(string assemblyName, IEnumerable<string> clientFiles, string standIns,
-        params string[] extraReferencePaths)
+        params string[] extraReferencePaths) =>
+        Compile(assemblyName, clientFiles, standIns, OptimizationLevel.Debug, extraReferencePaths);
+
+    /// <summary>
+    /// With <see cref="OptimizationLevel.Release"/> the stand-ins compile to the branch shapes of the game's release
+    /// build, for a transpiler test that patches a stand-in method.
+    /// </summary>
+    public static Assembly Compile(string assemblyName, IEnumerable<string> clientFiles, string standIns,
+        OptimizationLevel optimization, params string[] extraReferencePaths) =>
+        CompileText(assemblyName, clientFiles.Select(f => File.ReadAllText(ClientSource.File(f))), standIns,
+            optimization, extraReferencePaths);
+
+    /// <summary>The same for source texts, such as one class cut out of a client file.</summary>
+    public static Assembly CompileText(string assemblyName, IEnumerable<string> sources, string standIns,
+        params string[] extraReferencePaths) =>
+        CompileText(assemblyName, sources, standIns, OptimizationLevel.Debug, extraReferencePaths);
+
+    /// <summary>The same for source texts, with the optimization level of <see cref="Compile(string, IEnumerable{string}, string, OptimizationLevel, string[])"/>.</summary>
+    public static Assembly CompileText(string assemblyName, IEnumerable<string> sources, string standIns,
+        OptimizationLevel optimization, params string[] extraReferencePaths)
     {
         var parse = new CSharpParseOptions(LanguageVersion.Latest);
-        var trees = clientFiles
-            .Select(f => CSharpSyntaxTree.ParseText(File.ReadAllText(ClientSource.File(f)), parse))
+        var trees = sources
+            .Select(s => CSharpSyntaxTree.ParseText(s, parse))
             .Append(CSharpSyntaxTree.ParseText(standIns, parse))
             .ToList();
 
@@ -27,7 +46,7 @@ internal static class ClientCompile
             .Concat(extraReferencePaths.Select(p => MetadataReference.CreateFromFile(p)));
 
         var compilation = CSharpCompilation.Create(assemblyName, trees, references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: optimization));
 
         using var image = new MemoryStream();
         var emit = compilation.Emit(image);

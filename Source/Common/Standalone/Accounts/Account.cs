@@ -30,19 +30,21 @@ public interface IAccountTable
 {
     Account? Find(string key);
 
-    /// <summary>PasswordHash.Iterations when no account has a hash.</summary>
-    int HighestIterations { get; }
+    /// <summary>The iteration count of every stored hash, for the fake verifier of a name without one. Empty when none.</summary>
+    IReadOnlyList<int> IterationCounts { get; }
 
     /// <summary>
-    /// Stores the hash of newPassword (and deviceKey's hash, when given). Stale: the account's hash is no longer
-    /// expectedHash (null for a first login). NotStored: refused or the write failed.
+    /// Stores newVerifier, a ScramVerifier text, as the account's hash (and deviceHash, a DeviceKey.Hash text, when
+    /// given). Stale: the account's hash is no longer expectedHash (null for a first login). NotStored: refused or the
+    /// write failed.
     /// </summary>
-    SetPasswordStatus SetPassword(string key, string spelling, string newPassword, string? expectedHash,
-        string? deviceKey);
+    SetPasswordStatus SetPassword(string key, string spelling, string newVerifier, string? expectedHash,
+        string? deviceHash);
 
     /// <summary>
-    /// False when the account holds the key already, or the write failed, or (with expectedHash) the account's hash
-    /// is no longer expectedHash after the write re-read the file. Nothing is stored and no L143 is logged then.
+    /// Stores deviceHash, a DeviceKey.Hash text. False when the account holds it already, or the write failed, or (with
+    /// expectedHash) the account's hash is no longer expectedHash after the write re-read the file. Nothing is stored
+    /// and no L143 is logged then.
     /// </summary>
-    bool AddDevice(string key, string deviceKey, string? expectedHash = null);
+    bool AddDevice(string key, string deviceHash, string? expectedHash = null);
 }

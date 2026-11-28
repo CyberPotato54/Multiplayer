@@ -208,7 +208,7 @@ namespace Multiplayer.Harness.Driver
                         Events.Write("step", ("n", tickStep.Index.ToString()), ("verb", step.Verb), ("ok", "false"),
                             (EventLine.TextKey, text));
                         Events.Flush();
-                        Log.Message("[harness] step " + tickStep.Index + " " + step.Verb + " failed: " + text);
+                        Log.Message("[harness] step " + tickStep.Index + " " + step.Verb + " failed: " + text + "\n" + e);
                         halted = true;
                     }
                 }
@@ -380,7 +380,7 @@ namespace Multiplayer.Harness.Driver
                 }
                 catch (Exception e)
                 {
-                    FailStep(step, FirstLine(e));
+                    FailStep(step, FirstLine(e), e);
                     return;
                 }
             }
@@ -399,7 +399,7 @@ namespace Multiplayer.Harness.Driver
             }
             catch (Exception e)
             {
-                FailStep(step, FirstLine(e));
+                FailStep(step, FirstLine(e), e);
             }
         }
 
@@ -411,12 +411,16 @@ namespace Multiplayer.Harness.Driver
             timerBaseline = Mp.Playing() ? Mp.Timer() : -1;
         }
 
-        private void FailStep(PlanStep step, string text)
+        // The events line keeps the exception's first line; Player.log gets the whole exception with its stack, so a
+        // step that throws inside the game names the line (R1Q: an expect-gizmo NRE in batch left no stack). A
+        // Log.Message is no error, so the error counts do not change.
+        private void FailStep(PlanStep step, string text, Exception cause = null)
         {
             Events.Write("step", ("n", (stepIndex + 1).ToString()), ("verb", step.Verb), ("ok", "false"),
                 (EventLine.TextKey, text));
             Events.Flush();
-            Log.Message("[harness] step " + (stepIndex + 1) + " " + step.Verb + " failed: " + text);
+            Log.Message("[harness] step " + (stepIndex + 1) + " " + step.Verb + " failed: " + text +
+                        (cause == null ? "" : "\n" + cause));
             current = null;
             halted = true;
         }

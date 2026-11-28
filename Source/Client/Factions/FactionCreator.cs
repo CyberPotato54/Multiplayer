@@ -145,7 +145,22 @@ public static class FactionCreator
 
         // This has to be null, otherwise, during map generation, Faction.OfPlayer returns it which breaks FactionContext
         Find.GameInitData.playerFaction = null;
-        Find.GameInitData.PrepForMapGen();
+
+        // PrepForMapGen adds the custom xenotypes of the static starting pawn requests, which only the creating PC
+        // holds. Every PC clears them, so the world's list stays the same everywhere. The pawns keep their genes.
+        // The list is put back afterwards, because another player on this PC may be in the middle of creating a colony.
+        var startingRequests = StartingPawnUtility.StartingAndOptionalPawnGenerationRequests;
+        var savedRequests = new List<PawnGenerationRequest>(startingRequests);
+        startingRequests.Clear();
+        try
+        {
+            Find.GameInitData.PrepForMapGen();
+        }
+        finally
+        {
+            startingRequests.Clear();
+            startingRequests.AddRange(savedRequests);
+        }
 
         // ScenPart_PlayerFaction --> PreMapGenerate
 

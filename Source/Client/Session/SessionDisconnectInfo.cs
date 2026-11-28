@@ -3,6 +3,7 @@ using LiteNetLib;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using Multiplayer.Common.Networking.Packet;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Client;
@@ -15,6 +16,12 @@ public struct SessionDisconnectInfo
     public Action specialButtonAction;
     public bool wideWindow;
     public MpDisconnectReason? reason;
+    // The server's text of a GenericKeyed disconnect as it arrived, before Translate. Null for other reasons.
+    public string keyedText;
+    // The server's build as a Protocol refusal named it, cleaned. Null for other reasons.
+    public string serverBuild;
+    // Set by ClientJoiningState.OfferKeepTrying: the server waits for an admin and the game can log in by itself.
+    public bool pinWaitEligible;
 
     public static SessionDisconnectInfo From(ServerDisconnectPacket goodbye) =>
         From(goodbye.reason, new ByteReader(goodbye.data));
@@ -25,35 +32,51 @@ public struct SessionDisconnectInfo
         string titleKey = null;
         string descKey = null;
 
-        if (reason == MpDisconnectReason.GenericKeyed) titleKey = reader.ReadString();
+        if (reason == MpDisconnectReason.GenericKeyed)
+        {
+            titleKey = reader.ReadString();
+            disconnectInfo.keyedText = titleKey;
+        }
 
         if (reason == MpDisconnectReason.Protocol)
         {
             titleKey = "MpWrongProtocol";
 
             string strVersion = reader.ReadString();
+            disconnectInfo.serverBuild = BuildCheck.Clean(strVersion);
             int proto = reader.ReadInt32();
 
             disconnectInfo.wideWindow = true;
-            disconnectInfo.descTranslated =
-                "MpWrongMultiplayerVersionDesc".Translate(strVersion, proto, MpVersion.Version, MpVersion.Protocol);
-
-            if (proto < MpVersion.Protocol)
-                disconnectInfo.descTranslated += "\n" + "MpWrongVersionUpdateInfoHost".Translate();
-            else
-                disconnectInfo.descTranslated += "\n" + "MpWrongVersionUpdateInfo".Translate();
-
-            // A Workshop install behind the server can let Steam update it. An older server gets today's text, and so
-            // does a server build that Steam lacks (found at this session's start).
-            var serverBuild = WorkshopUpdate.ServerBuildOf(strVersion);
-            if (WorkshopUpdate.OffersUpdate(WorkshopInstall.IsWorkshop, proto, MpVersion.Protocol) &&
-                !UpdateNow.SteamLacks.Contains(serverBuild))
+            var serverLine = GameLines.LineOf(proto);
+            if (serverLine != null && serverLine != GameLine.Name)
             {
-                var connect = Multiplayer.session?.connector?.GetConnectionString();
+                // A server of another RimWorld line. Updating the mod cannot help, so no Update now.
+                disconnectInfo.descTranslated = GameLineTexts.ProtocolAcrossLines(serverLine, GameLine.Name,
+                    GameLineTexts.LineOfGameVersion(VersionControl.CurrentVersionString), strVersion, proto,
+                    MpVersion.Version, MpVersion.Protocol);
+            }
+            else
+            {
                 disconnectInfo.descTranslated =
-                    WorkshopUpdate.ProtocolBehindText(strVersion, proto, MpVersion.Version, MpVersion.Protocol);
-                disconnectInfo.specialButtonTranslated = WorkshopTexts.UpdateNowButton;
-                disconnectInfo.specialButtonAction = UpdateNow.ActionFor(connect, serverBuild);
+                    "MpWrongMultiplayerVersionDesc".Translate(strVersion, proto, MpVersion.Version, MpVersion.Protocol);
+
+                if (proto < MpVersion.Protocol)
+                    disconnectInfo.descTranslated += "\n" + "MpWrongVersionUpdateInfoHost".Translate();
+                else
+                    disconnectInfo.descTranslated += "\n" + "MpWrongVersionUpdateInfo".Translate();
+
+                // A Workshop install behind the server can let Steam update it. An older server gets today's text, and so
+                // does a server build that Steam lacks (found at this session's start).
+                var serverBuild = WorkshopUpdate.ServerBuildOf(strVersion);
+                if (WorkshopUpdate.OffersUpdate(WorkshopInstall.IsWorkshop, proto, MpVersion.Protocol) &&
+                    !UpdateNow.SteamLacks.Contains(serverBuild))
+                {
+                    var connect = Multiplayer.session?.connector?.GetConnectionString();
+                    disconnectInfo.descTranslated =
+                        WorkshopUpdate.ProtocolBehindText(strVersion, proto, MpVersion.Version, MpVersion.Protocol);
+                    disconnectInfo.specialButtonTranslated = WorkshopTexts.UpdateNowButton;
+                    disconnectInfo.specialButtonAction = UpdateNow.ActionFor(connect, serverBuild);
+                }
             }
         }
 

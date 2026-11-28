@@ -219,6 +219,10 @@ namespace Multiplayer.Harness.Driver
     {
         public static int Since { get; private set; }
 
+        /// <summary>The unknown error total at the same mark (ErrorWatch.UnknownTotal), for expect-no-error unknown.
+        /// </summary>
+        public static int SinceUnknown { get; private set; }
+
         public static void Note(PlanRunner runner)
         {
             var watch = ErrorWatch.Instance;
@@ -226,13 +230,16 @@ namespace Multiplayer.Harness.Driver
                 return;
             watch.Drain(runner.Events);
             Since = watch.Total;
+            SinceUnknown = watch.UnknownTotal;
         }
     }
 
     /// <summary>expect-no-error: drains the error queue, so an error logged on the frame of the check counts, then
     /// compares the error total with the one at the last mark step (ErrorMarks; 0, the error watch's install at the
     /// process start, when there is none) and writes one check event. A reviewed known error (Harness/KnownErrors.cs) counts too: the row author
-    /// puts the check where no error is expected. A count never fails the step.</summary>
+    /// puts the check where no error is expected. With the argument unknown it counts only the errors that no known
+    /// pattern of the rig's known-patterns.txt covers (ErrorWatch.UnknownTotal against ErrorMarks.SinceUnknown), and the
+    /// text names the known ones it left out; the step fails without that file. A count never fails the step.</summary>
     internal sealed class ExpectNoErrorVerb : Verb
     {
         private readonly PlanRunner runner;
@@ -247,10 +254,22 @@ namespace Multiplayer.Harness.Driver
             var watch = ErrorWatch.Instance;
             if (watch == null)
                 throw new InvalidOperationException("expect-no-error needs the error watch");
+            if (args.Count == 1 && watch.KnownPatterns == null)
+                throw new InvalidOperationException("expect-no-error unknown needs the rig's " +
+                                                    KnownErrorLines.FileName + " beside the plan");
             watch.Drain(runner.Events);
             var since = ErrorMarks.Since;
             var now = watch.Total;
-            Checks.Write(runner, "expect-no-error", DlcChecks.NoErrorHolds(since, now), DlcChecks.NoErrorText(since, now));
+            if (args.Count == 0)
+            {
+                Checks.Write(runner, "expect-no-error", DlcChecks.NoErrorHolds(since, now),
+                    DlcChecks.NoErrorText(since, now));
+                return;
+            }
+            var sinceUnknown = ErrorMarks.SinceUnknown;
+            var nowUnknown = watch.UnknownTotal;
+            Checks.Write(runner, "expect-no-error", DlcChecks.NoErrorHolds(sinceUnknown, nowUnknown),
+                DlcChecks.NoUnknownErrorText(since, now, sinceUnknown, nowUnknown));
         }
     }
 
@@ -408,6 +427,49 @@ namespace Multiplayer.Harness.Driver
         }
     }
 
+    /// <summary>harbinger-check (R-INCIDENT-ROUTE): makes the world's next tick run its harbinger tree check
+    /// (Mp.ForceHarbingerCheck, a synced, debug-only world command that runs on every PC). The check itself runs in the
+    /// world's tick under the spectator, as in play. Writes harbingercheck with the timer, before the send.</summary>
+    internal sealed class HarbingerCheckVerb : Verb
+    {
+        private readonly PlanRunner runner;
+
+        public HarbingerCheckVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (!Mp.Playing())
+                throw new InvalidOperationException("harbinger-check needs a playing client, state is " + Mp.ClientState());
+            runner.Events.Write("harbingercheck", ("timer", Mp.Timer().ToString(CultureInfo.InvariantCulture)));
+            Mp.ForceHarbingerCheck();
+        }
+    }
+
+    /// <summary>pit-collapse thingId: begins the collapse of the pit gate (Mp.BeginPitGateCollapse), which is a synced,
+    /// debug-only call and so runs on every PC. Writes pitcollapse with the thing and the timer, before the send.
+    /// </summary>
+    internal sealed class PitCollapseVerb : Verb
+    {
+        private readonly PlanRunner runner;
+
+        public PitCollapseVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (!Mp.Playing())
+                throw new InvalidOperationException("pit-collapse needs a playing client, state is " + Mp.ClientState());
+            var id = VerbArgs.Int("thing id", args[0]);
+            runner.Events.Write("pitcollapse", ("thing", args[0]), ("timer", Mp.Timer().ToString(CultureInfo.InvariantCulture)));
+            Mp.BeginPitGateCollapse(id);
+        }
+    }
+
     /// <summary>The values of DlcChecks.ReadKeys as this PC sees them. Each reads state and draws nothing; a missing
     /// thing, pawn, zone or faction reads as a fixed word (gone, none), never as an exception.</summary>
     internal static class DlcReads
@@ -476,6 +538,8 @@ namespace Multiplayer.Harness.Driver
                     var pawn = FindAnyThing(Int(subject)) as Pawn;
                     return pawn != null && Mp.HasGrowthSession(pawn) ? "1" : "0";
                 }
+                case "growth-option":
+                    return Mp.GrowthWindowOption(FindAnyThing(Int(subject)) as Pawn);
                 case "fish-pause":
                 {
                     var zone = FishingZone(Int(subject));
@@ -509,14 +573,73 @@ namespace Multiplayer.Harness.Driver
                 }
                 case "queue":
                 {
-                    DlcChecks.ParseQueueSubject(subject, out var factionId, out var def);
-                    var entries = Mp.QueuedIncidents(factionId);
+                    // spectator reads the spectator faction's queue on this PC; none outside a multifaction game
+                    DlcChecks.ParseQueueSubject(subject, out var faction, out var def);
+                    var factionId = faction ?? Mp.SpectatorFactionIdOrNull();
+                    if (factionId == null)
+                        return "none";
+                    var entries = Mp.QueuedIncidents(factionId.Value);
                     return entries == null ? "none" : DlcChecks.QueueText(entries, def);
                 }
+                case "route-cursor":
+                    return Mp.IncidentRouteCursorText();
                 case "map-ticks":
                 {
                     var ticks = Mp.TickableTicks(Int(subject));
                     return ticks < 0 ? "gone" : DevAction.Id(ticks);
+                }
+                case "history-letters":
+                {
+                    // The entries expect-news view reads, through the same enumeration.
+                    var count = 0;
+                    foreach (var item in Mp.HistoryView())
+                        if (item != null && WorldNewsDigest.NewsFactsOf(item) is { Kind: ArchiveKind.Letter } facts &&
+                            facts.LetterDef == subject)
+                            count++;
+                    return DevAction.Id(count);
+                }
+                case "pit-stage":
+                {
+                    // The collapse of the pit gate: gone, none (no pit gate), idle (not collapsing), else the stage.
+                    var thing = FindAnyThing(Int(subject));
+                    if (thing == null)
+                        return "gone";
+                    if (thing is not PitGate gate)
+                        return "none";
+                    return gate.IsCollapsing ? DevAction.Id(gate.CollapseStage) : "idle";
+                }
+                case "archive-letters":
+                {
+                    // The letters of the def in the faction's archive as this PC holds it (the entries expect-archive
+                    // counts), so a role can read another colony's letter that its own History view never lists.
+                    var (factionId, letterDef) = DlcChecks.ParseIdDef(key, subject);
+                    var archive = Mp.FactionArchive(factionId);
+                    if (archive == null)
+                        return "none";
+                    var count = 0;
+                    foreach (var item in archive.ArchivablesListForReading)
+                        if (item != null && WorldNewsDigest.NewsFactsOf(item) is { Kind: ArchiveKind.Letter } facts &&
+                            facts.LetterDef == letterDef)
+                            count++;
+                    return DevAction.Id(count);
+                }
+                case "thing-count":
+                {
+                    // The spawned things of the def on the map: none without the map or the def. R-MONO3 watches for
+                    // the pit gate that the PitGate incident's spawner makes 5,000 to 20,000 ticks later.
+                    var (mapId, defName) = DlcChecks.ParseIdDef(key, subject);
+                    var def = DefDatabase<ThingDef>.GetNamedSilentFail(defName);
+                    Map map = null;
+                    foreach (var m in Find.Maps)
+                        if (m.uniqueID == mapId)
+                            map = m;
+                    if (def == null || map == null)
+                        return "none";
+                    var count = 0;
+                    foreach (var thing in map.listerThings.ThingsOfDef(def))
+                        if (thing.Spawned)
+                            count++;
+                    return DevAction.Id(count);
                 }
                 default:
                     return "unknown key " + key;
@@ -721,12 +844,37 @@ namespace Multiplayer.Harness.Driver
             return list;
         }
 
+        /// <summary>The commands' labels as the player reads them. Command.LabelCap is a string, null for a command
+        /// without a label (Command.cs:65-67), so a null reads as "".</summary>
         public static List<string> Labels(List<Command> commands)
         {
             var labels = new List<string>();
             foreach (var command in commands)
-                labels.Add(command.LabelCap.ToString() ?? "");
+                labels.Add(command.LabelCap ?? "");
             return labels;
+        }
+
+        /// <summary>The index of the one command among the thing's commands that the gizmo word names (a label word,
+        /// or DlcChecks.TargeterWord for the Command_Action whose icon is the thing's own targeting icon), or -1 with
+        /// the refusal. The targeter word needs a thing that is an ITargetingSource with a loaded icon; any other
+        /// thing fails the step (DlcChecks.TargeterFlags).</summary>
+        public static int FindCommand(string verb, Thing thing, List<Command> commands, string word,
+            out string refusal)
+        {
+            var targeter = new List<bool>();
+            if (word == DlcChecks.TargeterWord)
+            {
+                if (!(thing is ITargetingSource source))
+                    throw new InvalidOperationException(verb + ": thing " + thing.thingIDNumber +
+                                                        " is no targeting source, so " + word + " names no command");
+                // Unity's == tells a missing texture; the shared helper then compares references.
+                Texture icon = source.UIIcon;
+                var icons = new List<Texture>();
+                foreach (var command in commands)
+                    icons.Add(command.GetType() == typeof(Command_Action) && command.icon != null ? command.icon : null);
+                targeter = DlcChecks.TargeterFlags(icon == null ? null : icon, icons, (x, y) => x == y);
+            }
+            return DlcChecks.FindGizmo(Labels(commands), targeter, word, out refusal);
         }
     }
 
@@ -951,9 +1099,10 @@ namespace Multiplayer.Harness.Driver
         }
     }
 
-    /// <summary>gizmo-click thingId labelWord: selects the thing alone, finds the one command among its gizmos whose
-    /// label holds the word (any case; none or two fail the step), fails when it is disabled, and calls ProcessInput,
-    /// the click. A confirm it opens opens on this PC only.</summary>
+    /// <summary>gizmo-click thingId labelWord|@targeter: selects the thing alone, finds the one command among its
+    /// gizmos whose label holds the word (any case), or with @targeter the one whose icon is the thing's own targeting
+    /// icon (none or two fail the step), fails when it is disabled, and calls ProcessInput, the click. A confirm it
+    /// opens opens on this PC only.</summary>
     internal sealed class GizmoClickVerb : Verb
     {
         private readonly PlanRunner runner;
@@ -968,7 +1117,7 @@ namespace Multiplayer.Harness.Driver
             Drive.NeedPlaying("gizmo-click", args);
             var thing = Drive.SpawnedThing("gizmo-click", args[0]);
             var commands = Drive.Commands(thing);
-            var at = DlcChecks.MatchOne(Drive.Labels(commands), args[1], out var refusal);
+            var at = Drive.FindCommand("gizmo-click", thing, commands, args[1], out var refusal);
             if (at < 0)
                 throw new InvalidOperationException("gizmo-click: " + refusal);
             var command = commands[at];
@@ -976,7 +1125,7 @@ namespace Multiplayer.Harness.Driver
                 throw new InvalidOperationException("gizmo-click: " + command.LabelCap + " is disabled: " +
                                                     command.disabledReason);
             command.ProcessInput(Event.current ?? new Event());
-            runner.Events.Write("gizmoclick", ("thing", args[0]), (EventLine.TextKey, command.LabelCap.ToString()));
+            runner.Events.Write("gizmoclick", ("thing", args[0]), (EventLine.TextKey, command.LabelCap ?? ""));
         }
     }
 
@@ -1025,9 +1174,13 @@ namespace Multiplayer.Harness.Driver
         }
     }
 
-    /// <summary>expect-gizmo thingId labelWord enabled|disabled|absent: reads the one command among the thing's gizmos
-    /// whose label holds the word (thing selected alone) and writes one check: absent when none holds it, disabled
-    /// with its disabledReason in the text (the L6 tooltip), else enabled. Two matching labels fail the check.</summary>
+    /// <summary>expect-gizmo thingId labelWord|@targeter enabled|disabled|guarded|absent: reads the one command among
+    /// the thing's gizmos (thing selected alone) that the word names, as gizmo-click finds it, and writes one check:
+    /// absent when none, guarded when it is disabled with the tooltip of the thing's own guard (MONO-AWAKEN's for
+    /// the monolith, DlcChecks.GuardIdFor; another entry's tooltip reads disabled), disabled
+    /// when it is disabled for another reason, else enabled. `disabled` accepts guarded too. The text carries the
+    /// command's label and reason, or the labels the thing offered when none matched. Two matches fail the check.
+    /// </summary>
     internal sealed class ExpectGizmoVerb : Verb
     {
         private readonly PlanRunner runner;
@@ -1042,14 +1195,17 @@ namespace Multiplayer.Harness.Driver
             Drive.NeedPlaying("expect-gizmo", args);
             var thing = Drive.SpawnedThing("expect-gizmo", args[0]);
             var commands = Drive.Commands(thing);
-            var at = DlcChecks.MatchOne(Drive.Labels(commands), args[1], out var refusal);
-            string state, detail = "";
+            var at = Drive.FindCommand("expect-gizmo", thing, commands, args[1], out var refusal);
+            string state, detail;
             if (at >= 0)
             {
                 var command = commands[at];
-                state = DlcChecks.GizmoState(true, command.Disabled);
-                if (command.Disabled)
-                    detail = " (" + (command.disabledReason ?? "no reason") + ")";
+                var reason = command.disabledReason;
+                var guardTooltip = Mp.UnsafeActionTooltip(DlcChecks.GuardIdFor(thing.GetType().Name));
+                var guarded = command.Disabled && DlcChecks.IsGuardReason(reason, guardTooltip);
+                state = DlcChecks.GizmoState(true, command.Disabled, guarded);
+                detail = " '" + (command.LabelCap ?? "") + "'" +
+                         (command.Disabled ? " (" + (reason ?? "no reason") + ")" : "");
             }
             else if (refusal != null && refusal.StartsWith("two", StringComparison.Ordinal))
             {
@@ -1057,8 +1213,11 @@ namespace Multiplayer.Harness.Driver
                 return;
             }
             else
+            {
                 state = DlcChecks.GizmoState(false, false);
-            Checks.Write(runner, "expect-gizmo", state == args[2],
+                detail = " (" + refusal + ")";
+            }
+            Checks.Write(runner, "expect-gizmo", DlcChecks.GizmoMeets(args[2], state),
                 "thing " + args[0] + " gizmo " + args[1] + ": expected " + args[2] + ", found " + state + detail);
         }
     }

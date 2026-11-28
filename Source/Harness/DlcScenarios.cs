@@ -33,7 +33,7 @@ public static class DlcScenarios
         SeedMaker, Day6Maker, "dlc-timejump", "dlc-bio1", "dlc-bio2", "dlc-ano4", "dlc-ano6", "dlc-mono1", "dlc-mono2",
         "dlc-mono3", "dlc-mono-end", "dlc-ri2", "dlc-quest1", "dlc-hold2", "dlc-hold3", "dlc-anim", "dlc-fish",
         "dlc-ransom", Save1, "dlc-save2", "dlc-guard-off", "dlc-guard-on", UnsafeForged, UnsafeReload,
-        IncidentOwnTick, IncidentHeld,
+        IncidentOwnTick, IncidentHeld, IncidentRoute,
     ];
 
     /// The rows of plan U Task 6 (S-design section 7, rows 1 and 2): forged unsafe actions while the server forbids
@@ -50,12 +50,47 @@ public static class DlcScenarios
     /// The seed names the rows need.
     public const string TradeSeed = "two-colony-trade", DlcSeed = "dlc-two-colony", Day6Seed = "dlc-day6";
 
-    // The hold rows' quest (checked against 1.6.4871 at integration, I-3; L3's report names no other):
-    // ThreatReward_Raid_Joiner (Core Scripts_JoinerThreatCore.xml) picks its map with QuestNode_GetMap, the picker
-    // HELD-b filters (R-HOLD2); from generation it has a QuestPart_PawnsArrive and a QuestPart_Incident, both listed
-    // map parts, so HELD-a caches it to the colony's map; its offer lasts expireDaysRange 0.3 = 18,000 ticks
-    // (R-HOLD3). rootMinPoints is 0, and the "Generate quest" child for 500 points reads "500 points".
-    public const string HoldScript = "ThreatReward_Raid_Joiner", HoldPoints = "500points";
+    /// R-RI2's seed: dlc-two-colony with the world clock 360,000 ticks on and the ideo's festival on day 21, made by
+    /// tools/harness/derive-ri2-seed.ps1 (docs/harness.md, "v0.1.1 rows").
+    public const string RiTwoSeed = "dlc-two-colony-ri2";
+
+    // The hold rows' quest (checked against the 1.6.4871 defs). The q5708 rig run labelled every points child of
+    // ThreatReward_Raid_Joiner "[not now]" on both rows (A's world view in R-HOLD2, B's own map in R-HOLD3), so no
+    // quest was generated. The cause lies in the def and holds for every view: the dlc-two-colony seed descends from
+    // two-colony-trade, which the economy seeds make on difficulty Peaceful (EconSeedRules.DifficultyDefName), and
+    // Peaceful sets allowViolentQuests false. The script's root runs QuestNode_Raid (through Util_Raid), whose
+    // TestRunInt returns false when allowViolentQuests is false (decompile RimWorld.QuestGen/QuestNode_Raid.cs), so
+    // QuestScriptDef.CanRun is false for every points child and for every map (DebugActionsQuests.SelectPoints appends
+    // " [not now]" for it). All points children of the script fail the same way, so path (a) has no candidate. Path
+    // (b) takes another root script that picks its map with QuestNode_GetMap and lists a map part from generation.
+    // Of the scripts of Core, Royalty, Odyssey and the other DLCs that call QuestNode_GetMap, the ones with an
+    // expireDaysRange and no violence gate are ThreatReward_GameCondition_Joiner and ThreatReward_Infestation_Joiner
+    // (Royalty). ThreatReward_Manhunters_Joiner reads allowViolentQuests too (QuestNode_ManhunterPack.TestRunInt) and
+    // TradeRequest has no listed map part. ThreatReward_GameCondition_Joiner (Royalty Scripts_JoinerThreat.xml) has
+    // rootMinPoints 0 and expireDaysRange 1~2, so its offer lasts 60,000 to 120,000 ticks of the map's clock. It picks
+    // its map with QuestNode_GetMap, the picker HELD-b filters (R-HOLD2), and from generation it holds a
+    // QuestPart_PawnsArrive (Util_JoinerThreat_Joiner, then Util_JoinerWalkIn), a listed map part, so HELD-a caches it
+    // to the colony's map. Its game condition node needs no violence and no faction. The "Generate quest" child for
+    // 500 points reads "500 points". The path is unproven until a rig run: the rig run shows whether CanRun holds and
+    // the quest appears.
+    public const string HoldScript = "ThreatReward_GameCondition_Joiner", HoldPoints = "500points";
+
+    /// The longest collapse of a pit gate (PitGate.CollapseDurationTicks 25,000 to 27,500 ticks).
+    public const int PitCollapseMaxTicks = 27500;
+
+    /// The timers after ActAt plus PitEmergeMaxTicks by which dlc-mono3's A has sent pit-collapse: the incident at
+    /// 300, the bind 600 timers after the latest emergence (PitBindAt), with room for the frames before the send.
+    public const int PitCollapseBeginBy = 1200;
+
+    /// The latest emergence of the pit gate after the PitGate incident: the incident spawns a PitGateSpawner whose
+    /// gate comes groundSpawnerSpawnDelay (5,000 to 20,000 ticks) later. Ticks count as timers here (a map plays at
+    /// least one tick per timer while it runs).
+    public const int PitEmergeMaxTicks = 20000;
+
+    /// The deadline of dlc-mono3's bind: 600 timers after the latest emergence. Both roles bind the gate at this timer,
+    /// so a gate that never emerges fails the bind (`error plan`, "bind-thing: no spawned PitGate on map ...") long
+    /// before the run's slow limit.
+    public const int PitBindAt = ActAt + 300 + PitEmergeMaxTicks + 600;
 
     // The rig operator confirms these on the first run ([unsure] in plan-L7).
     public const string SightstealerLetter = "ThreatBig", RitualDef = "SummonAnimals";
@@ -70,6 +105,20 @@ public static class DlcScenarios
     public const string IncidentOwnTick = "incident-owntick", IncidentHeld = "incident-held";
     public const string QueuedDef = "ResourcePodCrash";
     public const int QueueDelay = 600;
+
+    // R-INCIDENT-ROUTE (v0.1.1 Task 3, N5): A queues harbinger checks into the spectator's queue, where 0.1.0 left the
+    // world's Anomaly incidents, and both roles read that they wait in the colonies' queues. queue-incident names the
+    // map, so the row proves the routing by the map's owner; the harbinger picker, which chooses the map of the world's
+    // own checks, is proven by the client tests. The delays count in map ticks: at speed 3 a map runs 6 ticks a timer,
+    // so every entry still waits at the ActAt + 600 read (3,600 ticks) and has fired long before the end.
+    public const string IncidentRoute = "incident-route";
+    public const string RoutedDef = "HarbingerTreeSpawn";
+    public static readonly IReadOnlyList<int> RoutedDelays = [6000, 9000, 12000, 15000];
+
+    // The picker's in-game proof: A forces the world's harbinger check twice (harbinger-check), 300 timers apart, from
+    // this timer on. The last queued entry (15,000 ticks, 2,500 timers at speed 3) has fired by then, so the checks'
+    // entries meet no queued one.
+    public const int ForcedCheckAt = ActAt + 4200;
 
     /// A's row steps start at this timer of play, after B has joined and taken its view.
     public const int ActAt = 3600;
@@ -109,6 +158,7 @@ public static class DlcScenarios
             [UnsafeReload] = [.. Base, "monolith"],
             [IncidentOwnTick] = Base,
             [IncidentHeld] = Base,
+            [IncidentRoute] = Base,
         };
 
     /// The ticks a run of the row plays when --ticks is not given.
@@ -117,10 +167,20 @@ public static class DlcScenarios
         Day6Maker => 160000,
         "dlc-mono-end" => 60000,
         "dlc-ri2" => 18000,
+        // The reveal comes some time after the incident; the row waits for it, then checks 600 timers later.
+        "dlc-mono2" => 36000,
+        // Past the growth letter's timeout and the window check (BioTwoCheckAt), with room for the end check.
+        "dlc-bio2" => BioTwoCheckAt + 1800,
         "dlc-hold2" => 18000,
-        // The offer of ThreatReward_Raid_Joiner lasts 18,000 ticks of B's map, which stands still while B is away.
-        "dlc-hold3" => 36000,
+        // The offer of ThreatReward_GameCondition_Joiner lasts 1 to 2 days (60,000 to 120,000 ticks) of B's map, which
+        // stands still while B is away. 150,000 leaves 30,000 timers over the longest offer for B's absence.
+        "dlc-hold3" => 150000,
+        // The gate emerges up to 20,000 ticks after the incident, the collapse ends 25,000 to 27,500 ticks after
+        // pit-collapse and its stage 2 holds the last 3,600, so the run passes the latest collapse tick with 1,800
+        // timers over for the digests (ticks counted as timers: the run is long enough at speed 1).
+        "dlc-mono3" => ActAt + PitCollapseBeginBy + PitEmergeMaxTicks + PitCollapseMaxTicks + 1800,
         IncidentHeld => 18000,
+        IncidentRoute => 24000,
         Save1 => 9000,
         _ => 12000,
     };
@@ -133,12 +193,21 @@ public static class DlcScenarios
     public static bool NeedsUnsafeActions(string scenario) =>
         scenario is "dlc-guard-on" or "dlc-mono-end" or UnsafeReload;
 
+    /// A text when the launch modes cannot carry the row, else null: dlc-ano4's control reads A's camera, and a batch
+    /// camera's view rect holds no cell (the batch display is 0x0), so A is windowed (`--mixed`, or `--windowed`).
+    /// `run` refuses the other modes; the builder does not read the mode.
+    public static string? ModeRefusal(string scenario, LaunchMode a, LaunchMode b) =>
+        scenario == "dlc-ano4" && a != LaunchMode.Windowed
+            ? "dlc-ano4 needs a windowed A (a batch camera's view rect holds no cell): run it with --mixed"
+            : null;
+
     /// The seed the row runs on; null for dlc-save1, which takes second-colony's (a multifaction seed).
     public static string? SeedOf(string scenario) => scenario switch
     {
         SeedMaker => TradeSeed,
         Day6Maker => DlcSeed,
         "dlc-quest1" => Day6Seed,
+        "dlc-ri2" => RiTwoSeed,
         Save1 => null,
         _ => DlcSeed,
     };
@@ -208,6 +277,7 @@ public static class DlcScenarios
             UnsafeReload => UnsafeReloadRow(o),
             IncidentOwnTick => IncidentOwnMapTick(o),
             IncidentHeld => IncidentHeldMap(o),
+            IncidentRoute => IncidentRouteRow(o),
             _ => Guard(o, o.Scenario == "dlc-guard-on"),
         });
         // L6's server key: true only for the rows that need a guarded action live (I-1).
@@ -218,10 +288,10 @@ public static class DlcScenarios
 
     // A plays the host faction: dev mode, its speeds and the resume-paused watchers (none for heldMap, which B holds at
     // speed 0 on purpose), the view, `mark start`.
-    private static List<PlanStep> AFrame(ScenarioOptions o, View view, bool resume = true, int? heldMap = null)
+    private static List<PlanStep> AFrame(ScenarioOptions o, View view, int? heldMap = null)
     {
         var a = new List<PlanStep> { When(Playing(), "devmode", "1") };
-        a.AddRange(resume ? ExchangeScenarios.AStart(o, heldMap) : SpeedStepPlaying(o.Speed, o.Seed));
+        a.AddRange(ExchangeScenarios.AStart(o, heldMap));
         a.AddRange(ViewSteps(view, "$aMap"));
         a.Add(When(Playing(), "mark", "start"));
         return a;
@@ -244,10 +314,14 @@ public static class DlcScenarios
         _ => [],
     };
 
-    // The end: the error check, then the end mark and the quit.
-    private static void End(List<PlanStep> steps, int n)
+    // The end: the error check, then the end mark and the quit. With unknownOnly the check leaves out the errors the
+    // rig's known-errors.txt covers for the instance's mode (`expect-no-error unknown`): the hold rows' join point
+    // reloads log the known batch Verse.Text line on A when it draws the world view again.
+    private static void End(List<PlanStep> steps, int n, bool unknownOnly = false)
     {
-        steps.Add(Timer(n - EndCheckBefore, "expect-no-error"));
+        steps.Add(unknownOnly
+            ? Timer(n - EndCheckBefore, "expect-no-error", DlcChecks.UnknownOnly)
+            : Timer(n - EndCheckBefore, "expect-no-error"));
         AddEnd(steps, n);
     }
 
@@ -263,9 +337,9 @@ public static class DlcScenarios
 
     // The plain row: A runs its steps from ActAt, B keeps its view; both end with the error check.
     private static ScenarioPlan Plain(ScenarioOptions o, View view, IEnumerable<PlanStep> aSteps,
-        IEnumerable<PlanStep>? bSteps = null, List<RigAction>? actions = null, bool resume = true)
+        IEnumerable<PlanStep>? bSteps = null, List<RigAction>? actions = null)
     {
-        var a = AFrame(o, view, resume);
+        var a = AFrame(o, view);
         a.AddRange(aSteps);
         End(a, o.Ticks);
         var b = BFrame(o, view);
@@ -351,37 +425,72 @@ public static class DlcScenarios
             After(2500, "expect-read", "growth-session", "$child", "0"),
         ]);
 
-    // R-BIO2: B's colonist visits A's map; the growth window opens on A only. A's resume watchers stay off, so the
-    // window's pause holds.
+    // R-BIO2: B's colonist visits A's map; the growth window is for A only. The machine check comes once the session
+    // exists (`grown`): `growth-option $child`, the colonist bar's option to open the window
+    // (GrowthMomentSession.GetBlockingWindowOptions), reads 1 on A and 0 on B, at the signal and 600 timers later;
+    // BIO-2 is that option's gate, so ctl-a reads 1 on B. The window itself opens only at the growth letter's timeout
+    // (GrowthMomentSession.AtTimeout, 120,000 map ticks after the birthday, plan-L1) and only for the child's own
+    // players on both builds, so both roles read it a margin past the timeout, and the row runs long enough for that
+    // (DefaultTicks). A's resume watchers are on: the v0.1.1 run turned them off, and a pause nothing resumed stopped
+    // every clock before the timeout. They read the speeds only, so the session's pause at the timeout holds.
+    public const int GrowthLetterTimeout = 120000;
+    public const int BioTwoCheckAt = ActAt + GrowthLetterTimeout + 1800;
+
     private static ScenarioPlan BioTwo(ScenarioOptions o) =>
         Plain(o, View.Map,
         [
             At(ActAt, "devaction", "forcebirthday", "pawn", "$child"),
             When(Playing(), "wait-read", "window", GrowthWindow, "1", "shown"),
-            After(600, "expect-read", "window", GrowthWindow, "1"),
+            When(Playing(), "wait-read", "growth-session", "$child", "1", "grown"),
+            Event("grown", "expect-read", "growth-option", "$child", "1"),
+            After(600, "expect-read", "growth-option", "$child", "1"),
+            At(BioTwoCheckAt, "expect-read", "window", GrowthWindow, "1"),
         ],
         [
             When(Playing(), "visit", "$bFaction", "$aMap", "1"),
             When(Playing(), "wait-read", "growth-session", "$child", "1", "grown"),
-            After(600, "expect-read", "window", GrowthWindow, "0"),
-        ], resume: false);
+            Event("grown", "expect-read", "growth-option", "$child", "0"),
+            After(600, "expect-read", "growth-option", "$child", "0"),
+            At(BioTwoCheckAt, "expect-read", "window", GrowthWindow, "0"),
+        ]);
 
-    // R-ANO4: an unnatural corpse on A's map; A views it, B its own map. Both write the corpse's cell at the same
-    // timers (`*` records the value); the map digests compare the corpse's position.
+    // R-ANO4: an unnatural corpse on A's map. A keeps the corpse's cell, views that cell, and the debug teleport of the
+    // corpse's gizmos moves it at ActAt + 1,500. Both roles write the corpse's cell at ActAt + 1,200 x k (k = 1 to 4;
+    // `*` records the value). The machine check is A's second read at k = 2 (ActAt + 2,400), the first one after the
+    // click: `!$corpseCell` holds only when the corpse moved off the kept cell, so a click that did nothing fails the
+    // row. That both roles' cells at k = 2 to 4 are equal is read by the operator from the two check texts (first-run
+    // check 12); the digests judge the same positions. B binds the corpse on A's map at ActAt + 900 and stays on its
+    // own map. The control is the dlc-ctl build, where the teleport runs on the viewing PC only: the roles' cells and
+    // digests then differ. The control is not run by the harness itself. The setup before the click is the q5708 run
+    // (the corpse stood at the same cell on both roles). The v0.1.1 run found only Allow among the corpse's commands:
+    // the Teleport command needs god mode, so A turns it on for the click and off after it. A runs windowed
+    // (ModeRefusal): ctl-a's IsOutsideView reads A's camera, and a batch camera's view rect holds no cell, so a batch A
+    // moves the corpse like B and the control cannot fail.
     private static ScenarioPlan AnoFour(ScenarioOptions o)
     {
-        var reads = new List<PlanStep>();
-        for (var k = 1; k <= 4; k++)
-            reads.Add(At(ActAt + 1200 * k, "expect-read", "thing-cell", "$corpse", "*"));
+        PlanStep Read(int k) => At(ActAt + 1200 * k, "expect-read", "thing-cell", "$corpse", "*");
         var a = new List<PlanStep>
         {
             At(ActAt, "devaction", "doincident", "UnnaturalCorpseArrival"),
             After(600, "bind-thing", "corpse", CorpseDef, "$aMap", "newest"),
-            When(Playing(), "view-map", "$aMap"),
+            When(Playing(), "expect-read", "thing-cell", "$corpse", DlcChecks.BindPrefix + "corpseCell"),
+            When(Playing(), "view-map", "$aMap", "$corpseCell"),
+            Read(1),
+            // The corpse offers "DEV: Teleport" only while DebugSettings.ShowDevGizmos holds (dev mode and god mode).
+            // god-mode sets A's own flag and sends the synced, debug-only SetGodMode; it goes off after the click.
+            At(ActAt + 1500, "god-mode", "on"),
+            When(Playing(), "gizmo-click", "$corpse", "Teleport"),
+            When(Playing(), "god-mode", "off"),
         };
-        a.AddRange(reads);
-        var b = new List<PlanStep> { At(ActAt + 900, "bind-thing", "corpse", CorpseDef, "$aMap", "newest") };
-        b.AddRange(reads);
+        var b = new List<PlanStep> { At(ActAt + 900, "bind-thing", "corpse", CorpseDef, "$aMap", "newest"), Read(1) };
+        for (var k = 2; k <= 4; k++)
+        {
+            a.Add(Read(k));
+            // The machine check: the first read after the click must differ from the cell kept before it.
+            if (k == 2)
+                a.Add(At(ActAt + 1200 * k, "expect-read", "thing-cell", "$corpse", DlcChecks.DiffersPrefix + "$corpseCell"));
+            b.Add(Read(k));
+        }
         return Plain(o, View.Map, a, b);
     }
 
@@ -414,62 +523,129 @@ public static class DlcScenarios
         ],
         [new ConsoleAfterEvent("a", "readmatch", 2, "joinpoint")]);
 
-    // R-MONO2: level Stirring, sightstealers on A's map, B on its own map. Both check the letter in the History view.
+    // R-MONO2: level Stirring, sightstealers on A's map, B on its own map. The revealed letter (the ThreatBig letter
+    // of the sightstealers' reveal) goes to A's archive, which B's History view never lists (WorldNewsView: B's own
+    // archive and the spectator's entries routed to B; the v0.1.1 run's B waited to the slow limit). So both roles wait
+    // for the letter in A's archive as each PC holds it (`archive-letters <aFaction>:ThreatBig 1`), and 600 timers
+    // after `revealed` both check A's archive holds it and record the count for the comparison of the two roles. A
+    // also checks its own History view lists it and records that count. If nothing is revealed the role blocks at
+    // `revealed` and the run fails, which reads as "no reveal".
     private static ScenarioPlan MonoTwo(ScenarioOptions o)
     {
-        var check = At(ActAt + 1800, "expect-news", "view", "letter", "def:" + SightstealerLetter, "1");
-        return Plain(o, View.Map,
-        [
+        const string inA = "$aFaction:" + SightstealerLetter;
+        List<PlanStep> Checks(bool viewer)
+        {
+            var steps = new List<PlanStep>
+            {
+                When(Playing(), "wait-read", "archive-letters", inA, "1", "revealed"),
+                Event("revealed", "mark", "revealed"),
+                After(600, "expect-archive", "$aFaction", "letter", "any", "1", "def:" + SightstealerLetter),
+                When(Playing(), "expect-read", "archive-letters", inA, "*"),
+            };
+            if (viewer)
+            {
+                steps.Add(When(Playing(), "expect-news", "view", "letter", "def:" + SightstealerLetter, "1"));
+                steps.Add(When(Playing(), "expect-read", "history-letters", SightstealerLetter, "*"));
+            }
+            return steps;
+        }
+        var a = new List<PlanStep>
+        {
             At(ActAt, "devaction", "setanomalylevel...", "Stirring"),
             After(300, "devaction", "doincident", "SightstealerArrival"),
-            check,
-        ],
-        [check]);
+        };
+        a.AddRange(Checks(viewer: true));
+        return Plain(o, View.Map, a, Checks(viewer: false));
     }
 
-    // R-MONO3: level Waking and a pit gate on A's map; B on its own map for 5,000 timers. The digests compare the
-    // map's random state.
-    private static ScenarioPlan MonoThree(ScenarioOptions o) =>
-        Plain(o, View.Map,
+    // R-MONO3: level Waking and a pit gate on A's map; A binds it and begins its collapse with pit-collapse (the synced,
+    // debug-only PitGate.BeginCollapsing). A stays on its own map view through the collapse, so stage 2 (the last 3,600
+    // ticks before collapseTick, which come 25,000 to 27,500 ticks after the begin) runs with A viewing the gate's map
+    // and B on its own. The digests compare the map's random state. The control is the build without the camera shake
+    // draw patch (PitGateShakeDraw): the map Rand differs, which the digest verdict shows; the pass read below holds on
+    // that build too, and the control is not run by the harness itself. The machine check is the pass read: each role
+    // starts a watcher for `pit-stage` 2 (wait-read does not block, so the mark on its signal gates the next steps) (PitGate.CollapseStage, the state the viewing clients drew the shake for) and reads 2
+    // again 300 timers later, so a gate that never reaches stage 2 fails the row. The row is unproven until a rig run.
+    // The incident spawns a PitGateSpawner and the gate emerges 5,000 to 20,000 ticks later (the v0.1.1 run bound it
+    // 300 timers after the incident and found none), so each role binds the gate at PitBindAt, 600 timers after the
+    // latest emergence; A then begins the collapse. The bind is a timer step, so a gate that never emerges ends the run
+    // at that timer with the bind's error. Each role also watches for the gate (`thing-count <aMap>:PitGate 1`), whose
+    // signal logs the emergence; no step waits for it.
+    private static ScenarioPlan MonoThree(ScenarioOptions o)
+    {
+        List<PlanStep> Emerged() =>
         [
+            When(Playing(), "wait-read", "thing-count", "$aMap:PitGate", "1", "emerged"),
+            At(PitBindAt, "bind-thing", "pitgate", "PitGate", "$aMap", "newest"),
+        ];
+        List<PlanStep> StageChecks() =>
+        [
+            When(Playing(), "wait-read", "pit-stage", "$pitgate", "2", "stage2"),
+            Event("stage2", "mark", "stage2"),
+            After(300, "expect-read", "pit-stage", "$pitgate", "2"),
+        ];
+        var a = new List<PlanStep>
+        {
             At(ActAt, "devaction", "setanomalylevel...", "Waking"),
             After(300, "devaction", "doincident", "PitGate"),
-        ]);
+        };
+        a.AddRange(Emerged());
+        a.Add(When(Playing(), "pit-collapse", "$pitgate"));
+        a.AddRange(StageChecks());
+        var b = Emerged();
+        b.AddRange(StageChecks());
+        return Plain(o, View.Map, a, b);
+    }
 
     // R-MONO-END (windowed, operator-driven, ruling A236 Q2): allowUnsafeActions on; A sets level Waking, discovers the
-    // entities, activates the monolith and confirms on A only; the operator plays the metal hell to Disrupt.
+    // entities, activates the monolith (its Activate command named by its icon, @targeter, as in R-GUARD) and confirms
+    // on A only; the operator plays the metal hell to Disrupt.
     private static ScenarioPlan MonoEnd(ScenarioOptions o) =>
         Plain(o, View.Map,
         [
             At(ActAt, "devaction", "setanomalylevel...", "Waking"),
             After(300, "devaction", "discoverallentities"),
-            After(300, "gizmo-click", "$monolith", "Activate"),
+            After(300, "gizmo-click", "$monolith", DlcChecks.TargeterWord),
             After(120, "dialog-option", MessageBox, "0"),
             When(Playing(), "wait-read", "anomaly-level", "-", "Disrupted", "disrupted"),
+            Event("disrupted", "mark", "disrupted"),
             After(120, "expect-read", "window", Credits, "1"),
         ],
         [
             When(Playing(), "wait-read", "anomaly-level", "-", "Disrupted", "disrupted"),
+            Event("disrupted", "mark", "disrupted"),
             After(120, "expect-read", "window", Credits, "0"),
         ]);
 
-    // R-RI2 (after the dlc-timejump spike, ruling A236 Q1): B moves the world clock 60 days in four steps; B's
-    // archive gets a festival letter, A's none. The festival letter is a NeutralEvent letter (Precept_Ritual.
-    // AddObligation, decompile RimWorld/Precept_Ritual.cs:513), and expect-archive has no def match, so any letter
-    // since the seed counts.
+    // R-RI2 on dlc-two-colony-ri2, which tools/harness/derive-ri2-seed.ps1 derives from dlc-two-colony: the
+    // colonies' shared ideo (Ideo_8) has its festival "Dutiful Immolation" on day 21 (isAnytime False), and the world
+    // clock starts at 627,233, day 20.7, so the trigger fires at world tick 645,000 with no time jump. The festival
+    // letter needs the world's game tick at or above 600,000 (Festival's skipOpportunityLettersBeforeDay is 10), which
+    // dlc-two-colony's 267,233 is not. The ideo ticks in the world tick and the fix pushes its first real follower, A
+    // (IdeoTick_FollowerContext), so A's archive gets the letter and B's none; without the fix the spectator, which
+    // follows the same ideo, raises it under its own archive and A's stays empty. The letter is a NeutralEvent letter
+    // labelled "Dutiful Immolation opportunity" (Precept_Ritual.AddObligation, RitualObligation.LetterLabel, key
+    // RitualOpportunity "{0} opportunity"). The other NeutralEvent letter of AddObligation, the one for an inactive
+    // required role, is labelled by LetterObligationRoleInactive and has no "opportunity"; the ritual's one required
+    // ideo role, the moralist, is active in the seed. Festival allows optional obligations, so ObligationsActive does
+    // not stop it. Both checks count letters of that def whose label holds "opportunity" since the seed's world tick,
+    // at RiTwoCheckAt, past the trigger's tick with room for a slow world. The old expectation (B 1 or more, A none)
+    // was wrong for a shared ideo, whose festival goes to its first real follower.
+    public const string FestivalLetterDef = "NeutralEvent", FestivalLabelWord = "opportunity";
+
+    /// The timer of R-RI2's checks. The trigger fires 17,767 world ticks after the seed's start; the v0.1.1 runs moved
+    /// the world clock about 6 ticks per timer, so about 3,000 timers in.
+    public const int RiTwoCheckAt = 12000;
+
     private static ScenarioPlan RiTwo(ScenarioOptions o)
     {
-        var b = new List<PlanStep> { At(ActAt, "devaction", "incrementtime", "15days", "world") };
-        for (var k = 1; k < 4; k++)
-            b.Add(After(600, "devaction", "incrementtime", "15days", "world"));
         var since = o.Seed.StartTick is { } tick ? new[] { "since:" + Num(tick) } : [];
         var checks = new List<PlanStep>
         {
-            At(ActAt + 4800, "expect-archive", ["$bFaction", "letter", "any", "1", .. since]),
-            When(Playing(), "expect-archive", ["$aFaction", "letter", "any", "0", "0", .. since]),
+            At(RiTwoCheckAt, "expect-archive", ["$aFaction", "letter", "any", "1", "def:" + FestivalLetterDef, "label:" + FestivalLabelWord, .. since]),
+            When(Playing(), "expect-archive", ["$bFaction", "letter", "any", "0", "0", "def:" + FestivalLetterDef, "label:" + FestivalLabelWord, .. since]),
         };
-        b.AddRange(checks);
-        return Plain(o, View.World, checks, b);
+        return Plain(o, View.World, checks, checks);
     }
 
     // R-QUEST1 on dlc-day6: both play 3,000 timers; each colony has exactly one MechanoidSignal quest. On the control
@@ -504,7 +680,7 @@ public static class DlcScenarios
         b2.AddRange(ReturnSpeedSteps(r.BMap, o.Speed));
         // The error check counts from this mark, so the load of the returning process stays out.
         b2.Add(When(Playing(), "mark", "start"));
-        End(b2, o.Ticks);
+        End(b2, o.Ticks, unknownOnly: true);
         return b2;
     }
 
@@ -521,7 +697,7 @@ public static class DlcScenarios
         a.Add(At(7500, "devaction", "generatequest...", HoldScript, HoldPoints, "world"));
         a.Add(After(600, "expect-quest", HoldScript, "any", "1", "1", "map:$aMap"));
         a.Add(TickStep(9600, "xml"));
-        End(a, o.Ticks);
+        End(a, o.Ticks, unknownOnly: true);
 
         var b = StartSteps(r, "b", o.Speed);
         b.Insert(0, When(Playing(), "devmode", "1"));
@@ -544,7 +720,7 @@ public static class DlcScenarios
         a.Add(At(ActAt + 2400, "mark", "restart"));
         a.Add(Event("reconnect", "connect", $"127.0.0.1:{Num(o.Port)}"));
         a.AddRange(StartSteps(r, "a", o.Speed));
-        End(a, o.Ticks);
+        End(a, o.Ticks, unknownOnly: true);
 
         var b = StartSteps(r, "b", o.Speed);
         b.Insert(0, When(Playing(), "devmode", "1"));
@@ -680,7 +856,10 @@ public static class DlcScenarios
 
     // R-UNSAFE-RELOAD (row 2): allowUnsafeActions on at the start. At the mark unsafe-off (both roles) the rig writes
     // settings.toml with it off and sends `reload`, as the operator would with `mpctl reload`. Each role waits until
-    // its own flag reads off; A then sees the Activate gizmo greyed out and forges the activation; both PCs cancel it.
+    // its own flag reads off; A then sees the Activate gizmo greyed out by the MONO-AWAKEN guard (`guarded`: disabled
+    // with the guard's tooltip, which no vanilla reason gives) and forges the activation; both PCs cancel it. The
+    // gizmo is named by its icon (@targeter), as the guard finds it. Its label is the level's activateGizmoText, and
+    // the label word "Activate" matched no command at Waking on any rig try (R1Q 3.1, q5708 R-GUARD).
     // A console join point follows, B rejoins from it and reads the flag off, and both still hold one cancel line.
     private static ScenarioPlan UnsafeReloadRow(ScenarioOptions o)
     {
@@ -697,7 +876,7 @@ public static class DlcScenarios
         a.Add(After(300, "expect-read", "unsafe-actions", "-", "on"));
         a.Add(At(ActAt + 900, "mark", UnsafeOffMark));
         a.Add(flagOff);
-        a.Add(Event("flag-off", "expect-gizmo", "$monolith", "Activate", "disabled"));
+        a.Add(Event("flag-off", "expect-gizmo", "$monolith", DlcChecks.TargeterWord, "guarded"));
         a.Add(When(Playing(), "forge-activate", "$colonist", "$monolith"));
         a.AddRange(CancelChecks(forged));
         // Counts from the mark unsafe-off: the reload, the forge and the cancel, before the join point.
@@ -719,14 +898,15 @@ public static class DlcScenarios
         ]);
     }
 
-    // R-GUARD (windowed, ruling A236 Q3): level Waking and every entity discovered; the monolith's Activate is disabled
-    // with the setting off and live with it on. The gravship half runs on dlc-gravship only (docs/harness.md).
+    // R-GUARD (windowed, ruling A236 Q3): level Waking and every entity discovered; the monolith's Activate is greyed
+    // out by the guard with the setting off and live with it on. It is named by its icon (@targeter), as in
+    // R-UNSAFE-RELOAD. The gravship half runs on dlc-gravship only (docs/harness.md).
     private static ScenarioPlan Guard(ScenarioOptions o, bool on) =>
         Plain(o, View.Map,
         [
             At(ActAt, "devaction", "setanomalylevel...", "Waking"),
             After(300, "devaction", "discoverallentities"),
-            After(600, "expect-gizmo", "$monolith", "Activate", on ? "enabled" : "disabled"),
+            After(600, "expect-gizmo", "$monolith", DlcChecks.TargeterWord, on ? "enabled" : "guarded"),
         ]);
 
     // ---- R1 lane I's rows: a queued map incident runs in its own map's tick ----
@@ -793,9 +973,14 @@ public static class DlcScenarios
     // R-INCIDENT-HELD on dlc-hold2's frame: B leaves with a quit save at 6,000 and its map is held. At 7,500 A queues
     // the incident for B's held map. A checks that the entry waits at 7,800 and at 9,300, after the console join point
     // at 8,400, and that the two queue readings are equal (the first is kept under a name and the second must match it),
-    // and hashes B's map at 7,200 and 9,600: equal hashes mean nothing fired into the held map. After B's
+    // and hashes B's map at 7,200 and 9,000: equal hashes mean nothing fired into the held map. After B's
     // return its map runs again and the entry must fire there; both roles record B's map clock at the fire. The end
-    // check of A counts from a mark at the fire, after the join point's reload.
+    // check of A counts from a mark at the fire, after the join points' reloads.
+    // A second console join point at 6,600, after B's leave pause and before the first hash, is offline-hold's frame:
+    // a reload sets pawn fields that only a map tick clears again (lifeStageChange, recentMemory.lastLightTick), so a
+    // held map hashes equal only between two reloaded states. With it both hashes follow a reload and the 8,400 one
+    // lies between them, so the verdict's H4 compares every map 1 element of the pair instead of skipping it (R1Q 3.1:
+    // with 8,400 alone the pair spanned the first reload and differed in maps/1/things by those fields only).
     private static ScenarioPlan IncidentHeldMap(ScenarioOptions o)
     {
         var r = RolesOf(o);
@@ -805,8 +990,8 @@ public static class DlcScenarios
         a.Add(TickStep(7200, "xml"));
         a.Add(QueueStep(7500));
         a.AddRange(StillWaits(7800, DlcChecks.BindPrefix + HeldKept));
+        a.Add(TickStep(HeldHashB, "xml"));
         a.AddRange(StillWaits(9300, "$" + HeldKept));
-        a.Add(TickStep(9600, "xml"));
         a.AddRange(WaitForTheFire());
         a.Add(Event("fired", "mark", "settled"));
         End(a, o.Ticks);
@@ -823,6 +1008,79 @@ public static class DlcScenarios
         b2.AddRange(WaitForTheFire());
         End(b2, o.Ticks);
 
-        return Held(o, a, b, b2, [new ConsoleAt(8400, "joinpoint")], [new HeldHash("a", r.BMap, 7200, 9600)]);
+        // Required: a pair H4 cannot judge because a join point came late or B came back before the second hash
+        // makes the run inconclusive (hold-missing) instead of passing without the proof. A missing or late pause
+        // stays H1's `fail hold`.
+        return Held(o, a, b, b2, [new ConsoleAt(6600, "joinpoint"), new ConsoleAt(8400, "joinpoint")],
+            [new HeldHash("a", r.BMap, 7200, HeldHashB, Required: true)]);
     }
+
+    // R-INCIDENT-ROUTE: both roles record the spectator's queue at ActAt. A seed made before 0.1.1 holds harbinger
+    // checks there; the candidate drops those for a colony map at load. A then binds the spectator faction and queues
+    // four forced harbinger checks into its queue, two for A's map and two for B's, as world commands. 600 timers
+    // later both roles read the spectator's count (0) and each colony's (2): the Add prefix handed every entry to the
+    // queue of its map's owner. Near the end the spectator's count is still 0 and both colonies' queues are recorded,
+    // so the digests and the two roles' readings compare. On a control without the routing the spectator holds them.
+    // The picker: at ForcedCheckAt both roles record route-cursor and A forces the world's harbinger check; 300 timers
+    // later both keep the cursor (`*>pick1`) and A forces the second check; 300 timers after that the cursor must differ
+    // from the kept one (`!$pick1`). The cursor after a pick is the picked colony's place in the roster plus 1, so two
+    // different readings mean the two checks went to two different colonies. The spectator's count stays 0 after each.
+    // A transpiler that finds unknown IL at patch time logs an error; the run's verdict reports it as an unknown error,
+    // so the row needs no error check from the process start (expect-no-error counts known errors too).
+    private static ScenarioPlan IncidentRouteRow(ScenarioOptions o)
+    {
+        const string spectatorCount = DlcChecks.SpectatorQueue + ":" + RoutedDef;
+
+        List<PlanStep> Reads(bool sender)
+        {
+            var steps = new List<PlanStep> { At(ActAt, "expect-read", "queue", DlcChecks.SpectatorQueue, "*") };
+            if (sender)
+            {
+                steps.Add(When(Playing(), "bind-spectators"));
+                for (var i = 0; i < RoutedDelays.Count; i++)
+                    steps.Add(When(Playing(), "queue-incident", "$spectators", i < 2 ? "$aMap" : "$bMap",
+                        Num(RoutedDelays[i]), RoutedDef));
+            }
+            steps.AddRange(
+            [
+                At(ActAt + 600, "expect-read", "queue", spectatorCount, "0"),
+                When(Playing(), "expect-read", "queue", "$aFaction:" + RoutedDef, "2"),
+                When(Playing(), "expect-read", "queue", "$bFaction:" + RoutedDef, "2"),
+                At(ForcedCheckAt, "expect-read", "route-cursor", "-", "*"),
+            ]);
+            if (sender)
+                steps.Add(When(Playing(), "harbinger-check"));
+            steps.AddRange(
+            [
+                At(ForcedCheckAt + 300, "expect-read", "route-cursor", "-", DlcChecks.BindPrefix + "pick1"),
+                When(Playing(), "expect-read", "queue", spectatorCount, "0"),
+            ]);
+            if (sender)
+                steps.Add(When(Playing(), "harbinger-check"));
+            steps.AddRange(
+            [
+                At(ForcedCheckAt + 600, "expect-read", "route-cursor", "-", "!$pick1"),
+                When(Playing(), "expect-read", "queue", spectatorCount, "0"),
+                At(o.Ticks - EndCheckBefore, "expect-read", "queue", spectatorCount, "0"),
+                When(Playing(), "expect-read", "queue", "$aFaction", "*"),
+                When(Playing(), "expect-read", "queue", "$bFaction", "*"),
+            ]);
+            return steps;
+        }
+
+        var a = AFrame(o, View.None);
+        a.AddRange(Reads(sender: true));
+        End(a, o.Ticks);
+
+        var b = BFrame(o, View.None);
+        b.AddRange(Reads(sender: false));
+        End(b, o.Ticks);
+        return Finish(o, a, b);
+    }
+
+    // HELD's second hash. B's return is wall-clock driven (a 60 s restart delay plus its load): R1Q's HELD came back at
+    // 10,510 and offline-hold at about 10,430, about 900 timers after dlc-hold2's 9,600. At 9,000 the pair still spans
+    // the queue (7,500), the first check (7,800) and the 8,400 join point that carries the entry (R1Q: at 8,509), and
+    // B's return has about 1,500 timers of margin.
+    private const int HeldHashB = 9000;
 }

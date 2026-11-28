@@ -90,6 +90,15 @@ public sealed class ModPin
     /// </summary>
     public bool WaitsForAdmin => PinOn && BuildChanged && (server.InitData == null || pendingSupplier != null);
 
+    /// <summary>
+    /// True when Decide would not refuse a joiner who is not an admin for want of a reference. With pin On that is a
+    /// reference in memory that no admin's join still has to finish. Otherwise it is a reference in memory, or no admin
+    /// account that has to supply it.
+    /// </summary>
+    public bool AdmitsEveryone => PinOn
+        ? server.InitData != null && pendingSupplier == null
+        : server.InitData != null || !AdminSuppliesWithPinOff;
+
     /// <summary>The text a joiner gets when Decide refuses it.</summary>
     public string RefusalText => PinOn && BuildChanged ? NewBuildText : NoReferenceText;
 
@@ -210,6 +219,7 @@ public sealed class ModPin
     /// pins again (spec 6.5b). modpin.build vouches when it names this build and the SHA-256 of this modpin.bin. A pin
     /// without modpin.build (every pin made before Task 9) counts as another build too (I-1 of the whole-branch
     /// review): its list may name the upstream id, so no joiner may meet it before the first verified admin pins again.
+    /// A pin whose RimWorld version has another line than this build's is treated the same way (T6a final review I-1).
     /// </summary>
     public void LoadAtStart()
     {
@@ -256,6 +266,16 @@ public sealed class ModPin
             }
 
             decoded = Decode(bytes);
+            // A reference of another RimWorld line is not loaded. modpin.bin stays on disk, and the server waits for
+            // an admin as after a build change.
+            if (OfAnotherLine(decoded.Packet))
+            {
+                ToAnotherBuild($"Mods: modpin.bin holds a mod reference for RimWorld " +
+                               $"{HistoryText.Clean(decoded.Packet.rwVersion)}. This server is for RimWorld " +
+                               $"{GameLine.Name}{PinsAgain}");
+                return;
+            }
+
             try
             {
                 initData = InitDataOf(decoded.Packet);
@@ -676,6 +696,14 @@ public sealed class ModPin
 
         var name = HistoryText.Clean(supplier.Username);
 
+        // ServerJoiningState refuses such a supplier before it gets here. This keeps the rule for any other caller.
+        if (OfAnotherLine(packet))
+        {
+            ServerLog.Log($"Mods: the mod list of {name} is for RimWorld {HistoryText.Clean(packet.rwVersion)}. This " +
+                          $"server is for RimWorld {GameLine.Name}, so the mod reference stays as it is.");
+            return false;
+        }
+
         ServerInitData initData;
         try
         {
@@ -775,6 +803,10 @@ public sealed class ModPin
 
     private static string Describe(ClientInitDataPacket packet) =>
         $"RimWorld {HistoryText.Clean(packet.rwVersion)}, {packet.defInfos?.Length ?? 0} def types";
+
+    // True when the list's RimWorld version has a line other than this build's (GameLineTexts.JoinerOfAnotherLine).
+    private static bool OfAnotherLine(ClientInitDataPacket packet) =>
+        GameLineTexts.JoinerOfAnotherLine(packet.rwVersion) != null;
 
     private static string H8(string hash) => hash.Length > 8 ? hash.Substring(0, 8) : hash;
 

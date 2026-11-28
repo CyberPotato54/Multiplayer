@@ -18,9 +18,9 @@ public class PinnedJoiningState(ConnectionBase connection) : TestJoiningState(co
     protected override async Task RunState()
     {
         connection.Send(ClientProtocolPacket.Current());
-        await TypedPacket<ServerProtocolOkPacket>();
+        var ok = await TypedPacket<ServerProtocolOkPacket>();
 
-        connection.Send(new ClientUsernamePacket(connection.username!, Password));
+        if (!await LogIn(new LoginClientOptions(connection.username!, Password), ok)) return;
 
         var p = await Packet(Packets.Server_UsernameOk);
         p.Seek(p.Length);
@@ -86,7 +86,7 @@ public class SupplyingLeavingJoiningState(ConnectionBase connection) : TestJoini
 
         connection.Send(new ClientInitDataPacket
         {
-            rwVersion = "1.0.0",
+            rwVersion = GameLine.Name + ".0",
             debugOnlySyncCmds = [],
             hostOnlySyncCmds = [],
             modCtorRoundMode = RoundModeEnum.ToNearest,
@@ -122,7 +122,7 @@ public class BadModsJoiningState(ConnectionBase connection) : TestJoiningState(c
 
         connection.Send(new ClientInitDataPacket
         {
-            rwVersion = "1.0.0",
+            rwVersion = GameLine.Name + ".0",
             debugOnlySyncCmds = [],
             hostOnlySyncCmds = [],
             modCtorRoundMode = RoundModeEnum.ToNearest,

@@ -49,18 +49,21 @@ divergence. A `desync` in a join point scenario is a finding: keep the run folde
 
 ## Setup
 
+0. Write the local settings of this PC once, if the defaults do not fit (see "Local settings" below).
 1. Build one commit: `wsl -e bash tools/harness/build.sh <full sha>`. It builds in a WSL clone
    and writes `<harness root>\builds\<short>\` with the mod (including the harness driver), the published standalone
    server, the published `mp-harness` and `build.txt`. `--force` replaces an existing build, `--root` and `--repo`
-   move the folders. It throttles itself while a game or another busy process runs
-   (`BUILD_THROTTLE_PATTERN`). `--repo` defaults to the
+   move the folders. It throttles itself while a process matching its throttle pattern runs (`RimWorldWin64` unless
+   the local settings or `BUILD_THROTTLE_PATTERN` say otherwise). `--repo` defaults to the
    repository that holds the script. WSL git cannot follow the link of a worktree made on Windows, so run the script
    from the main checkout, or give `--repo` with the main checkout's `/mnt/...` path.
 2. Make the game copy once: `pwsh -NoProfile -File tools\harness\prepare-game.ps1`. It copies the Steam RimWorld install
    (without `Mods`) to `<harness root>\game\<version>`, adds Harmony and Prepatcher (commit `9fd1738`) and writes
-   `harness.toml` when it is missing. It never starts the game and never touches the Steam folder.
-3. Install the build into the copy: `mp-harness prepare-build <sha>`. It points `game\<version>\Mods\Multiplayer` at
-   `builds\<sha>\mod`, so both instances of a run load one build.
+   `harness.toml` when it is missing, with the copied Steam folder as `steamGame`. Without `-Steam` it copies the
+   `steamGame` of an existing `harness.toml`, else Steam's own folder. It never starts the game and never touches the
+   Steam folder.
+3. Install the build into the copy: `mp-harness prepare-build <short sha>`, the name of the build's folder. It points
+   `game\<version>\Mods\Multiplayer` at `builds\<short sha>\mod`, so both instances of a run load one build.
 4. Check the setup: `mp-harness selftest` (the registry guard, the process control and the slot locks on this PC) and
    `mp-harness status` (the limits, the game copy, the installed build, the guard and the registry; `--baseline`
    records the registry once the owner's game opens normally).
@@ -69,13 +72,13 @@ divergence. A `desync` in a join point scenario is a finding: keep the run folde
 
 | Key | Default | Meaning |
 |---|---|---|
-| `steamGame` | the template's path; set yours | The Steam install the copy is made from (`<Steam library>\steamapps\common\RimWorld`) |
+| `steamGame` | Steam's own folder, `C:\Program Files (x86)\Steam\steamapps\common\RimWorld` | The Steam install the copy is made from (`<Steam library>\steamapps\common\RimWorld`); `modset import` reads that library's Workshop folder |
 | `maxInstances` | 2 | Most game instances at the same time |
 | `priority` | `"BelowNormal"` | Process priority of game and server (`Idle`, `BelowNormal`, `Normal`) |
 | `affinity` | 0 | CPU affinity mask of the instances; 0 sets none |
 | `maxMinutes` | 15 | A batch run planned at most this long may start any time the guard allows |
 | `ownerWindow` | `""` | Local time `HH:mm-HH:mm` (may cross midnight) for windowed, mixed and longer runs; empty means never |
-| `busyProcesses` | the template's list; set yours | A run refuses to start while one of these runs |
+| `busyProcesses` | `[]` (none) | A run refuses to start while one of these runs, for example `["blender"]` |
 | `concurrentRuns` | 1 | Runs that may run at the same time: 1, or 2 for two batch-only rig runs ("Two runs at once") |
 | `phaseScale` | 1.0 | A number from 1 to 5 that multiplies the rig's phase limits (a role reaching `playing`, 120 s; a window that stands, 120 s) on a slower machine; the hang and paused limits keep their size, and so does the server's 30 s load limit (a server load that takes longer than that is not a slow machine's phase). `run.txt` records it as `phaseScale=`. |
 
@@ -84,8 +87,48 @@ Harness builds from before `concurrentRuns` refuse the key: `run` and `seed` sto
 `concurrentRuns = 1` breaks it the same way. `prepare-game.ps1` writes the key as a comment only. `phaseScale` follows
 the same rule: older builds refuse the key, and the template carries it as a comment.
 
-Planned minutes are `ceil(ticks / 50 / 60) + 2` (S1's kinds are under "Planned minutes (G66)"). `--root <dir>` or the
-variable `MP_HARNESS_ROOT` moves the harness root from its default (`RunLayout.cs`).
+Planned minutes are `ceil(ticks / 50 / 60) + 2` (S1's kinds are under "Planned minutes (G66)").
+
+### Local settings
+
+`mp-harness` finds its harness root in this order: `--root <dir>`, the variable `MP_HARNESS_ROOT`, the root of the
+build it runs from (an `mp-harness` in `<root>\builds\<short>\harness\` uses `<root>`), then `rwmp-harness` in the
+user's profile folder (`%USERPROFILE%\rwmp-harness`). An `mp-harness` started from a build folder therefore needs no
+setting (`RunLayout.cs`, `HarnessArgs.ResolveRoot`).
+
+`build.sh` and `prepare-game.ps1` read the values of one PC from `tools\harness\local.conf` in the checkout that runs
+them. Git ignores the file. The variable `MP_HARNESS_LOCAL` names another file. Each line is `key=value`; a line that
+starts with `#` (after any spaces) is a comment, as is a blank line, and an unknown key is named and ignored. A value
+may be bare or in one pair of double or single quotes (`root="E:\my harness"`).
+
+| Key | Read by | Default | Meaning |
+|---|---|---|---|
+| `root` | both | `%USERPROFILE%\rwmp-harness` | The harness root, a Windows path (`build.sh` converts it with `wslpath`; it also takes a WSL path) |
+| `clone` | `build.sh` | `~/.cache/rwmp-harness/clone` | The WSL clone the build runs in |
+| `dotnet` | `build.sh` | `~/.dotnet` when it holds `dotnet`, else the `dotnet` on `PATH` | The .NET SDK folder, put first on `PATH` and set as `DOTNET_ROOT` |
+| `throttle` | `build.sh` | `RimWorldWin64` | The process names (an extended regex, matched against `tasklist.exe`) that throttle the build |
+| `prepatcher` | `prepare-game.ps1` | none | A Prepatcher folder to copy when the Workshop has none (`harness-source.txt` then says `source=local`) |
+
+The order for the root is `--root` (`-Root`), `MP_HARNESS_ROOT`, `root=`, then the default. A Windows
+`MP_HARNESS_ROOT` does not reach `build.sh` in WSL unless `WSLENV` lists it (`WSLENV=MP_HARNESS_ROOT/p`); `root=` in
+`local.conf` works for both scripts. `build.sh` refuses a root or clone that is not an absolute path, because a relative
+root would land inside the clone, whose next `git clean -fdx` deletes it. `BUILD_THROTTLE_PATTERN` comes before
+`throttle=`, and `-Prepatcher` before `prepatcher=`. Every `build.sh` run prints `root=<path> (from <source>)` and
+`clone=<path> (from <source>)` before it clones, with the source `--root`, `MP_HARNESS_ROOT`, `local.conf`,
+`profile default` or `default`. `build.sh --show-settings` and `prepare-game.ps1 -ShowSettings` print the values a run
+would use and change nothing. `prepare-game.ps1` turns `-Steam` into an absolute path before it uses it. For example:
+
+```
+# tools\harness\local.conf
+root=E:\harness
+clone=~/harness-build
+dotnet=~/.dotnet-10
+throttle=blender|RimWorldWin64
+prepatcher=E:\mods\Prepatcher
+```
+
+The tests are `tools/test/harness-local-test.sh` (`build.sh`, on any Linux) and `tools/test/harness-local-test.ps1`
+(`prepare-game.ps1`; its dry run and real run need Windows).
 
 ## Verbs and options
 
@@ -96,7 +139,7 @@ variable `MP_HARNESS_ROOT` moves the harness root from its default (`RunLayout.c
 | `facts <run folder> <seed name> [--export]` | Writes `seeds\<seed>\facts.txt` from the facts of the run's input seed and the run's `bind` events (roles `a`, `b` and `seed`); a run whose verdict is not `pass` is refused, as is a rig run without `verdict.json` and a seed run whose seed step did not finish ok. With `--export` it also writes the seed from the run's Saved folder (see the economy scenarios). It also sets the fact `beaconPowered` and the food facts (see the economy scenarios) |
 | `status [--baseline]` | Prints the limits, the copy, the build, the guard and the registry; with `concurrentRuns = 2` also the slots and the registry session, and `--baseline` is refused while a session member lives |
 | `selftest` | Checks the registry guard, the process control and the slot locks (Windows only) |
-| `prepare-build <sha>` | Installs a built mod into the game copy; with `concurrentRuns = 2` it takes the exclusive slot and is refused while a run holds a slot |
+| `prepare-build <short sha>` | Installs a built mod into the game copy; with `concurrentRuns = 2` it takes the exclusive slot and is refused while a run holds a slot |
 | `modset import <name> [--workshop <dir>]` / `modset check <name>` | Copies the mods of a named mod set into the harness root and records their manifests; checks the copies against the manifests (see "Mod sets") |
 | `clean [--older <N>d]` | Ends leftover processes of earlier runs; `--older` prunes old passing runs; refuses while a run holds the lock |
 | `help` | Prints the usage |
@@ -105,7 +148,7 @@ Options of `run`: `--ticks N` (default 18000), `--speed 1|2|3` (default 3), `--m
 `--seed <name>` (default `plain`), `--windowed` (both instances with a window), `--mixed` (A windowed, B batch),
 `--password` (the server gets a password, nobody supplies it), `--debugmode` (the economy scenarios and `hosted`: the server
 writes `debugMode = true` and `devModeScope = "Everyone"`, and `profile.debugMode` in `verdict.json` is true),
-`--build <sha>` (rig scenarios: the run refuses unless that build is installed), `--exclusive` (with
+`--build <short sha>` (rig scenarios: the run refuses unless that build is installed), `--exclusive` (with
 `concurrentRuns = 2`: the run takes the exclusive slot), `--modset <name>` (rig scenarios and `hosted`: both instances
 load the named mod set, see "Mod sets") and `--root <dir>`. The options that slice S1 adds are in
 "`compare`, `export-seed`, `replay` and the new options". `--fuzz` belongs to slice S2 and prints so.
@@ -114,6 +157,13 @@ ends with the table `[history]` and `autosaveMinutes = M`, written after the sce
 starts a join point every M x 3,600 timer ticks, counted from the last completed one, and its timing line in
 `server.log` names the cause `autosave`. The clients' own autosave stays as the scenario sets it (`autosaveInterval = 0`
 in every scenario but `autosave`).
+`--culture-b <name>` (rig scenarios, a culture name such as `de-DE`) starts instance B with `-mpculture=<name>`. The
+driver then sets that culture on the main thread and patches `CultureInfoUtility.EnsureEnglish`, which RimWorld 1.6 runs
+on the main thread and on every long-event thread to reset the culture to en-US, so the patch sets the chosen culture
+instead. `run.txt` records `cultureB=<name>`, and B's `events.log` holds the event `culture name=<name> sample=<1.5 as
+text> thread=main`. A name that the game's Mono runtime does not know gives the events `culture error=unknown
+name=<name>` and `planerror line=0`, so the run ends with a plan error. A second Windows account with other region
+settings (spec O12) is not enough on 1.6, because RimWorld resets the main thread to en-US.
 
 Scenarios: `pair-run`, `fault-trace`, `fault-count`, `joinpoint`, `autosave`, `rejoin`, `restart`, `lag-stall`,
 `lag-joinpoint`, `held-reload`, `stock-view` and `replay-twice`. `stock-view` is the `joinpoint` scenario plus two
@@ -135,18 +185,20 @@ and 18,000 ticks unless the row says otherwise.
 
 | Command | Expected | Measured on the first runs |
 |---|---|---|
-| `run pair-run` | pass | pass, 342 s; B compared 571 of 571 windows |
+| `run pair-run` | pass | pass, 342 s; B compared 571 of 571 windows. On 1cacb06 (the v0.1.1 login, protocol 5710): pass, 340 s; B compared 563 of 563 windows. On 78af90d (the v0.1.1 quality-of-life branch): pass, 334 s; B compared 564 of 564 windows; `syncstats.log` has no `unparsed` block; each `status` poll prints four lines (`Server`, `World`, `Ticks`, `Players`) |
 | `run pair-run --seed mf` | pass | pass, 339 s; B joined through the `join-faction` verb, so no faction window could open; no window besides `Dialog_MessageBox` appeared |
-| `run fault-trace` | desync (`monitor`, `client`) | desync, 96 s; first difference in the window at tick 2971; B's zip holds `local_traces.txt` and `host_traces.txt` |
+| `run fault-trace` | desync (`monitor`, `client`) | On 78af90d: desync (`monitor`, `client`), 92 s; B's zip `Desync-01.zip` holds 8 files including `local_traces.txt` and `host_traces.txt`; no unknown error with the six-button Desynced window. First runs: desync, 96 s; first difference in the window at tick 2971; B's zip holds `local_traces.txt` and `host_traces.txt` |
 | `run fault-trace --mode Log` | desync (`monitor`) | desync, reason `Trace hashes don't match` |
 | `run fault-count` | desync | desync, `Wrong random state for the world` at tick 2971 |
 | `run fault-count --mode Log` | desync (`monitor`) | desync, the same reason |
 | `run joinpoint` | pass | pass, 344 s; 9 console lines and 9 `Join point started` lines, each within 0.031 s |
 | `run autosave` | pass | pass, 341 s; 3 join points about 126 s apart |
-| `run rejoin` | pass | `inconclusive` (`paused`) before the speed command after the return; rerun pending |
-| `run restart` | pass | `inconclusive` (`paused`) before the speed command after the return; rerun pending |
+| `run rejoin` | pass | `inconclusive` (`paused`) before the speed command after the return; rerun pending. On 78af90d: pass, 336 s; B rejoined in process at timer 6,426 and again after its restart; `comparedTicks` 18,067 |
+| `run restart` | pass | `inconclusive` (`paused`) before the speed command after the return; rerun pending. On 78af90d: pass, 343 s; the server restarted at timer 9,073 and both instances reconnected |
 | `run replay-twice` | pass | pass, 28 s; registry note `restored 8 values` |
-| `run pair-run --password` | error (`window`) | error, 149 s; the detail names `LoginWindow` |
+| `run pair-run --password` | error (`window`) | error, 149 s; the detail names `LoginWindow`. On 1cacb06: error, 142 s; the detail is `a: LoginWindow for 105 s`. The server log holds the start lines for a plain text password and a weak password and never the password itself. On 78af90d: error, 142 s; the detail is `a: LoginWindow for 105 s`; no `Keep trying` text appears in any log |
+| `run hosted` | pass | pass, 334 s on 1cacb06; B's last beat: timer 18,000, `valid` 17,941; `comparedTicks` 17,348. On 78af90d: pass, 335 s; `comparedTicks` 17,341; no server process, so no ready event |
+| R-READY (the `restart` run) | pass | pass on 78af90d: `server.log` holds, for each of the two starts, one `Event server.started: The server started on build 0.1.0+78af90d.` followed at once by one `Event server.ready: Build 0.1.0+78af90d is ready. Friends can join.` (harness servers run pin Off without accounts); the `pair-run` log holds the same pair once |
 | `run pair-run --mixed` | pass | not run (needs the owner window) |
 | `run joinpoint --seed mf` | pass | pass, 346 s; 9 and 9 lines |
 | `run autosave --seed mf` | pass | pass, 340 s; 3 join points |
@@ -166,8 +218,13 @@ Notes on the table:
   matters for the friends' server.
 - Row `--password`: a joining client on a standalone server shows `LoginWindow` (`ClientJoiningState`), with
   `ConnectingWindow` open behind it. `GamePasswordWindow` belongs to a hosted game. The rig names the blocking window
-  and names `ConnectingWindow` last, also when the window limit fires on it first.
+  and names `ConnectingWindow` last, also when the window limit fires on it first. From protocol 5710 a server with a
+  password awaits a login start and a proof, and the game shows the same windows. The harness still writes the plain
+  `password` key, which loads with the start lines of `ServerPasswordSetting` (`PlainTextLine`, `WeakLine`). The rig
+  cannot type a password, so no row covers a typed proof.
 - The windowed rates of `--mixed` and `--windowed` are not measured yet.
+- Rows on 78af90d: the server's `ready` event comes from the harness server's own start, and rows with a hosted game print no ready event. After the six runs each instance's `Config\Mod_Multiplayer_Multiplayer.xml` still holds `autoReconnect` false, `autoResync` false and `saveOnQuit` Never, so the rejoin target write keeps the pinned values.
+- No row covers `Keep trying` and the pin wait (harness servers have no accounts and run pin Off, and the rig cannot type a password), the `Join <server>` menu click, the `Make a report` clicks, `status --json` (smoke check 54 covers it) and the planned-list chat line in a running game. A row worth adding later is R-PINWAIT: a server with pin On and accounts where B waits with `Keep trying` until A, an admin, joins. It needs rig support for accounts and a saved login. Until then `Keep trying` and the pin wait are manual staging checks.
 
 ## The lag scenarios
 
@@ -373,7 +430,7 @@ The `resume-paused` verb (plan steps, in `PlanVerbs.ArgCounts`):
 | Command | Seed | Expected |
 |---|---|---|
 | `run stock-read --seed two-colony-trade --debugmode` (`--mixed` adds `stock-open` on A) | `two-colony-trade` | pass; B's last `stock` line `settlements=1`, `groups` at least 6, `failed=0`; the `guard` count is reported |
-| `run stock-paused --seed two-colony-trade --debugmode` (async seed only) | `two-colony-trade` | Beacon half on A: A makes a stockpile over its beacon's goods at 3,000 and deconstructs its `VanometricPowerCell` at 3,600; B checks `expect-stock <aFaction> 1 0` (the readout alone, which every build passes) at 4,100 only, and `expect-stock <aFaction> 1 1 1` at 4,100, 5,400 and 9,600. Readout half on B: B makes a stockpile over its survival meals at 3,000 and pauses its own map at 4,200; the join point comes at 4,500 and B's rejoin at 9,000, after which B holds its map at speed 0; A checks `expect-stock <bFaction> 1 0` at 4,100 (B's map still runs: the goods form of the stockpile verb counts, on every build), at 5,400 (after the join point) and at 9,600 (after the rejoin). A's watcher covers A's map only. The first player faction's counter is refreshed at load, so A is never the away colony. Pass: all seven checks true, digests equal, no new error line. Red: the build `8b9cd1ab2b3dc576d391ed18f4d9fb715781d212` holds the rig pieces of this row on next's product code (the harness verbs, the scenario and the `stock` event; `Mp.StockCounts` reports -1 for `beacons` and `unpowered`). On it the two checks at 4,100 that read the readout alone pass, and five fail: the three `1 1 1` checks of B (the dark beacon is skipped, and unpowered reads -1) and the 5,400 and 9,600 checks of A (B's paused map reads readout 0). Build and run it with `wsl -e bash tools/harness/build.sh 8b9cd1ab2b3dc576d391ed18f4d9fb715781d212`, `mp-harness prepare-build 8b9cd1ab2b3dc576d391ed18f4d9fb715781d212` and `mp-harness run stock-paused --seed two-colony-trade --debugmode --build 8b9cd1ab2b3dc576d391ed18f4d9fb715781d212`; the green run is the same command on the branch head |
+| `run stock-paused --seed two-colony-trade --debugmode` (async seed only) | `two-colony-trade` | Beacon half on A: A makes a stockpile over its beacon's goods at 3,000 and deconstructs its `VanometricPowerCell` at 3,600; B checks `expect-stock <aFaction> 1 0` (the readout alone, which every build passes) at 4,100 only, and `expect-stock <aFaction> 1 1 1` at 4,100, 5,400 and 9,600. Readout half on B: B makes a stockpile over its survival meals at 3,000 and pauses its own map at 4,200; the join point comes at 4,500 and B's rejoin at 9,000, after which B holds its map at speed 0; A checks `expect-stock <bFaction> 1 0` at 4,100 (B's map still runs: the goods form of the stockpile verb counts, on every build), at 5,400 (after the join point) and at 9,600 (after the rejoin). A's watcher covers A's map only. The first player faction's counter is refreshed at load, so A is never the away colony. Pass: all seven checks true, digests equal, no new error line. Red: the build `8b9cd1ab2b3dc576d391ed18f4d9fb715781d212` holds the rig pieces of this row on next's product code (the harness verbs, the scenario and the `stock` event; `Mp.StockCounts` reports -1 for `beacons` and `unpowered`). On it the two checks at 4,100 that read the readout alone pass, and five fail: the three `1 1 1` checks of B (the dark beacon is skipped, and unpowered reads -1) and the 5,400 and 9,600 checks of A (B's paused map reads readout 0). Build and run it with `wsl -e bash tools/harness/build.sh 8b9cd1ab2b3dc576d391ed18f4d9fb715781d212`, `mp-harness prepare-build 8b9cd1a` and `mp-harness run stock-paused --seed two-colony-trade --debugmode --build 8b9cd1a`; the green run is the same command on the branch head |
 | `run pods-usable --seed two-colony-trade` | `two-colony-trade` | pass; every check true; `m<id>.allowed` equal on both instances |
 | `run econ-seed-b --seed econ-a --debugmode` | `econ-a` | pass; B's yard is built, a join point follows it and another comes at timer 9,000; writes the seed `econ-ab` (the chain list above) |
 | `run econ-seed-c --seed econ-ab` | `econ-ab` | pass; the caravan arrives, a join point follows it and another comes at timer 36,000 (the chain list above) |
@@ -537,7 +594,7 @@ builds refuse it. Without the key, or with 1, the harness takes no new lock and 
   seed and a reader lock on the run's input seed while it writes. A conflict refuses with `refused: seed <name> is in
   use by another run`, exit 4. So two runs never write one seed, and no run replaces a seed that a live run reads.
 - **One build.** Both slots run the build installed in the one game copy. `prepare-build` takes the exclusive slot, so
-  no install happens while a run holds a slot. A workflow in a batch slot passes `run --build <sha>` on every run,
+  no install happens while a run holds a slot. A workflow in a batch slot passes `run --build <short sha>` on every run,
   because another workflow may install a build between two of its runs: the run then refuses with `refused: the
   installed build is <a>, the run asked for <b>`. `build.sh` may build another sha while runs go. `build.sh --force` on
   the installed sha deletes files a live server runs from, so never use it while `status` shows a slot held.
@@ -574,6 +631,13 @@ member (a fresh Owned server at its first start; by design; the list cannot tell
 later one). The server writes the control channel line at every start on Windows: `Control channel not started: the
 control channel does not run on Windows.` A run whose only unknown server error is a Windows line of this kind is
 `inconclusive` and no harness bug: propose the line to the owner.
+
+The plan step `expect-no-error` counts every error, known or not. Its form `expect-no-error unknown` leaves the known
+ones out. For it the rig writes `known-patterns.txt` beside each instance's plan: the patterns of the entries whose scope
+covers the instance's mode (`batch` or `windowed`, and `any`; never `server`), one per line. The driver reads the file at
+boot and counts an error as known by the verdict's rule: a pattern matches its first line with the save data folder
+written as `<data>`, and a simulation text is never known (`Shared/KnownErrorLines.cs`). The step fails when the file
+is missing. The hold rows use this form (see "v0.1.1 rows").
 
 ## Join point counting
 
@@ -963,7 +1027,8 @@ instances always load the same list. A windowed-only mod therefore loads only wh
 (`--windowed`). A batch run and a `--mixed` run drop it from both instances and say so in `run.txt`.
 
 `modset import <name> [--workshop <dir>]` reads each source (the Workshop folder is
-`<Steam library>\steamapps\workshop\content\294100` unless `--workshop` says otherwise), checks that its
+`<Steam library>\steamapps\workshop\content\294100` of the library that holds `harness.toml`'s `steamGame`, unless
+`--workshop` says otherwise), checks that its
 `About\About.xml` has the listed package id, copies the folder to `modsets\<name>\mods\<id>` and writes `manifest.txt`
 (one `id|file count|sha256` line per mod) and `manifests\<id>.txt` (one `path`, size and sha256 line per file). It hashes
 the source as well as the copy and refuses when they differ, as they do when Steam updates an item during the import. It
@@ -994,7 +1059,7 @@ List B, the friends' mod list (Multiplayer Compatibility, then the 13 Stage 1 mo
 Core, the expansions and the fork load first.
 
 ```
-rwmt.MultiplayerCompatibility | T:\rwmp-probe\modsets\listB-src\MultiplayerCompatibility
+rwmt.MultiplayerCompatibility | <a local folder>\MultiplayerCompatibility
 GT.Sam.BasicDoubleDoors | workshop:3223646936
 CaretCake.Resources.MoreComponentsandSteel | workshop:2873418624
 ND.RTPJ | workshop:2962208832
@@ -1130,15 +1195,19 @@ dialog raised in a tick or a command in the archive of the colony it concerns. N
 spectator faction's archive, and every player's History tab lists it. These verbs, the digest field and the rows below
 check it. The rows run on rig A only, on the seed `two-colony-trade`.
 
-- `expect-archive factionId kind target min [max] [since:<game tick>]` counts the entries of that faction's archive
-  (its `factionData` entry, or the installed archive) of `kind` (`message`, `letter`, `dialog` or `any`) whose look
-  targets name `target` (`caravan:<world object id>`, `map:<map uniqueID>`, `thing:<thingIDNumber>` or `any`). With
-  `since:<n>` (always the last argument) it counts only the entries created at or after game tick n
+- `expect-archive factionId kind target min [max] [def:<LetterDef>] [label:<word>] [since:<game tick>]` counts the
+  entries of that faction's archive (its `factionData` entry, or the installed archive) of `kind` (`message`, `letter`,
+  `dialog` or `any`) whose look targets name `target` (`caravan:<world object id>`, `map:<map uniqueID>`,
+  `thing:<thingIDNumber>` or `any`). The optional parts come in that order and are taken from the end of the list.
+  `def:<LetterDef>` counts only letters of that def (exact name) and `label:<word>` only entries whose archived label
+  holds the word in any case, the comparison of `expect-news`; both need the kind `letter` and are refused for another
+  kind. With `since:<n>` (always the last argument) it counts only the entries created at or after game tick n
   (`IArchivable.CreatedTicksGame`: a message's `startingTick`, a letter's `arrivalTick`, a dialog's `createdTick`), the
   rule of `archive-census` below. It holds when the count lies in min to max. A missing archive counts 0 and the text
   says so; a bad argument fails the step. It writes one `check` event, text like
   `faction 16 archive: expected 1 or more message naming caravan:13, found 0`, or with a bound
-  `faction 17 archive: expected 0 to 0 message naming caravan:13 since tick 218542, found 0`.
+  `faction 17 archive: expected 0 to 0 message naming caravan:13 since tick 218542, found 0`; the text names a def and a
+  label after the target (`naming any def:NeutralEvent label:opportunity since tick 267233`).
 - `expect-news view|stack kind match min [max]` counts the entries of this PC's History view (`view`: what the build's
   History tab lists, `WorldNewsView.ListFor(Find.Archive)`, or `Find.Archive` on a build without it) or of this PC's
   letter stack (`stack`, letters only) that fit `match`: `any`, `def:<letter def>` (letters only), `text:<word>` (in
@@ -1284,23 +1353,25 @@ counts by W3's record only (`QuestOwners.OwnerOf`), which every quest of a seed 
 | `devaction label [child ...] [at x,z \| pawn id] [map id \| world]` | Runs one vanilla debug action as this PC's synced debug command. The node is resolved on the sender first: the top label without spaces and in lower case, with or without its `...` and its tool prefix `T: `; each child token by the same normalization, a trailing ` [...]` group dropped (`500points` names "500 points [not now]"). A path that does not resolve, that two children match, or that ends on a node with children fails the step before anything is sent (the refusal lists the first 12 children). World scope: an Action node, sent with no map; needs no current map. Map scope (the viewed map, or `map id`, which must be the current map): sent at `at x,z` or the map's center; refused in the world view. A pawn tool needs `pawn id`: the verb first pins the pawn with "T: Toggle Movement" (resending only when the pawn stands on another cell or 600 timers after a send, at most 20 sends), then sends the tool at the pawn's cell; the pin stays on. Writes `devactionsent` (and `devactionpin` per pin send) |
 | `expect-quest root factionId\|any min [max] [map:id]` | Counts the quests of the QuestScriptDef whose colony is the faction, by the important quest gate's rule (`QuestOwners.ColonyOf`: W3's record when it is a real colony, else the first real colony owning a map parent its parts name, else the faction of its spawn parts' pawn; no colony in a game without multifaction; `any`: every quest), with `map:` only those with a part whose MapParent field holds that map. One `check` event |
 | `quest-clock root mapId signal` | Watches the first quest of the root that appears after the step; when its offer expires, checks that it expired within 2 ticks of `acceptanceExpireTick` on the map's clock, and raises `signal` |
-| `expect-no-error` | Drains the error queue and checks that no error was logged since the last `mark` step (since the process started without one, so every DLC plan marks `start` once it plays, the plan after a return too). Known errors count too |
+| `expect-no-error [unknown]` | Drains the error queue and checks that no error was logged since the last `mark` step (since the process started without one, so every DLC plan marks `start` once it plays, the plan after a return too). Known errors count too. With `unknown` it counts only the errors no known pattern of the instance's mode covers (the rig's `known-patterns.txt` beside the plan, "Known errors"), and the text names the known ones it left out; the step fails without that file |
 | `expect-read key subject expected` | Reads one value on this PC and checks it textually; `*` as expected records the value in the check text and always holds; `*>name` does the same and also binds the value to `$name`, so a later `expect-read` can take `$name` as its expected text and the check fails when the two readings differ (`wait-read` does not take `*>`). Keys below |
 | `wait-read key subject expected signal` | Raises `signal` (bound to the timer) the first time the read equals `expected`; writes `readmatch` |
-| `view-map mapId [x,z]` | The player's map switch with a camera jump (the map's center without a cell) |
+| `view-map mapId [x,z\|$name]` | The player's map switch with a camera jump (the map's center without a cell). A `$name` stands for a whole cell, such as one kept by `expect-read thing-cell $corpse *>corpseCell` |
 | `bind-thing name ThingDef mapId [newest\|oldest]` | Binds `$name` to the newest (default) or oldest spawned thing of the def on the map |
 | `animal-column forage\|dig pawnId on\|off` | The Animals tab's checkbox: the column worker's `SetValue` |
 | `fish-zone mapId cells` | Designates a fishing zone of up to `cells` cells, sets "Pause when satisfied" through the synced field and binds `$fishZone` |
 | `fish-tab zoneId seconds` | Stands for an open fishing tab: every frame for that many seconds reads `PausedDueToResourceCount` and calls `RecheckPausedDueToResourceCount` on this PC; writes `fishtabend` |
 | `save-menu name` | The Escape menu's save (`SaveGameWindow.Accept`, bound by name); writes `savemenu` with `file=yes\|no` 10 s later |
 | `order-job pawnId JobDef targetId` | The player's job order |
-| `gizmo-click thingId word` | Clicks the one command whose label holds the word; fails when it is disabled |
+| `gizmo-click thingId word\|@targeter` | Clicks the one command whose label holds the word, or with `@targeter` the one `Command_Action` whose icon is the thing's own targeting icon (`ITargetingSource.UIIcon`, the void monolith's Activate command at every level); fails when it is disabled, when no command or two match, or when the thing has no loaded targeting icon |
 | `dialog-option windowType index` | Answers the topmost `Dialog_NodeTree` (option `index`) or `Dialog_MessageBox` (button A 0, B 1) |
-| `expect-gizmo thingId word enabled\|disabled\|absent` | Judges the command; the text carries its `disabledReason` |
+| `expect-gizmo thingId word\|@targeter enabled\|disabled\|guarded\|absent` | Judges the command named as in `gizmo-click`. `guarded`: disabled with the tooltip of the thing's own unsafe action guard (MONO-AWAKEN's for the monolith); another reason reads `disabled`, and an expected `disabled` accepts `guarded`. Two matches fail the check; a thing without a loaded targeting icon fails the step, so `@targeter absent` cannot pass on a missing texture. The text carries the label and the `disabledReason`, or the refusal for `absent` |
 | `expect-option thingId pawnId word live\|dead\|absent` | Judges the float menu option the pawn gets on the thing's cell |
 | `psychic-ritual spotId PsychicRitualDef` | Creates the fork's synced psychic ritual session at the spot and starts it with its default roles |
 | `forge-pilot pawnId consoleId` | What a modified client could send while the server forbids gravships: `pawn.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.PilotConsole, console))` from the interface, without the float menu option. The mod syncs that method, so it runs as a command on every PC, where cancel point C1 (GRAV-PILOT) sees it; the option's guard never runs. The thing must carry `CompPilotConsole` and stand on the pawn's map. Writes `forged` (`verb`, `pawn`, `job`, `target`, `timer`) |
 | `forge-activate pawnId monolithId` | The job vanilla's `OrderActivation` orders (`Building_VoidMonolith.cs:571-579`): `ActivateMonolith` with the monolith as its only target (1.6.4871 sets no activation item there), sent through the same ordered job sync. `OrderActivation` itself is no sync method, so the verb never calls it: it would run on one PC and desync. Cancel point C2(b) (MONO-AWAKEN) skips it while the server forbids it and the next level is VoidAwakened. Writes `forged` |
+| `pit-collapse thingId` | Begins the collapse of the pit gate with the id, on any map, through the synced, debug-only `PitGate.BeginCollapsing` called from the interface (so it runs on every PC; the server drops it without dev mode rights). The collapse ends 25,000 to 27,500 ticks later and its stage 2 holds the last 3,600. Writes `pitcollapse` with `thing` and `timer`, before the send |
+| `harbinger-check` | Makes the world's next tick run its harbinger tree check through the client's debug-only synced `HarbingerCheckDebug.CheckNow`, a world command that runs on every PC; the server drops it without dev mode rights. It only sets `GameComponent_Anomaly.nextHarbingerTreeCheckTick` to the world's `TicksGame - 1`, so the check runs in the world's own tick under the spectator, as in play. Writes `harbingercheck` with `timer`, before the send |
 | `queue-incident factionId mapId delayTicks IncidentDef` | Queues the incident for the map in the faction's own queue (its `FactionWorldData` storyteller) through the client's debug-only synced `QueuedIncidentDebug.QueueIncident`, so every PC queues the same entry. The game has no synced way to queue an incident and a local `Add` desyncs, so 5709 carries this one method; the server drops it without dev mode rights. It is a world command: the fire tick is the world's `TicksGame` plus the delay (0 to 600,000), and the client's Add prefix moves it onto the map's clock. The parms are the def's `DefaultParmsNow` for the map, forced. Writes `queueincident` with the queue's entry count before the send |
 
 Read keys: `anomaly-level -` (level def), `forage id`, `dig id` (`true`/`false`), `thing-cell id` (`x,z` or `gone`),
@@ -1315,7 +1386,20 @@ pawns on every map whose current or queued job is of the def), `queue factionId`
 its order, each entry `def@target@fireTick` with `@tried` for an entry that tried to fire, the target a map id, `world`,
 `caravan` or `none`, joined by commas; `empty`; `none` without the faction's data), `queue factionId:IncidentDef`
 (the count of that def's entries: `1` while one waits, `0` once it has gone), `map-ticks mapId` (the map's own
-`mapTicks`, or `gone`).
+`mapTicks`, or `gone`), `history-letters LetterDef` (the count of letters of that def in this PC's History view, the
+entries `expect-news view` reads), `pit-stage id` (the pit gate's collapse: `idle` before `pit-collapse`, then the
+stage `1` or `2` of `PitGate.CollapseStage`; `none` for a thing that is no pit gate, `gone` when missing),
+`route-cursor -` (the harbinger picker's saved turn `incidentRouteCursor`: the picked colony's place in the roster plus
+1; `none` without a game or on a build without the field), `thing-count mapId:ThingDef` (the spawned things of the
+def on the map; `none` without the map or the def), `archive-letters factionId:LetterDef` (the letters of that def
+in the faction's archive as this PC holds it, the entries `expect-archive` counts; `none` without the archive),
+`growth-option pawnId` (`1` when the pawn's growth moment session offers this PC the colonist bar's option to open the
+window, else `0`; `none` without a session). `queue` also takes `spectator` and
+`spectator:IncidentDef`: the spectator faction's queue on the reading PC, `none` outside multifaction.
+
+An expected text `!text` (`expect-read` only) holds when the read differs from `text`; the plan names a kept reading
+with it, such as `!$corpseCell` after `expect-read thing-cell $corpse *>corpseCell`, and the runner substitutes the
+name before the check.
 
 The cancel line is a `Log.Message`. The driver turns it into a `logmark` event (`LogMarks`), so `events.log` shows when
 each PC logged it, and the read key `cancels` counts those lines. The error watch counts only errors, exceptions and
@@ -1354,41 +1438,102 @@ Make them on the control build (`rig/dlc-ctl`), so no 5708 behaviour is baked in
 2. `run dlc-day6 --seed dlc-two-colony --debugmode --ticks 160000 --speed 4`, then `facts <run folder> dlc-day6 --export`.
    It plays until a MechanoidSignal quest exists (`wait-read quests MechanoidSignal 1 arrived`), then a console join
    point. On 5707 exactly one colony gets the quest.
+3. `pwsh -NoProfile -File tools\harness\derive-ri2-seed.ps1` derives `dlc-two-colony-ri2` (R-RI2's seed) from
+   `dlc-two-colony` without a run. It copies the seed zip entry by entry and changes the world save in two places: the
+   world clock (`tickManager/ticksGame`) moves on 360,000 ticks, from 267,233 to 627,233, with `gameStartAbsTick` and
+   the map saves as they are, and Ideo_8's Festival precept "Dutiful Immolation" gets `isAnytime` False and
+   `triggerDaysSinceStartOfYear` 21. The seed reads as an async game whose world ran 6 days on while both maps stood
+   still. `facts.txt` is copied as it is; `seed.txt` names the source (`from=`) and the edits (`derived=`). The same
+   source gives the same bytes; `-Force` replaces an existing seed. Its test is `tools/test/derive-ri2-seed-test.ps1`.
+   Why the clock moves: the festival's opportunity letter needs the world's game tick at or above 600,000 (60,000
+   times Festival's `skipOpportunityLettersBeforeDay`, 10, the PreceptDef default), and dlc-two-colony's world never
+   gets there inside a row. Why day 21: the shifted world starts at day 20.7 of the year, so the trigger fires at
+   world tick 645,000, 17,767 world ticks after the start, with no time jump.
 
-Copy both seeds to rig B's `seeds\`.
+Copy the seeds to rig B's `seeds\`.
 
 ### The rows
 
 All rows run on `dlc-two-colony` but `dlc-seed` (two-colony-trade), `dlc-day6` (dlc-two-colony), `dlc-quest1`
-(dlc-day6) and `dlc-save1` (`mf`); a row on another seed is refused. "Fix" is the integrated 5708 build, "control" is
+(dlc-day6), `dlc-ri2` (dlc-two-colony-ri2) and `dlc-save1` (`mf`); a row on another seed is refused. "Fix" is the integrated 5708 build, "control" is
 `rig/dlc-ctl`.
 
 | Row | Scenario | Expected on the fix | On the control |
 |---|---|---|---|
 | R-BIO1 | `dlc-bio1` | growth session for `$child`, then the kidnap: `growth-session 0`, `map-held none`, no error | fail: the session throws each map tick (error check) |
-| R-BIO2 | `dlc-bio2` | `GrowthMomentWindow` 1 on A, 0 on B | fail: the window opens on both |
-| R-ANO4 | `dlc-ano4` | the corpse's cell equal in both roles' check texts at each timer; digests equal | the corpse moves on B only |
+| R-BIO2 | `dlc-bio2` | windowed. Machine check: at the session's start (`grown`) and 600 timers later `growth-option $child` reads 1 on A and 0 on B. The window reads past the letter's timeout (`GrowthMomentWindow` 1 on A, 0 on B) only confirm that the timeout came | fail: B's `growth-option` reads 1 (the colonist bar offers B the window); the window itself opens on A only on both builds |
+| R-ANO4 | `dlc-ano4` (A windowed, `--mixed`) | A views the corpse, turns god mode on at ActAt + 1,500 (the corpse offers "DEV: Teleport" only with dev mode and god mode), clicks the teleport (`gizmo-click $corpse Teleport`) and turns god mode off; the corpse moves. Machine check: A's read at ActAt + 2,400 is `!$corpseCell`, so it fails when the corpse stayed on the kept cell. The cells at ActAt + 1,200 to 4,800 are equal on both roles (the operator compares the two check texts, first-run check 12; the digests judge the same positions). Unproven until a rig run | ctl-a: vanilla `IsOutsideView` reads each PC's camera, so A, which views the corpse in its window, keeps it on the kept cell and A's `!$corpseCell` check fails, while B's copy moves and the digests differ. A runs windowed because a batch camera's view rect holds no cell; `run` refuses the row with a batch A |
 | R-ANO6 | `dlc-ano6` (spike) | the ritual starts and ends with no error | the hold throws on a whole stack |
 | R-MONO1 | `dlc-mono1` | B rejoins with the dialog pending; both reach Stirring | B's load fails |
-| R-MONO2 | `dlc-mono2` | the sightstealer letter in both History views | the letter differs |
-| R-MONO3 | `dlc-mono3` | digests equal through the pit gate | Map Rand differs |
+| R-MONO2 | `dlc-mono2` | both roles read the revealed letter `ThreatBig` in A's archive at least once at their `revealed` (`archive-letters <aFaction>:ThreatBig`); A's History view lists it | not RED on one rig, see below |
+| R-MONO3 | `dlc-mono3` | A views its map through collapse stage 2. Both roles watch for the gate (`wait-read thing-count <aMap>:PitGate 1 emerged`; it emerges 5,000 to 20,000 ticks after the incident) and bind it at the deadline ActAt + 20,900, 600 timers after the latest emergence, so a gate that never emerges fails the bind (`error plan`) at that timer; A then runs `pit-collapse` (the run lasts 54,100 timers, past the latest emergence and collapse). Machine check: both roles start `wait-read pit-stage $pitgate 2 stage2` (it does not block), the step on the `stage2` signal marks it, and `expect-read pit-stage $pitgate 2` follows 300 timers later; the digests are equal. Unproven until a rig run | ctl-a: the shake draw moves the map's random stream on A only, which views the gate's map, so the digests differ (the stage read holds there too). The harness does not run the control itself |
 | R-MONO-END | `dlc-mono-end` (windowed, operator) | Disrupted on both, credits on A only, no error | not run |
 | Q1 spike | `dlc-timejump` | digests equal; the two `world-ticks` readings | n/a |
-| R-RI2 | `dlc-ri2` | B's archive gets a letter, A's none | B gets none |
+| R-RI2 | `dlc-ri2` (dlc-two-colony-ri2) | the shared ideo's festival fires at world tick 645,000 with no time jump; at timer 12,000 A's archive holds 1 or more `NeutralEvent` letters labelled `opportunity` since the seed's world tick, B's none. Unproven until a rig run | ctl-a: the spectator raises the letter in its own archive, so A's count reads 0 and A's check fails |
 | R-QUEST1 | `dlc-quest1` | each colony has exactly one MechanoidSignal quest | the other colony has none |
 | R-HOLD1 | `offline-hold` (unchanged) | its held hashes | passes |
-| R-HOLD2 | `dlc-hold2` (repeat 3 times) | the quest's map is A's; B's held hashes equal | the pick may land on B |
-| R-HOLD3 | `dlc-hold3` | the offer expires at its tick on B's map clock | expires early |
+| R-HOLD2 | `dlc-hold2` | the quest (`ThreatReward_GameCondition_Joiner`, see first-run check 8) is generated from the world view; its map is A's; B's held hashes equal. The "500 points" child reads with no "[not now]" and the quest appears (v0.1.1 rows) | no RED on one rig (regression row) |
+| R-HOLD3 | `dlc-hold3` | the offer (`ThreatReward_GameCondition_Joiner`, 1 to 2 days; the run lasts 150,000 timers) expires at its tick on B's map clock; no desync from the debug command. Unproven until a rig run | expires early |
 | R-ANIM | `dlc-anim` | `forage false` on both | B keeps `true` |
 | R-FISH | `dlc-fish` | the `fish-pause` readings equal on both roles | A's tab rewrites the flags |
 | R-RANSOM | `dlc-ransom` | one demand names the colonist; targets equal on both | the PCs pick differently |
 | R-SAVE1 | `dlc-save1` | a join point follows the creation by itself (verdict join point count at least 1) | none |
 | R-SAVE2 | `dlc-save2` | digests equal after the join point; `savemenu file=yes` | A's save differs |
-| R-GUARD | `dlc-guard-off`, `dlc-guard-on` (windowed) | Activate disabled with the reason; enabled with the setting on | off half: enabled |
+| R-GUARD | `dlc-guard-off`, `dlc-guard-on` (windowed) | the Activate command (`@targeter`) `guarded` by MONO-AWAKEN's tooltip; `enabled` with the setting on | off half: enabled |
 | R-UNSAFE-OFF-FORGED | `dlc-unsafe-forged` (rig A) | on the cancel signal `cancels MONO-AWAKEN 1`, `job-count ActivateMonolith 0` and `window Dialog_MessageBox 0`, 600 timers later the job and line counts again, and `anomaly-level Waking`, on both roles; digests equal; no error | not run (the read key `unsafe-actions` needs the 5709 game comp) |
-| R-UNSAFE-RELOAD | `dlc-unsafe-reload` (rig A) | both flags read `off` after the reload; Activate disabled on A; the same three checks on both; after the join point and B's rejoin `unsafe-actions off` and `cancels MONO-AWAKEN 1` on both; digests equal; no error | not run (the same) |
+| R-UNSAFE-RELOAD | `dlc-unsafe-reload` (rig A) | both flags read `off` after the reload; A's check `expect-gizmo <monolith> @targeter guarded` holds (a verdict of `inconclusive error-unknown` from the known Waking NRE hides a failed check in its detail `n checks failed`, so read A's check line); the same three checks on both; after the join point and B's rejoin `unsafe-actions off` and `cancels MONO-AWAKEN 1` on both; digests equal; no error | not run (the same) |
 | R-INCIDENT-OWNTICK | `incident-owntick` (5709) | the entry waits while B's map is paused, fires in B's map's tick after the resume; digests equal | see "Queued incident rows" |
 | R-INCIDENT-HELD | `incident-held` (5709) | the entry waits through the hold and the join point, fires after B returns; B's held hashes equal | see "Queued incident rows" |
+| R-INCIDENT-ROUTE | `incident-route` (5710) | `queue spectator:HarbingerTreeSpawn 0` at ActAt + 600, after each forced harbinger check and at the end; each colony's count reads 2 at ActAt + 600; after two `harbinger-check`s `route-cursor` differs from its kept reading (two colonies picked); the verdict has no unknown error (a failed transpiler shows as one); digests equal | the spectator's count is above 0 from the start and holds A's four entries; `route-cursor` reads `none` |
+
+R-ANO4 runs with A windowed: `run dlc-ano4 --seed dlc-two-colony --debugmode --mixed`. ctl-a's `IsOutsideView` reads
+A's camera, and a batch camera's view rect holds no cell (the batch display is 0x0), so a batch A moves the corpse like
+B and the control cannot fail; `run` refuses the row without a windowed A.
+
+R-BIO2 runs windowed: `run dlc-bio2 --seed dlc-two-colony --debugmode --windowed` (127,200 ticks, owner window). BIO-2
+gates the colonist bar's option to open the growth window (`GrowthMomentSession.GetBlockingWindowOptions`) to the
+child's own players. The window's own opening at the timeout checks the child's players on both builds, so the window
+reads cannot tell the builds apart. The machine check is the option: `growth-option $child` reads 1 on A and 0 on B at
+the session's start and 600 timers later, and ctl-a reads 1 on B. The window reads past the timeout only confirm that the
+timeout came. A's resume watchers cover both maps, so a letter pause
+does not stop the clocks before the timeout; they read the speeds only, so the session's pause at the timeout holds.
+
+R-MONO2: A sets Stirring at ActAt and fires `SightstealerArrival` 300 timers later. The reveal letter goes to A's
+archive, which B's History view never lists (`WorldNewsView`: B's own archive and the spectator's entries routed to B).
+Both roles therefore `wait-read archive-letters <aFaction>:ThreatBig 1 revealed`, the letter in A's archive as each PC
+holds it. 600 timers after `revealed` each runs `expect-archive <aFaction> letter any 1 def:ThreatBig` and
+`expect-read archive-letters <aFaction>:ThreatBig *`, and A also runs `expect-news view letter def:ThreatBig 1` and
+`expect-read history-letters ThreatBig *`. The row plays 36,000 ticks. If no sightstealer is revealed the role blocks at
+`revealed` and the run fails, which reads as "no reveal". The control's choice between letter and message reads each
+process's real time, and both rig instances see the reveals at the same wall time, so both PCs choose alike and the
+control cannot differ between them on one rig. The row proves the letter def and equal letters on the fix; the control
+half stays an owner check.
+
+R-RI2 runs on `dlc-two-colony-ri2` (see "The seeds") and counts
+`expect-archive <faction> letter any <min> [max] def:NeutralEvent label:opportunity since:<seed tick>` at timer 12,000:
+A's archive 1 or more, B's none. The seed's world starts at 627,233 and the festival's trigger fires at 645,000, about
+3,000 timers in at the 6 world ticks a timer of the v0.1.1 runs, so the check leaves room for a slower world. The row
+sends no time jump. What the row rests on:
+
+- The colonies and the spectator follow one ideo, Ideo_8. The ideo ticks in the world tick, and RI-2's
+  `IdeoTick_FollowerContext` pushes its first real follower, A (faction 16), so the trigger's
+  `Faction.OfPlayer.ideos.Has(ideo)` holds and the letter is archived under A. B gets none: the old expectation
+  (B 1 or more, A none) was wrong for a shared ideo. Without the fix the world tick runs under the spectator, which
+  follows Ideo_8 too: the obligation is added and the letter is raised with no target (the spectator has no home map),
+  so it stays in the spectator's archive and A's count reads 0.
+- The letter is `Find.LetterStack.ReceiveLetter(obligation.LetterLabel, ..., LetterDefOf.NeutralEvent, ...)` in
+  `Precept_Ritual.AddObligation`, and `RitualObligation.LetterLabel` is the key `RitualOpportunity`, "{0} opportunity"
+  in the English Keyed files: "Dutiful Immolation opportunity".
+- AddObligation's other `NeutralEvent` letter, for a required ideo role that is inactive
+  (`LetterObligationRoleInactive`), holds no "opportunity", and it comes in place of the obligation. The ritual's behavior (SacrificeAnimal) requires the
+  moralist role, which the seed saves `active`; its other required roles (the animal, the prisoner) are no ideo roles.
+- Festival allows optional obligations, so `ObligationsActive` does not stop AddObligation. The letter needs the
+  world's game tick at or above 600,000 (`skipOpportunityLettersBeforeDay` 10), which the derived seed starts above.
+- The checks count letters since the seed's world tick, 627,233. Letters stamped by a map clock (about 314,000 to
+  420,000 in a run) fall below it; the festival letter carries the world clock.
+- Before the derived seed, the v0.1.1 run could not discriminate (see "v0.1.1 rows"): the ritual was `isAnytime`, the
+  world clock stayed below 600,000, and `incrementtime ... world` did not move it.
+
 
 Not built: R-BIO1's return half (no caravan verb; Kidnap stands for the trip), R-TRADE (no writer of
 `mindState.hasQuest`), R-GUARD's gravship half (needs an operator-made `dlc-gravship` seed: an Odyssey gravship start
@@ -1421,7 +1566,8 @@ entity, so the monolith's next activation is void awakening.
   control channel does not run on Windows). It prints `settings.toml: allowUnsafeActions = false, then console reload
   after mark unsafe-off`, and `server.log` gains `Reload: allowUnsafeActions is now off for every player.` Each role
   waits until its own flag reads off (`readmatch` with the signal `flag-off`; the two timers should be equal). A then
-  checks the Activate gizmo disabled and forges the activation, and both roles check the cancel as above. Each role
+  checks `expect-gizmo <monolith> @targeter guarded` (the Activate command, whatever the level's label, greyed by the
+  MONO-AWAKEN guard's own tooltip) and forges the activation, and both roles check the cancel as above. Each role
   then runs `expect-no-error`, which counts from the mark `unsafe-off`, so the reload, the forge and the cancel are
   covered before the join point. The console sends `joinpoint` at 7,800, B rejoins at 8,600, and both roles mark
   `settled` after it (the reload logs the known batch `Verse.Text` line). Then both read `unsafe-actions off` and still
@@ -1449,27 +1595,46 @@ The `devaction` refusal lists the children it saw, so a wrong token shows the ri
    coast map for the seasonal flood.
 3. The monolith on map 0 of two-colony-trade (`bind-thing monolith` throws without it; then add it with
    `devaction spawnthing VoidMonolith at ...`); the corpse ThingDef (`UnnaturalCorpse_Human`); the `spawnthing` child
-   label form; the ritual spot's label.
+   label form; the ritual spot's label. R-ANO4 clicks the corpse's Teleport gizmo with `gizmo-click $corpse Teleport`
+   between `god-mode on` and `god-mode off` (the gizmo needs god mode; the v0.1.1 run without it found only Allow).
 4. The monolith JobDef names (`InvestigateMonolith`, `ActivateMonolith` exist in `JobDefOf`); the persistent dialog's
-   window type; the sightstealer letter def (`ThreatBig` is a guess).
-5. Whether `SetLevel` raises the level's incidents; R-MONO-END's goodwill target (not checked yet).
+   window type.
+5. Whether `SetLevel` raises the level's incidents; R-MONO-END's goodwill target (not checked yet). R-MONO3 needs
+   `doincident PitGate` at level Waking to spawn a `PitGateSpawner` on A's map, whose `PitGate` emerges 5,000 to
+   20,000 ticks later (both roles wait for it with `thing-count`), and `pit-collapse` to reach the gate. The collapse
+   tick is 25,000 to 27,500 ticks after the call, so the run must read the pit gate's stage 2 (`CollapseStage`, the
+   last 3,600 ticks before `collapseTick`) inside its 54,100 timers; check the `emerged` and `pitcollapse` timers and
+   the first digest after them.
 6. The psychic ritual's default role assignment and the offering in the invoker's inventory; the ritual def
    (`SummonAnimals` is a guess).
 7. The Q1 spike: whether a world "Increment time" keeps the world clock consistent (`world-ticks` before and after,
-   digests). "Increment time" is a PlayingOnMap action, so it may be missing from the tree in the world view; then R-RI2
-   is an owner check.
-8. R-HOLD2 can pass on the control by chance (repeat it 3 times). Both hold rows generate `ThreatReward_Raid_Joiner`
-   at `500points`, checked against the 1.6.4871 defs: it picks its map with `QuestNode_GetMap` (HELD-b), has listed
-   map parts from generation (`QuestPart_PawnsArrive`, `QuestPart_Incident`; HELD-a) and an offer of 18,000 ticks.
-   R-RI2's festival letter is a `NeutralEvent` letter; `expect-archive` cannot match a def, so the row counts any
-   letter since the seed's start.
+   digests). "Increment time" is a PlayingOnMap action, so it may be missing from the tree in the world view. R-RI2 no
+   longer jumps: its seed starts the world 17,767 ticks before the festival's tick.
+8. R-HOLD2 has no RED on one rig (regression row). Both hold rows generate
+   `ThreatReward_GameCondition_Joiner` at `500points`, chosen against the 1.6.4871 defs. The q5708 rig run labelled
+   every points child of `ThreatReward_Raid_Joiner` "[not now]" (no quest, on both rows). Cause: the dlc-two-colony
+   seed descends from two-colony-trade, made on difficulty Peaceful, which sets `allowViolentQuests` false;
+   `QuestNode_Raid.TestRunInt` then returns false, so `QuestScriptDef.CanRun` is false for every points child and map.
+   The new script (Royalty) needs no violence, picks its map with `QuestNode_GetMap` (HELD-b), holds a
+   `QuestPart_PawnsArrive` from generation (HELD-a) and an offer of 1 to 2 days (60,000 to 120,000 ticks), which the
+   150,000 timers of R-HOLD3 cover. R-HOLD3's run must be long enough for B's map to tick the full offer after B's
+   return (B's map clock stands still while B is away); the 150,000 figure is unproven until a rig run. That the
+   child reads "500 points" with no "[not now]" and that the quest appears is unproven until a rig run; if it fails, the step failure lists the children. The R-HOLD3 desync of q5708 (Q-report
+   9.1) came from `DebugSync.RecreateGraphAndGetNode`: it kept a debug graph built earlier. The sending PC had built the
+   points children before it sent (outside any tick), while the other PCs built them inside the command; their
+   `CanRun` test run draws map random numbers through `QuestNode_GetMap`, so the map's random stream moved on the
+   receiving PCs only. The fix builds a fresh graph in every command (`rootDebugActionNode = null` first), so every PC
+   runs the same getters at the same point. It is covered by a source test; the rig run is the proof.
+   R-RI2's festival letter should be a `NeutralEvent` letter labelled "<ritual> opportunity", and `expect-archive` counts
+   it by `def:NeutralEvent label:opportunity`; this is unproven until a rig run (see the R-RI2 paragraph).
 9. `expect-quest`'s colony for a quest that neither W3's record nor its parts give a colony (the text counts them as
    owner=none).
 10. `quest-clock` reads the end in the first frame after the offer expires: at a high speed a frame holds several
     ticks, so a failure by a few ticks needs the row rerun at speed 1.
 11. `expect-option` uses `FloatMenuMakerMap.GetOptions` for the pawn alone with the thing's map current.
-12. The `*` readings (R-ANO4, R-FISH, R-RANSOM's second target, the time jump) are compared by reading both roles'
-    check texts at the same timers: no verdict rule compares them yet.
+12. The `*` readings (R-ANO4's equal cells, R-FISH, R-RANSOM's second target, the time jump) are compared by reading
+    both roles' check texts at the same timers: no verdict rule compares them yet. The `!text` form is enforced per
+    role (R-ANO4's moved corpse) and compares one role's readings only.
 
 ### Queued incident rows (5709)
 
@@ -1496,25 +1661,250 @@ steps:
    dropped, since the entry has no retry window, and also reads 0.
 
 **R-INCIDENT-HELD, `incident-held`** (18,000 ticks, dlc-hold2's frame: solo settings with `holdMaps = true`, B quits
-with a quit save at 6,000 and returns about 60 s later). A hashes B's held map at 7,200 and 9,600, queues at 7,500,
+with a quit save at 6,000 and returns about 60 s later). A hashes B's held map at 7,200 and 9,000, queues at 7,500,
 checks `queue bF:ResourcePodCrash 1` and reads the queue at 7,800 (kept as `*>waiting`) and at 9,300 (expected
-`$waiting`, so the check fails when it differs), around a console join point at 8,400. After B's return its map runs again; A and B's return plan wait for `fired` and record B's map clock; A marks
+`$waiting`, so the check fails when it differs), around a console join point at 8,400. A second console join point at
+6,600, after B's leave pause, gives the held map its first reload before the first hash, as on offline-hold: a reload
+sets pawn fields only a map tick clears, so a held map hashes equal only between two reloaded states (R1Q 3.1: with
+8,400 alone `maps/1/things` differed by those fields). The pair is required: when the verdict's H4 cannot judge it
+because a join point came late or B returned before 9,000, or neither hash file has a map 1 element, the run is
+`inconclusive hold-missing`. A missing or late hold pause stays H1's `fail hold`. After B's return its map runs again; A and B's return plan wait for `fired` and record B's map clock; A marks
 `settled` at the fire, so its end check leaves out the join point's reload. Operator steps:
 
-1. The server log's join point lies between A's 7,800 and 9,300 checks, and both lie inside B's absence (as for
-   dlc-hold2); else the 9,300 check is not after the join point: run again.
+1. The server log's 6,600 join point lies after B's leave pause and before 7,200, and the 8,400 one between A's
+   7,800 check and the 9,000 hash; all lie inside B's absence (as for dlc-hold2). Otherwise the verdict reads
+   `hold-missing`: run again.
 2. Both count checks read 1 and the 9,300 queue check holds (the verdict fails the run when the two queue readings
-   differ): the join point carried the entry with its fire tick F. The held hashes are equal: nothing fired into the
-   held map.
+   differ): the join point carried the entry with its fire tick F. The held hashes are equal (the verdict's H4 reports
+   any `maps/1/` element that differs as `fail hold`): nothing fired into the held map.
 3. `fired` comes after B's return and its map's resume; `map-ticks <bMap>` at the fire is at least F and equal on A and
    on B's return plan; digests equal; the tally's `ran` line as in R-INCIDENT-OWNTICK.
+
+**R-INCIDENT-ROUTE, `incident-route`** (5710, 24,000 ticks, the facts `aFaction`, `bFaction`, `aMap`, `bMap`). Both
+roles read the spectator's queue. A seed made before 0.1.1 holds harbinger tree entries there; the candidate drops them
+at load and routes new ones to the map's owner, so `queue spectator:HarbingerTreeSpawn` reads 0 at ActAt + 600 and at
+the end. On a control without Task 3 the count is above 0 from the start. Digests equal. The read subject `spectator`
+names the spectator faction's queue on the reading PC. Steps: both roles record `queue spectator *` at ActAt. A then
+runs `bind-spectators` and queues four forced `HarbingerTreeSpawn` entries into `$spectators` with `queue-incident`,
+two for A's map (delays 6,000 and 9,000 ticks) and two for B's (12,000 and 15,000), as world commands
+(`DlcScenarios.RoutedDelays`). The delays count in map ticks: at speed 3 a map runs 6 ticks a timer, so every entry
+still waits at ActAt + 600 (3,600 ticks). There both roles check the spectator's count 0 and each colony's count 2
+(`queue aF:HarbingerTreeSpawn 2`, `queue bF:HarbingerTreeSpawn 2`). `queue-incident` names the map, so this part
+proves the routing by the map's owner and the load step.
+
+The picker, which chooses the colony of the world's own harbinger checks in turn, is proven in game from ActAt + 4,200
+(`DlcScenarios.ForcedCheckAt`, after the last queued entry has fired). Both roles record `route-cursor -`, and A runs
+`harbinger-check`, so the world's next tick runs its check under the spectator, as in play. 300 timers later both keep
+the cursor (`route-cursor - *>pick1`) and check the spectator's count 0, and A forces the second check. 300 timers
+after that both check `route-cursor - !$pick1` and the spectator's count 0 again. The cursor after a pick is the picked
+colony's place in the roster plus 1 (1 for A, 2 for B on this seed), so a second reading that differs from the first
+means the two checks went to two different colonies. 120 timers before the end both check the spectator's count 0
+again and record both colonies' queues. The row has no error check from the process start, since `expect-no-error`
+counts known errors too. A transpiler that finds unknown IL at patch time logs an error, and the run's verdict reports
+it as an unknown error (`error-unknown`). Operator steps:
+
+1. The ActAt readings of `queue spectator *` are equal on both roles and hold no `HarbingerTreeSpawn@<colony map>`
+   entry. Each client's Player.log holds `dropped <n> map incidents that waited in the spectator's queue of an older
+   save` once when the seed held any.
+2. The four checks at ActAt + 600 hold on both roles: the Add rule handed every entry to the queue of its map's owner.
+3. The three `route-cursor` readings are equal on both roles, the second differs from the first by the check, and the
+   incident tally in both Player.logs names a `HarbingerTreeSpawn` on a map of each colony after the two checks (a
+   forced fire with no free cell is dropped, so the tally line is the operator's confirmation; the machine check is the
+   cursor).
+4. The end readings are equal on both roles. A colony's own harbinger checks that the world queued during the run also
+   land in its own queue.
+
+On the control (the candidate with Task 3's product commit reverted; `harbinger-check` and the read keys stay, since
+they live in the harness commit) the ActAt reading already holds the seed's harbinger entries, the ActAt + 600 checks
+fail (the spectator holds A's four entries and each colony reads 0), `route-cursor` reads `none` three times so the
+`!$pick1` check fails, and the spectator's count after each forced check is above 0.
+
+Ownership as the routing and the load step read it is `MapRouting.OwnerOf`: a colony's map is its faction's, and a
+pocket map or a site where a real player's free colonists stand counts as that player's too. The load step drops a
+spectator entry for such a map as well, the same as the Add rule routes a new one.
+
+**Known gaps.** On the one world tick at `metalHellClosedTick + 60` (after Disrupt), `GameComponentTick` runs under the
+void node activator's faction (`DisruptGoodwillForTheActivator`). A harbinger pick on that tick goes to the activator's
+queue and is not routed; it still fires in its map's own tick, since every faction's storyteller ticks in every map's
+tick.
 
 **Seed gaps.** No seed fact holds the map clocks. `dlc-two-colony`'s map 1 was made by `second-colony`, and a new
 colony map starts at mapTicks 0, so map 0 should lead map 1 by the world's age at that time; nothing checks it. The
 OWNTICK row therefore records both clocks instead of assuming the lead (operator step 1). The HELD row's window
-(B away from 6,000 past 9,600) is dlc-hold2's assumption, measured in wall time by the rig.
+(B away from 6,000 past 9,000) is dlc-hold2's assumption, measured in wall time by the rig: R1Q's HELD came back
+at 10,510, and the 6,600 join point's save stall moves the return to a lower timer.
 
 **On a control build** (5709 with lane I's three client commits reverted, this harness commit kept, since the verb's
 synced method exists only from it): OWNTICK's count reads 0 by ActAt + 3,000 while B's map is still paused, because
 the entry fired in A's map's tick or the world's. HELD's count reads 0 by 9,300: the world tick reached the entry and
 the HELD-c rule dropped it.
+
+### v0.1.1 rows (protocol 5710)
+
+The rows ran on rig A on 2026-11-27. The candidate is 45527b9, the branch head before this record (the record changes
+docs only). Control A is the local branch `rig/v011-ctl-a` (ccafeaf): the head with the product hunks of ANO-1, ANO-3,
+ANO-4/5 (`UnnaturalCorpse_IsOutsideView`, `AnomalyUtility_IsValidUnseenCell`), RI-2 (`IdeoTick_FollowerContext` only),
+HELD-a, HELD-b, HELD-d and BIO-2 taken out; HELD-c stays. Control B is the local branch `rig/v011-ctl-b` (34708f4): the
+head with Task 3's product commit 4d0afd1d reverted. Neither control is merged. Every row ran with `--seed
+dlc-two-colony --debugmode --build <short>`, R-HOLD1 with `--seed two-colony-trade --build <short>`, and R-BIO2 with
+`--windowed` added. "Met" means every check held, the digests were equal and the only unknown errors were known ones.
+
+| Row | Build | Verdict | Run folder | Met | RED | Evidence |
+|---|---|---|---|---|---|---|
+| R-INCIDENT-ROUTE | 45527b9 | pass | 20261127-083235-incident-route | met | - | the spectator's count read 0 at all four reads; each colony read 2 at ActAt + 600; `route-cursor` read 1, then 2 after the first check and 1 after the second; both Player.logs: `dropped 8 map incidents that waited in the spectator's queue of an older save` |
+| R-INCIDENT-ROUTE | 34708f4 | fail check | 20261127-125354-incident-route | not met | RED | the spectator's queue held the seed's 11 harbinger entries at ActAt, 15 at ActAt + 600, 16 and 17 after the two checks and 20 at the end; each colony read 0; `route-cursor` read `none` three times |
+| R-INCIDENT-OWNTICK | 45527b9 | pass | 20261127-092517-incident-owntick | met | regression row | F = 380604; at ActAt + 3,000 A's map read 399142 and B's paused map 380004; the entry fired at B's map tick 380610 on both roles |
+| R-INCIDENT-HELD | 45527b9 | pass | 20261127-092926-incident-held | met | regression row | both counts 1, the 9,300 queue equal to the 7,800 one; fired at B's map tick 401215 after the return; H4 judged the held hashes equal |
+| R-INCIDENT-HELD | 45527b9 | pass | 20261127-093530-incident-held | met | regression row | as the first try |
+| R-HOLD1 | 45527b9 | pass | 20261127-094136-offline-hold | met | regression row | H4 judged the held hashes equal |
+| R-RI2 | 45527b9 | fail check | 20261127-082403-dlc-ri2 | not met | - | B's archive holds 0 `NeutralEvent` letters labelled `opportunity`, A's 0 |
+| R-RI2 | 45527b9 | fail check | 20261127-094732-dlc-ri2 | not met | - | as the first try |
+| R-RI2 | ccafeaf | fail check | 20261127-114201-dlc-ri2 | not met | not RED | the same readings as the candidate |
+| R-MONO2 | 45527b9 | inconclusive error-unknown, slow | 20261127-084032-dlc-mono2 | not met | - | A read `history-letters ThreatBig 1` at timer 64040 and its checks held; B never read 1 and waited until the 42-minute limit; the unknown error is `Removing haul destination that isn't registered Sarcophagus12875`, logged on both roles after A's end mark; digests equal |
+| R-MONO2 | ccafeaf | inconclusive slow | 20261127-105939-dlc-mono2 | not met | not RED | A read 1 at timer 64022; B never read 1; digests equal |
+| R-ANO4 | 45527b9 | error plan | 20261127-083005-dlc-ano4 | unproven | - | `gizmo-click: no label holds 'Teleport'; labels: Allow`; the corpse's cell read 65,65 on both roles before the click |
+| R-ANO4 | ccafeaf | error plan | 20261127-105707-dlc-ano4 | unproven | - | the same refusal; the cell read 66,62 on both roles |
+| R-MONO3 | 45527b9 | error plan | 20261127-092255-dlc-mono3 | unproven | - | `bind-thing: no spawned PitGate on map 0`, 300 timers after `doincident PitGate` |
+| R-MONO3 | ccafeaf | error plan | 20261127-114757-dlc-mono3 | unproven | - | the same refusal |
+| R-HOLD2 | 45527b9 | fail check | 20261127-095327-dlc-hold2 | not met | - | the quest generated on map 0 (A's); A's `expect-no-error` read 1 error since the mark; held map 1 hashes differ in `maps/1/things`; digests equal |
+| R-HOLD2 | 45527b9 | fail check | 20261127-095930-dlc-hold2 | not met | - | the quest on map 0; the same `expect-no-error` failure; held hashes equal |
+| R-HOLD2 | 45527b9 | fail check | 20261127-100532-dlc-hold2 | not met | - | as the second try |
+| R-HOLD2 | ccafeaf | fail check | 20261127-115012-dlc-hold2 | not met | not RED | the quest on map 0; the same `expect-no-error` failure; held hashes equal |
+| R-HOLD2 | ccafeaf | fail check | 20261127-115615-dlc-hold2 | not met | not RED | as the first control try |
+| R-HOLD2 | ccafeaf | fail check | 20261127-120217-dlc-hold2 | not met | not RED | as the first control try |
+| R-HOLD3 | 45527b9 | fail check | 20261127-101133-dlc-hold3 | not met | - | `offer expires at map tick 504550, expired at map tick 560317`; the world clock read 504556 at that frame; digests equal |
+| R-HOLD3 | ccafeaf | fail check | 20261127-120820-dlc-hold3 | not met | not RED | `offer expires at map tick 497327, expired at map tick 545740`; the world clock read 497338 at that frame |
+| R-BIO2 (windowed) | 45527b9 | fail check | 20261127-130151-dlc-bio2 | unproven | - | `window GrowthMomentWindow: expected 1, read 0` on A, B read 0; the world and both maps stood still from timer 56,178 (world 336810, map 0 389437) to the end |
+| R-BIO2 (windowed) | ccafeaf | fail check | 20261127-133936-dlc-bio2 | unproven | not RED | A read 0, B read 0; the world and both maps stood still from timer 61,999 (world 371736, map 0 424438) to the end |
+| DAY6-LONG (`dlc-day6 --ticks 160000 --speed 3`) | 45527b9 | pass | 20261127-141738-dlc-day6 | met | - | digests equal to the end (166,676 compared ticks); B compared 5,250 windows; no unknown error |
+
+Notes on the rows that were not met or not proven:
+
+- **R-RI2** is unproven: a date ritual's trigger adds its obligation only on the exact tick of its date
+  (`RitualObligationTrigger_Date.Tick` compares the tick for equality), the row's four 15-day time jumps skip those
+  ticks, and the 18,000 played ticks held no festival date, so B got no festival letter on either build.
+- **R-MONO2.** B's History view lists B's own archive and the spectator's entries routed to B (`WorldNewsView`). The
+  reveal letter of a sightstealer on A's map belongs to A: A's History view lists it, B's never does, and B waits at
+  `revealed` on both builds. A's half held on both builds, and the digests stayed equal. The control cannot be RED on
+  one rig.
+- **R-ANO4** is unproven: the corpse offers "DEV: Teleport" only while `DebugSettings.ShowDevGizmos` holds, which needs
+  dev mode and god mode, and the rig instances run without god mode, so `gizmo-click` finds only Allow (a windowed
+  instance has no god mode either, so no second try ran).
+- **R-MONO3** is unproven: the PitGate incident spawns a `PitGateSpawner`, whose gate emerges 5,000 to 20,000 ticks
+  later (`groundSpawnerSpawnDelay`), and the row binds the gate 300 timers after the incident (no second try ran: the
+  same plan fails the same way).
+- **R-HOLD2.** The "500 points" child of `ThreatReward_GameCondition_Joiner` read with no "[not now]" and the quest
+  appeared in all six tries, each time on A's map, so the control showed no RED. A's `expect-no-error` failed in all six
+  tries on one known error: the batch `Verse.Text` line, which A logs again when it draws the world view after the join
+  point of B's return (A's Player.log). The verdict's H4 skipped the held hashes (`lacks a join point reload before and
+  between them`: the row has no join point before its first hash). Compared by hand, the held map's elements were
+  equal in five of the six tries. In the first candidate try `maps/1/things` differed: a pawn in an
+  `AncientCryptosleepCasket` on B's held map gained a `Lover` relation to the quest's generated joiner, a SpaceRefugee
+  world pawn, at its generation.
+- **R-HOLD3.** `quest-clock` reads `Quest.State` on A's interface. Vanilla reports `EndedOfferExpired` from
+  `TicksUntilExpiry` against the reader's `TicksGame`, and the client's quest context patches do not cover that
+  getter, so the read followed the world clock on both builds (504556 against 504550, 497338 against 497327). The row
+  as written cannot tell the candidate from the control. No second candidate try ran, since the control showed the
+  same mechanism. A's `expect-no-error` also read 2 known errors after the mark (A's own restart and reconnect).
+- **R-BIO2** is unproven: the row turns A's resume watchers off, a pause that nothing resumed stopped the world and
+  both maps long before the growth letter's 120,000-tick timeout, and the window opens only at that timeout, so it
+  never opened (the batch runs of 2026-11-24 and 2026-11-26 stood still the same way).
+
+The harness fixes after that run (the rows to run again; each row's own commit):
+
+- **R-HOLD2 and R-HOLD3** end with `expect-no-error unknown` on A and on B's return plan, so the known batch
+  `Verse.Text` line of the join point reloads and A's reconnect lines no longer fail the row; an unknown error still
+  does. R-HOLD3's expiry check stays `quest-clock`, which reads `Quest.State` (a product fix makes that getter follow
+  the quest map's clock). R-HOLD2 asserts no expiry tick. R-HOLD2's control cannot pick B's held map on one rig: A's
+  command runs under A's faction, where `Map.IsPlayerHome` counts only A's maps, and under the spectator
+  `MapPawns.FreeColonists` is empty on every map, so `QuestNode_GetMap` never offers B's map on either build.
+  R-HOLD2 therefore has no RED on one rig and stays a regression row for HELD-b.
+- **R-ANO4** turns god mode on (`god-mode on`, A's own flag and the synced, debug-only `SetGodMode`) right before
+  the click at ActAt + 1,500 and off right after it, so the corpse offers "DEV: Teleport". The click's synced lambda
+  only sets the corpse's `teleport` flag on every PC; the move itself runs in the corpse's tick, where the candidate's
+  `IsOutsideView` ignores the camera and ctl-a's reads it. A runs windowed (`--mixed`; `run` refuses a batch A): a
+  batch camera's view rect holds no cell, so a batch A moved the corpse like B and ctl-a could not fail.
+- **R-MONO3** binds the gate after its latest emergence: both roles run `wait-read thing-count <aMap>:PitGate 1
+  emerged` (the new read key counts a def's spawned things on a map; its signal logs the emergence) and bind
+  `$pitgate` at the deadline ActAt + 20,900, 600 timers after the latest emergence, and A sends `pit-collapse` after
+  its bind. A gate that never emerges fails the bind (`error plan`, "bind-thing: no spawned PitGate on map 0") at that
+  timer, long before the 42-minute limit. The row lasts 54,100 timers (20,000 more for the emergence). On ctl-a the shake draw
+  moves the map's random stream only on A, which views the gate's map, so the digests differ.
+- **R-MONO2** reads A's archive on both roles (`archive-letters <aFaction>:ThreatBig`, a new read key) where it read
+  each role's History view: B's view never lists A's letter, so B waited to the 42-minute limit. A still checks its own
+  History view. The row stays not RED on one rig (see the R-MONO2 paragraph above).
+- **R-BIO2** turns A's resume watchers on (the row had them off, and a pause nothing resumed froze every clock
+  long before the timeout) and adds its machine check at the session's start: the new read key `growth-option $child`
+  reads 1 on A and 0 on B at `grown` and 600 timers later. ctl-a, without BIO-2, offers B the colonist bar option and
+  reads 1. The window reads past the timeout stay; they read alike on both builds.
+- **R-RI2** runs on the derived seed `dlc-two-colony-ri2` (`tools/harness/derive-ri2-seed.ps1`, see "The seeds").
+  On `dlc-two-colony` it could not discriminate: A, B and the spectator follow one ideo (Hominid Philosophy), whose
+  only date ritual (Dutiful Immolation, day 51) is `isAnytime`, so `RitualObligationTrigger_Date.Tick` returned before
+  it compared the tick; `incrementtime ... world` did not move the world clock (the digest's `w` ran 6 ticks a timer
+  straight through B's four jumps, 267,240 to 415,254 over 24,669 timers, as in q5708); and the world clock stayed
+  below 600,000, where Festival's opportunity letter starts. The derived seed makes the ritual a day-21 festival and
+  starts the world at 627,233, so the trigger fires at 645,000 inside the run with no jump. The row drops the
+  `incrementtime` steps and expects the letter in A's archive, the ideo's first real follower that
+  `IdeoTick_FollowerContext` pushes, and none in B's: A 1 or more and B none on the candidate, A 0 on ctl-a.
+
+#### Rerun round (8029c00)
+
+The fixed rows ran again on rig A on 2026-11-27, one try each. The candidate is 8029c00, the branch head with the
+harness fixes above and the quest clock fixes (an offer expires on its map's clock, generation stamps move to that
+clock, a building leaves the haul list it was registered in). Control A2 is the local branch `rig/v011-ctl-a2`
+(6423799): 8029c00 with ccafeaf's Part A revert cherry-picked, so the quest clock fixes and every harness commit stay
+and the product hunks of ANO-1, ANO-3, ANO-4/5, RI-2, HELD-a, HELD-b, HELD-d and BIO-2 are out. It is not merged. The
+run lines are the docs' own: `--seed dlc-two-colony --debugmode --build <short>`, R-ANO4 with `--mixed`, R-BIO2 with
+`--windowed`, R-RI2 on `--seed dlc-two-colony-ri2`, R-HOLD1 on `--seed two-colony-trade`.
+
+| Row | Build | Verdict | Run folder | Met | RED | Evidence |
+|---|---|---|---|---|---|---|
+| R-ANO4 (mixed) | 8029c00 | pass | 20261127-163754-dlc-ano4 | met | - | the corpse read 65,65 on both roles before the click and 18,4 on both after it; A's `!$corpseCell` held; digests equal |
+| R-ANO4 (mixed) | 6423799 | desync | 20261127-194941-dlc-ano4 | not met | RED | A's corpse stayed on 60,63 (`thing-cell 35726: expected !60,63, read 60,63`); the digests differ at tick 56400 in `m0.things`, and B reported a desync at 56431 (wrong random state on map 0) |
+| R-RI2 | 8029c00 | pass | 20261127-164215-dlc-ri2 | met | - | at timer 12,000 both roles read A's archive 1 `NeutralEvent` letter labelled `opportunity` since tick 627233 and B's 0; digests equal |
+| R-RI2 | 6423799 | fail check | 20261127-195222-dlc-ri2 | not met | RED | both roles read A's archive 0 and B's 0 |
+| R-MONO3 | 8029c00 | inconclusive slow | 20261127-164810-dlc-mono3 | not met | - | the gate emerged at timer 56,310 and A began its collapse at 75,682; `pit-stage` never read 2, so both roles waited to the 63-minute limit (see below); the digests stayed equal over 221,949 compared ticks |
+| R-MONO3 | 6423799 | desync | 20261127-195808-dlc-mono3 | not met | RED | the same emergence and collapse; the digests differ at tick 79571 in `m0` (map 0's random state), and B reported a desync at 79560 |
+| R-BIO2 (windowed) | 8029c00 | pass | 20261127-175133-dlc-bio2 | met | - | `growth-option` read 1 on A and 0 on B at `grown` (timer 54,808) and 600 timers later; the window opened on A at timer 74,808, when map 0 reached the letter's timeout; B's window read 0; digests equal |
+| R-BIO2 (windowed) | 6423799 | fail check | 20261127-200725-dlc-bio2 | not met | RED | B's `growth-option` read 1 at both reads; the window reads past the timeout matched the candidate's |
+| R-MONO2 | 8029c00 | pass | 20261127-182916-dlc-mono2 | met | regression row | both roles read A's archive 1 `ThreatBig` letter at timer 63,905; A's History view listed it; no `Removing haul destination` error |
+| R-HOLD2 | 8029c00 | pass | 20261127-184025-dlc-hold2 | met | regression row | the quest on map 0 (A's); `expect-no-error unknown` left 1 known error out on A; H4 skipped the held hashes (`lacks a join point reload before and between them`) |
+| R-INCIDENT-ROUTE | 8029c00 | pass | 20261127-184627-incident-route | met | regression row | the spectator's count read 0 at every read; each colony read 2; `route-cursor` read 1, 2, 1 |
+| R-INCIDENT-OWNTICK | 8029c00 | pass | 20261127-185406-incident-owntick | met | regression row | every check held; digests equal |
+| R-HOLD1 | 8029c00 | pass | 20261127-185816-offline-hold | met | regression row | no hold violation and no skipped held hash |
+| R-HOLD3 | 8029c00 | fail check | 20261127-190413-dlc-hold3 | not met | - | `offer expires at map tick 466815, expired at map tick 466821`: map 1 ran 12 ticks a timer (466809 at timer 71,294, 466821 at 71,295), so the driver first saw the expiry at the first sample after it (see below); `expect-no-error unknown` held; digests equal |
+| R-HOLD3 | 6423799 | fail check | 20261127-204510-dlc-hold3 | not met | RED | `offer expires at map tick 478817, expired at map tick 509167`: the offer ended when the world clock passed its tick (world 478816 at timer 79,847, the frame before), 30,350 ticks early on B's map clock |
+
+Notes on the rerun:
+
+- **R-MONO3.** `PitGate.CollapseStage` compares `collapseTick` with the reader's `TicksGame`. The collapse began in a
+  command on map 0, so `collapseTick` is on map 0's clock, while the driver's `pit-stage` read runs outside any map
+  context and gets the world clock. Map 0 ran about 42,000 ticks ahead of the world at the collapse's begin (world
+  453840, map 0 495677 at timer 75,682) and gained on it, so the read showed stage 1 until the gate was gone and
+  never showed 2. The read needs the gate's map clock; the product's own tick reads it there. The row's
+  discrimination came from the digests: equal on the candidate through the collapse, different on ctl-a2 at map 0's
+  random state.
+- **R-HOLD3.** The candidate's offer expired on B's map clock, 6 ticks after its tick, and the check allows 2.
+  `quest-clock` samples the map clock once a timer and map 1 ran 12 ticks a timer, so the check's tolerance is
+  below its own sampling step. No second try ran: a pass would come from where the tick falls inside a timer. The
+  first round read the world clock (504556 against 504550, 497338 against 497327).
+
+## Culture rows (T6a)
+
+The rows run on rig A with `--culture-b de-DE` (see the option above): instance B writes and reads numbers in a
+decimal-comma culture. The UI scale line of the null display prints `1.5` on A and `1,5` on B, so `known-errors.txt`
+carries that line with the `one-sided` scope.
+
+| Row | Command | Build | Verdict | Evidence |
+|---|---|---|---|---|
+| R-CULT0 (control) | `run pair-run --culture-b de-DE --checkpoints 600 --build 13290d4` | commit A: the flag, no U2 fix | `inconclusive checkpoint-untrusted` (RED) | all 29 checkpoints (600 to 17400) unequal in the same 12 elements: game/scenario, game/storyteller, world/info, world/grid, world/factionManager, world/worldPawns, world/features, world/components, world/mpWorldComp, maps/0/waterBodyTracker, maps/0/wildPlantSpawner, maps/0/things; the monitor and the digest show no difference (`firstDiff` null) |
+| R-CULT1 | `run pair-run --culture-b de-DE --checkpoints 600 --build 9342b2a` | commit 9342b2a, with U2 | `pass` | all 29 checkpoints equal; B compared 564 of 564 windows; B's `events.log` holds `culture name=de-DE sample=1,5 thread=main` |
+| R-CULT2 | `run rejoin --culture-b de-DE --build 9342b2a` | commit 9342b2a, with U2 | `pass` | B's `culture` event after its first start and after its restart; `comparedTicks` 18,074, `repeatsUnchecked` 0 |
+
+A checkpoint difference is never a desync verdict: the run ends `inconclusive` with `checkpoint-untrusted`, and the
+differing elements are the finding. R-CULT0 runs on the commit A build with the current `known-errors.txt` copied into
+its harness folder, because the file is data and the commit A copy lacks the culture line.
+
+`checkpoints.trusted: false` shows in `verdict.json` on the passing runs too, so it carries no meaning for these rows.
+The control's RED rests on the checkpoint comparison: 29 of 29 checkpoints unequal on the control against 29 of 29
+equal on the fix.

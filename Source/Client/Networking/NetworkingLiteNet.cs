@@ -110,8 +110,10 @@ namespace Multiplayer.Client.Networking
                 {
                     // Each fills a line and a button of info; the disconnect goes on. A login button comes first.
                     // OfferGetMods runs on every disconnect while joining (refusals, timeouts) on purpose.
+                    // OfferKeepTrying only marks info for Keep trying, after the refusal saved a proved key.
                     joining.OnLoginRefused(bytes, ref info);
                     joining.OfferGetMods(ref info);
+                    joining.OfferKeepTrying(ref info);
                 }
                 else if (bytes != null)
                     ClientJoiningState.OnLoginResetInGame(bytes, ref info); // T12 in game: the Set up button

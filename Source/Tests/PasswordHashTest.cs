@@ -92,26 +92,11 @@ public class PasswordHashTest
     }
 
     [Test]
-    public void DummyHash_ParsesWithTheGivenCount_AndMatchesNothing()
+    public void Pbkdf2Hasher_GivesTheSaltedPassword()
     {
-        var dummy = PasswordHash.DummyHash(300000);
-        Assert.That(PasswordHash.IterationsOf(dummy), Is.EqualTo(300000));
-        Assert.That(PasswordHash.Verify("", PasswordHash.DummyHash(50000)), Is.False);
-    }
-
-    [Test]
-    public void IterationsOf_ReturnsZeroForABadHash()
-    {
-        Assert.That(PasswordHash.IterationsOf("nope"), Is.EqualTo(0));
-    }
-
-    [Test]
-    public void Pbkdf2Hasher_CreatesAndVerifies()
-    {
-        var hash = Pbkdf2Hasher.Instance.Create("a phrase");
-        Assert.That(PasswordHash.IterationsOf(hash), Is.EqualTo(PasswordHash.Iterations));
-        Assert.That(Pbkdf2Hasher.Instance.Verify("a phrase", hash), Is.True);
-        Assert.That(Pbkdf2Hasher.Instance.Verify("other", hash), Is.False);
-        Assert.DoesNotThrow(() => Pbkdf2Hasher.Instance.Spend(1000));
+        var salt = new byte[PasswordHash.SaltBytes];
+        var hash = PasswordHash.Format(50000, salt, Pbkdf2Hasher.Instance.SaltedPassword("a phrase", salt, 50000));
+        Assert.That(PasswordHash.Verify("a phrase", hash), Is.True);
+        Assert.That(PasswordHash.Verify("other", hash), Is.False);
     }
 }

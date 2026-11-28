@@ -74,6 +74,42 @@ public class WorkshopWiringTest
             .And.Contain(Squash("UpdateNow.ActionFor(connect, serverBuild)")));
     }
 
+    [Test]
+    public void TheProtocolWindow_ShowsTheLineText_ForAServerOfAnotherLine()
+    {
+        var root = CSharpSyntaxTree.ParseText(File.ReadAllText(ClientSource.File("Session/SessionDisconnectInfo.cs"))).GetRoot();
+        var text = Squash(root.ToString());
+        Assert.That(text, Does.Contain(Squash("var serverLine = GameLines.LineOf(proto);")));
+
+        var cross = root.DescendantNodes().OfType<IfStatementSyntax>()
+            .Single(i => Squash(i.Condition.ToString()) == Squash("serverLine != null && serverLine != GameLine.Name"));
+        var then = Squash(cross.Statement.ToString());
+        Assert.That(then, Does.Contain(Squash(
+                "disconnectInfo.descTranslated = GameLineTexts.ProtocolAcrossLines(serverLine, GameLine.Name, GameLineTexts.LineOfGameVersion(VersionControl.CurrentVersionString), strVersion, proto, MpVersion.Version, MpVersion.Protocol);")));
+        Assert.That(then, Does.Not.Contain("WorkshopTexts.UpdateNowButton").And.Not.Contain("MpWrongVersionUpdateInfo"));
+
+        var other = Squash(cross.Else!.Statement.ToString());
+        Assert.That(other, Does.Contain("WorkshopTexts.UpdateNowButton").And.Contain("MpWrongVersionUpdateInfo\""));
+        Assert.That(other, Does.Contain("MpWrongVersionUpdateInfoHost"));
+    }
+
+    [Test]
+    public void TheJoinData_ChecksTheRimWorldLineFirst()
+    {
+        var handler = ClientSource.Method("Networking/State/ClientJoiningState.cs", "ClientJoiningState", "HandleJoinData");
+        var complete = handler.DescendantNodes().OfType<LocalFunctionStatementSyntax>().Single(f => f.Identifier.Text == "Complete");
+        var statements = complete.Body!.Statements.ToList();
+        Assert.That(Squash(statements[0].ToString()), Is.EqualTo(Squash(
+            "var tripwire = GameLineTexts.Tripwire(remoteInfo.remoteRwVersion, VersionControl.CurrentVersionString);")));
+        var check = (IfStatementSyntax)statements[1];
+        Assert.That(Squash(check.Condition.ToString()), Is.EqualTo("tripwire!=null"));
+        var block = Squash(check.Statement.ToString());
+        Assert.That(block, Does.Contain("Multiplayer.StopMultiplayerAndClearAllWindows();")
+            .And.Contain("Find.WindowStack.Add(newDialog_MessageBox(tripwire,")
+            .And.Contain("GameLineTexts.TripwireTitle")
+            .And.EndWith("return;}"));
+    }
+
     // Ruling R5b: the join path computes the build order once and takes the Blocked text and Update now (Differs and
     // Blocked) from the one rule in WorkshopUpdate. It names no join text of its own.
     [Test]

@@ -1,4 +1,5 @@
 using Multiplayer.Common;
+using Multiplayer.Common.Networking.Packet;
 using static Tests.LimitFixtures;
 
 namespace Tests;
@@ -114,15 +115,15 @@ public class SharedPasswordLimitTest
     public void FriendWhoLoggedInBefore_StillGetsInDuringAFlood()
     {
         var server = Started(password: Pw, maxPlayers: 100);
-        var field = LoginField.BuildKey(DeviceKey.Create(), Pw);
-        var carol = Login(server, "carol", field);
+        var key = DeviceKey.Create();
+        var carol = Login(server, "carol", Pw, deviceKey: key);
         Assert.That(LoggedIn(carol), Is.True);
         carol.Disconnect(MpDisconnectReason.ClientLeft);
 
         for (var i = 0; i < 40; i++)
             Login(server, "guesser" + i, "guess" + i);
 
-        Assert.That(LoggedIn(Login(server, "carol", field)), Is.True);
+        Assert.That(LoggedIn(Login(server, "carol", Pw, deviceKey: key)), Is.True);
     }
 
     [Test]
@@ -146,20 +147,20 @@ public class SharedPasswordLimitTest
         // Behind the tunnel the guesser shares the friend's address; only the friend's device key is theirs.
         var server = Started(password: Pw, maxPlayers: 100);
         var carolKey = DeviceKey.Create();
-        Login(server, "carol", LoginField.BuildKey(carolKey, Pw)).Disconnect(MpDisconnectReason.ClientLeft);
+        Login(server, "carol", Pw, deviceKey: carolKey).Disconnect(MpDisconnectReason.ClientLeft);
 
         Login(server, "carol", "guess");
         for (var i = 0; i < 40; i++)
             Login(server, "guesser" + i, "guess" + i);
 
-        Assert.That(LoggedIn(Login(server, "carol", LoginField.BuildKey(carolKey, Pw))), Is.True);
+        Assert.That(LoggedIn(Login(server, "carol", Pw, deviceKey: carolKey)), Is.True);
     }
 
     [Test]
     public void GuessesUnderAKnownName_DrawOnlyOnTheSharedBudget()
     {
         var server = Started(password: Pw, maxPlayers: 100);
-        Login(server, "carol", LoginField.BuildKey(DeviceKey.Create(), Pw)).Disconnect(MpDisconnectReason.ClientLeft);
+        Login(server, "carol", Pw, deviceKey: DeviceKey.Create()).Disconnect(MpDisconnectReason.ClientLeft);
         for (var i = 0; i < 40; i++)
             Login(server, "guesser" + i, "guess" + i);
 
@@ -184,9 +185,9 @@ public class SharedPasswordLimitTest
     {
         // The tunnel carries every friend, so its share grows with the devices that logged in through it.
         var server = Started(password: Pw, maxPlayers: 100);
-        var fields = Enumerable.Range(0, 4).Select(_ => LoginField.BuildKey(DeviceKey.Create(), Pw)).ToList();
-        foreach (var field in fields)
-            Assert.That(LoggedIn(Login(server, "friend" + fields.IndexOf(field), field)), Is.True);
+        var keys = Enumerable.Range(0, 4).Select(_ => DeviceKey.Create()).ToList();
+        foreach (var key in keys)
+            Assert.That(LoggedIn(Login(server, "friend" + keys.IndexOf(key), Pw, deviceKey: key)), Is.True);
         Seconds(server, 600);
 
         var plain = Enumerable.Range(0, 30).Count(i => LoggedIn(Login(server, "new" + i, Pw)));
@@ -197,12 +198,45 @@ public class SharedPasswordLimitTest
     [Test]
     public void SetForms_AreNoGuesses()
     {
-        // A set form can never be the server password, so its refusal tells nothing and spends no budget.
+        // A set-up is refused before any challenge, so its refusal tells nothing and spends no budget.
         var server = Started(password: Pw, maxPlayers: 100);
         for (var i = 0; i < 20; i++)
-            Login(server, "carol" + i, LoginField.BuildSet("wrong", "a brand new phrase", null));
+            Login(server, "carol" + i, "wrong", intent: LoginIntent.SetPassword, newPassword: "a brand new phrase");
 
         Assert.That(LoggedIn(Login(server, "zed", Pw)), Is.True);
+    }
+
+    // P6: the login deadline runs until the proof arrives, so a start without a proof holds its connection no longer
+    // than a connection that never logs in.
+    [Test]
+    public void LoginStart_WithoutAProof_IsClosedAtTheDeadline()
+    {
+        const int t = MultiplayerServer.NetTicksPerSecond;
+        var server = Started(password: Pw);
+        var player = Connect(server);
+        Send(player, ClientProtocolPacket.Current());
+        Send(player, new ClientLoginStartPacket("alice", new byte[Scram.NonceBytes], LoginIntent.Login));
+        Assert.That(Received(player, Packets.Server_LoginChallenge), Is.EqualTo(1));
+
+        server.playerManager.DropUnauthenticated(
+            player.connectedAtNetTimer + PlayerManager.UnauthenticatedTimeoutSeconds * t - 1);
+        Assert.That(server.playerManager.Players, Does.Contain(player));
+
+        server.playerManager.DropUnauthenticated(
+            player.connectedAtNetTimer + PlayerManager.UnauthenticatedTimeoutSeconds * t);
+        Assert.That(server.playerManager.Players, Does.Not.Contain(player));
+        Assert.That(Conn(player).CloseReason, Is.EqualTo(MpDisconnectReason.Generic));
+    }
+
+    // A wrong proof counts on the name's record as a wrong password did, and its failures are logged the same way.
+    [Test]
+    public void WrongProofs_CountAsWrongPasswords()
+    {
+        var server = Started(password: Pw);
+        for (var i = 0; i < LoginLimiter.FailuresToLock; i++)
+            Assert.That(Conn(Login(server, "alice", "guess" + i)).CloseReason, Is.EqualTo(MpDisconnectReason.BadGamePassword));
+
+        Assert.That(lines, Does.Contain($"{LoginLimiter.FailuresToLock} wrong server passwords in a row for alice from {Tunnel}."));
     }
 
     [Test]

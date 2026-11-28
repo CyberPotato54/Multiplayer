@@ -100,14 +100,14 @@ public static class PlanVerbs
             ["expect-stock"] = (3, 4),
             ["leavecheck"] = (0, 0),
             ["split-open"] = (1, 1),
-            ["expect-archive"] = (4, 6),
+            ["expect-archive"] = (4, 8),
             ["expect-news"] = (4, 5),
             ["world-condition"] = (2, 2),
             ["wait-condition"] = (2, 2),
             ["devaction"] = (1, 12),
             ["expect-quest"] = (3, 5),
             ["quest-clock"] = (3, 3),
-            ["expect-no-error"] = (0, 0),
+            ["expect-no-error"] = (0, 1),
             ["expect-read"] = (3, 3),
             ["wait-read"] = (4, 4),
             ["view-map"] = (1, 2),
@@ -125,6 +125,8 @@ public static class PlanVerbs
             ["forge-pilot"] = (2, 2),
             ["forge-activate"] = (2, 2),
             ["queue-incident"] = (4, 4),
+            ["pit-collapse"] = (1, 1),
+            ["harbinger-check"] = (0, 0),
         };
 
     /// <summary>Verbs that may run as a tick step (`when tick == N`, G47).</summary>

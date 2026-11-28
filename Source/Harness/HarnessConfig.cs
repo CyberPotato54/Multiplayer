@@ -42,7 +42,8 @@ public sealed record HarnessConfig(string SteamGame, int MaxInstances, string Pr
     int MaxMinutes, OwnerWindow? OwnerWindow, IReadOnlyList<string> BusyProcesses, int ConcurrentRuns = 1,
     double PhaseScale = 1.0)
 {
-    private const string DefaultSteamGame = @"T:\SteamLibrary\steamapps\common\RimWorld";
+    /// Where Steam installs RimWorld when its library sits in Steam's own folder.
+    public const string DefaultSteamGame = @"C:\Program Files (x86)\Steam\steamapps\common\RimWorld";
     private static readonly string[] Priorities = { "Idle", "BelowNormal", "Normal" };
 
     private static readonly string[] Keys =
@@ -95,7 +96,7 @@ public sealed record HarnessConfig(string SteamGame, int MaxInstances, string Pr
             throw new HarnessConfigException($"ownerWindow: {e.Message}");
         }
 
-        var busy = new List<string> { "artemis" };
+        var busy = new List<string>();
         if (root.TryGetValue("busyProcesses", out var raw))
         {
             if (raw is not TomlArray array)
@@ -140,7 +141,7 @@ public sealed record HarnessConfig(string SteamGame, int MaxInstances, string Pr
     public static string Template =>
         string.Join("\n",
             "# The folder of the Steam RimWorld install the game copy is made from.",
-            @"steamGame = 'T:\SteamLibrary\steamapps\common\RimWorld'",
+            $"steamGame = '{DefaultSteamGame}'",
             "# Most game instances one run may start at the same time.",
             "maxInstances = 2",
             "# Process priority of game and server: Idle, BelowNormal or Normal.",
@@ -151,8 +152,8 @@ public sealed record HarnessConfig(string SteamGame, int MaxInstances, string Pr
             "maxMinutes = 15",
             "# Local time window HH:mm-HH:mm (may cross midnight) in which windowed, mixed and longer runs may start; empty means never.",
             "ownerWindow = \"\"",
-            "# A run refuses to start while a process with one of these names runs.",
-            "busyProcesses = [\"artemis\"]",
+            "# A run refuses to start while a process with one of these names runs, for example [\"blender\"]; empty means none.",
+            "busyProcesses = []",
             "# Runs that may run at the same time: 1 (one at a time) or 2 (two batch-only runs); older harness builds refuse the key.",
             "# Multiplies the phase limits of a run (reaching playing, a window that stands) on a slower machine: 1 to 5, default 1; older harness builds refuse the key.",
             "");

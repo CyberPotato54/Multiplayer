@@ -188,12 +188,102 @@ public class ArchiveCheckTest
     }
 
     [Test]
-    public void Parse_RefusesSevenArguments()
+    public void Parse_RefusesNineArguments()
+    {
+        var act = () => ArchiveCheck.Parse(
+            ["16", "letter", "any", "0", "0", "def:A", "label:b", "since:5", "since:6"]);
+
+        act.Should().Throw<ArgumentException>().Which.Message.Should()
+            .Be("expect-archive takes 4 to 8 arguments, got 9");
+    }
+
+    [Test]
+    public void Parse_RefusesAnExtraSince()
     {
         var act = () => ArchiveCheck.Parse(["16", "message", "caravan:13", "0", "0", "since:5", "since:6"]);
 
         act.Should().Throw<ArgumentException>().Which.Message.Should()
-            .Be("expect-archive takes 4 to 6 arguments, got 7");
+            .Be("expect-archive: the bound must be since:<game tick of 0 or more>, got 'since:5'");
+    }
+
+    // The def and label parts of expect-archive (R-RI2): letters of one def whose label holds one word.
+    [Test]
+    public void Parse_TakesDefAndLabel_BeforeSince()
+    {
+        var check = ArchiveCheck.Parse(
+            ["5", "letter", "any", "1", "def:NeutralEvent", "label:festival", "since:267233"]);
+
+        check.LetterDef.Should().Be("NeutralEvent");
+        check.LabelWord.Should().Be("festival");
+        check.Since.Should().Be(267233);
+        check.Max.Should().BeNull();
+    }
+
+    [Test]
+    public void Parse_TakesDefAndLabel_AfterTheMax()
+    {
+        var check = ArchiveCheck.Parse(["5", "letter", "any", "0", "0", "def:NeutralEvent", "label:festival"]);
+
+        check.Max.Should().Be(0);
+        check.LetterDef.Should().Be("NeutralEvent");
+        check.LabelWord.Should().Be("festival");
+        check.Since.Should().BeNull();
+    }
+
+    [Test]
+    public void Parse_RefusesDefOnAKindOtherThanLetter()
+    {
+        var act = () => ArchiveCheck.Parse(["5", "message", "any", "1", "def:NeutralEvent"]);
+
+        act.Should().Throw<ArgumentException>().Which.Message.Should().Contain("def: needs the kind letter");
+    }
+
+    [Test]
+    public void Parse_RefusesLabelOnAKindOtherThanLetter()
+    {
+        var act = () => ArchiveCheck.Parse(["5", "any", "any", "1", "label:festival"]);
+
+        act.Should().Throw<ArgumentException>().Which.Message.Should().Contain("label: needs the kind letter");
+    }
+
+    [TestCase("def:", "expect-archive: the def must be def:<LetterDef>, got 'def:'")]
+    [TestCase("label:", "expect-archive: the label must be label:<word>, got 'label:'")]
+    public void Parse_RefusesAnEmptyDefOrLabel(string part, string reason)
+    {
+        var act = () => ArchiveCheck.Parse(["5", "letter", "any", "1", part]);
+
+        act.Should().Throw<ArgumentException>().Which.Message.Should().Be(reason);
+    }
+
+    [Test]
+    public void Parse_RefusesTheLabelBeforeTheDef()
+    {
+        var act = () => ArchiveCheck.Parse(["5", "letter", "any", "1", "label:a", "def:B"]);
+
+        act.Should().Throw<ArgumentException>().Which.Message.Should()
+            .Be("expect-archive: the parts must come in the order def:, label:, since:, got 'label:a'");
+    }
+
+    [Test]
+    public void Matches_CountsOnlyTheDef_AndTheLabelWordIgnoringCase()
+    {
+        var check = ArchiveCheck.Parse(["5", "letter", "any", "1", "def:NeutralEvent", "label:FESTIVAL"]);
+        ArchiveEntryFacts Letter(string def, string label) =>
+            new(ArchiveKind.Letter, [], [], [], 0, def, label);
+
+        ArchiveCheck.Matches(check, Letter("NeutralEvent", "Festival day")).Should().BeTrue();
+        ArchiveCheck.Matches(check, Letter("ThreatBig", "Festival day")).Should().BeFalse();
+        ArchiveCheck.Matches(check, Letter("NeutralEvent", "Traders")).Should().BeFalse();
+        ArchiveCheck.Matches(check, Letter("neutralevent", "Festival day")).Should().BeFalse();
+    }
+
+    [Test]
+    public void Text_NamesTheDefAndTheLabel()
+    {
+        var check = ArchiveCheck.Parse(["5", "letter", "any", "1", "def:NeutralEvent", "label:festival", "since:9"]);
+
+        ArchiveCheck.Text(check, 2).Should().Be(
+            "faction 5 archive: expected 1 or more letter naming any def:NeutralEvent label:festival since tick 9, found 2");
     }
 
     [Test]

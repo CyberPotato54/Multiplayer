@@ -217,25 +217,28 @@ namespace Multiplayer.Client
             if (renamed)
                 policy.OnProtocolOk(session.connector.GetConnectionString(), name, true, true, true, serverMode);
 
-            string field;
+            LoginSecrets secrets;
             switch (form)
             {
                 case LoginForm.Plain:
-                    field = policy.BuildPlain(text);
+                    secrets = policy.BuildPlain(text);
                     break;
                 case LoginForm.Set:
-                    field = policy.BuildSet(serverPassword, newPassword);
+                    secrets = policy.BuildSet(serverPassword, newPassword);
                     break;
                 default:
-                    field = policy.BuildChange(password, newPassword);
+                    secrets = policy.BuildChange(password, newPassword);
                     break;
             }
 
             policy.OnSent(form, text, remember);
             SavedLogins.PendingName = renamed ? name : null;
 
-            client.Send(new ClientUsernamePacket(name, field));
+            // The window closes and takes its typed texts with it; the exchange keeps them until the login ends.
+            password = serverPassword = newPassword = repeat = "";
             Close(false);
+            (client.StateObj as ClientJoiningState)?.BeginLogin(name, ClientLoginPolicy.IntentOf(form), serverMode,
+                secrets);
         }
 
         private void OnCancel()

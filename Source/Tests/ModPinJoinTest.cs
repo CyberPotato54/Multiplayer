@@ -168,7 +168,7 @@ public class ModPinJoinTest
     [Test]
     public void PinnedServer_SendsNoInitDataRequest_AndTheJoinerJoins()
     {
-        WritePin(Reference("1.6.4633", ("ThingDef", 1, 1)));
+        WritePin(Reference(GameLine.Name + ".4633", ("ThingDef", 1, 1)));
         Start(true, s =>
         {
             PinOn(s);
@@ -197,7 +197,7 @@ public class ModPinJoinTest
     [Test]
     public void ArmedVerifiedLogin_GetsARequestBeforeUsernameOk_ThenJoins()
     {
-        WritePin(Reference("1.6.4633", ("ThingDef", 1, 1)));
+        WritePin(Reference(GameLine.Name + ".4633", ("ThingDef", 1, 1)));
         Start(true, s =>
         {
             PinOn(s);
@@ -210,16 +210,16 @@ public class ModPinJoinTest
         Assert.That(WaitUntil(() => listener.Disconnected), Is.True);
         StopServer();
         Assert.That(ModPin.Decode(File.ReadAllBytes(server.modPin!.FilePath)).PinnedBy, Is.EqualTo("test1"));
-        Assert.That(server.InitData!.RwVersion, Is.EqualTo("1.0.0"));
+        Assert.That(server.InitData!.RwVersion, Is.EqualTo(GameLine.Name + ".0"));
         Assert.That(server.modPin.ArmedName, Is.Null);
-        Assert.That(Logs().Any(l => l.StartsWith("Mods: test1 replaced the mod reference (RimWorld 1.0.0, 0 def types, hash ")),
+        Assert.That(Logs().Any(l => l.StartsWith($"Mods: test1 replaced the mod reference (RimWorld {GameLine.Name}.0, 0 def types, hash ")),
             Is.True);
     }
 
     [Test]
     public void JoinerWithOtherDefHashes_GetsJoinData_IsNotJoined_AndM6AppearsOnce()
     {
-        WritePin(Reference("1.6.4633", ("ThingDef", 1, 1), ("PawnKindDef", 1, 1)));
+        WritePin(Reference(GameLine.Name + ".4633", ("ThingDef", 1, 1), ("PawnKindDef", 1, 1)));
         Start(true, s =>
         {
             PinOn(s);
@@ -251,7 +251,7 @@ public class ModPinJoinTest
     [Test]
     public void JoinerWithOtherHandlerList_IsNotJoined()
     {
-        WritePin(Reference("1.6.4633", ("ThingDef", 1, 1), ("SyncHandlers", 4, 10)));
+        WritePin(Reference(GameLine.Name + ".4633", ("ThingDef", 1, 1), ("SyncHandlers", 4, 10)));
         Start(true, s =>
         {
             PinOn(s);
@@ -294,12 +294,11 @@ public class ModPinJoinTest
     [Test]
     public void WrongPassword_LeavesTheArming()
     {
-        WritePin(Reference("1.6.4633", ("ThingDef", 1, 1)));
+        WritePin(Reference(GameLine.Name + ".4633", ("ThingDef", 1, 1)));
         Start(true, s =>
         {
             PinOn(s);
-            s.settings.hasPassword = true;
-            s.settings.password = "pw";
+            TestServers.SetServerPassword(s, "pw");
             s.modPin!.LoadAtStart();
             s.modPin.IsVerified = _ => true;
             s.modPin.Arm("test1", "console");
@@ -316,7 +315,7 @@ public class ModPinJoinTest
     [Test]
     public void ArmedLoginThatLeavesWithoutAnswering_LeavesTheArming()
     {
-        var reference = Reference("1.6.4633", ("ThingDef", 1, 1));
+        var reference = Reference(GameLine.Name + ".4633", ("ThingDef", 1, 1));
         WritePin(reference);
         Start(true, s =>
         {
@@ -337,7 +336,7 @@ public class ModPinJoinTest
     [Test]
     public void UnverifiedArmedLogin_GetsNoRequest_AndTheArmingStays()
     {
-        WritePin(Reference("1.6.4633", ("ThingDef", 1, 1)));
+        WritePin(Reference(GameLine.Name + ".4633", ("ThingDef", 1, 1)));
         Start(true, s =>
         {
             PinOn(s);
@@ -370,7 +369,7 @@ public class ModPinJoinTest
     [Test]
     public void PinFromAnotherBuild_RefusesANonAdmin_WithTheNewBuildText()
     {
-        WritePin(Reference("1.6.4633", ("ThingDef", 1, 1)));
+        WritePin(Reference(GameLine.Name + ".4633", ("ThingDef", 1, 1)));
         File.WriteAllText(Path.Combine(dir.Path, ModPin.BuildFileName), "0.11.5+0000000\n");
         Start(true, s => { PinOn(s); s.modPin!.LoadAtStart(); });
         var listener = ConnectPlain();
@@ -385,7 +384,7 @@ public class ModPinJoinTest
     [Test]
     public void PinWithoutModpinBuild_RefusesANonAdmin_WithTheNewBuildText()
     {
-        WriteLegacyPin(Reference("1.6.4633", ("ThingDef", 1, 1)));
+        WriteLegacyPin(Reference(GameLine.Name + ".4633", ("ThingDef", 1, 1)));
         Start(true, s => { PinOn(s); s.modPin!.LoadAtStart(); });
         var listener = ConnectPlain();
 
@@ -401,8 +400,8 @@ public class ModPinJoinTest
     private byte[] StartOnAnotherBuild(Type stateType, Func<ConnectionBase, MpConnectionState> create,
         out PinnedNetListener listener)
     {
-        WritePin(Reference("1.6.4633", ("ThingDef", 1, 1)));
-        var before = PinBytes(Reference("1.6.4633", ("ThingDef", 1, 1)));
+        WritePin(Reference(GameLine.Name + ".4633", ("ThingDef", 1, 1)));
+        var before = PinBytes(Reference(GameLine.Name + ".4633", ("ThingDef", 1, 1)));
         File.WriteAllText(Path.Combine(dir.Path, ModPin.BuildFileName),
             "0.11.5+0000000\n" + HistoryText.Sha256Hex(before) + "\n");
         Start(true, s =>

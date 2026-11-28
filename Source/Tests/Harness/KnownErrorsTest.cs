@@ -76,8 +76,9 @@ public class KnownErrorsTest
     public void TheRepositoryList_CoversTheProbesLines()
     {
         var list = KnownErrors.Load(Path.Combine(AppContext.BaseDirectory, KnownErrors.FileName));
-        // Eight lines on each side before the A190 merge: visit added the Owned first-start line, dev the Camera+ line.
-        list.Entries.Should().HaveCount(9);
+        // Eight lines on each side before the A190 merge: visit added the Owned first-start line, dev the Camera+ line,
+        // and Q5708 the monolith quest node line and the child shirt texture line.
+        list.Entries.Should().HaveCount(11);
 
         const string atlas = "Could not execute post-long-event action. Exception: System.NullReferenceException: Object reference not set to an instance of an object";
         list.Match(atlas, ErrorScope.Batch).Should().NotBeNull();
@@ -117,6 +118,19 @@ public class KnownErrorsTest
         list.Match("Resolution too small (0x0), resetting UI scale to 1.", ErrorScope.Batch).Should().NotBeNull();
         list.Match("Resolution too small (0x0), resetting UI scale to 1.5.", ErrorScope.Batch).Should().NotBeNull();
         list.Match("Resolution too small (0x0), resetting UI scale to 2.", ErrorScope.Batch).Should().BeNull();
+    }
+
+    [Test]
+    public void RepositoryFile_AcceptsTheUiScaleWithADecimalComma()
+    {
+        var list = KnownErrors.Load(Path.Combine(AppContext.BaseDirectory, KnownErrors.FileName));
+
+        list.Match("Resolution too small (0x0), resetting UI scale to 1,5.", ErrorScope.Batch).Should().NotBeNull();
+        list.Match("Resolution too small (0x0), resetting UI scale to 1,6.", ErrorScope.Batch).Should().BeNull();
+        list.Match("Resolution too small (800x600), resetting UI scale to 1,5.", ErrorScope.Batch).Should().BeNull();
+        list.Match("Resolution too small (0x0), resetting UI scale to 1,5. extra", ErrorScope.Batch).Should().BeNull();
+        list.Match("Resolution too small (0x0), resetting UI scale to 1.5.", ErrorScope.Batch)!.OneSidedAllowed
+            .Should().BeTrue();
     }
 
     [Test]
@@ -193,11 +207,55 @@ public class KnownErrorsTest
             .Should().NotBeNull();
     }
 
+    private const string MonolithQuestError =
+        "Exception running QuestNode_Root_VoidMonolith: System.NullReferenceException: Object reference not set to an instance of an object";
+
+    private const string ShirtTextureError =
+        "Failed to find any textures at Things/Pawn/Humanlike/Apparel/ShirtBasic/ShirtBasic_Child while constructing " +
+        "Multi(initPath=Things/Pawn/Humanlike/Apparel/ShirtBasic/ShirtBasic_Child, color=RGBA(0.682, 0.859, 0.894, 1.000), " +
+        "colorTwo=RGBA(1.000, 1.000, 1.000, 1.000))";
+
     [Test]
-    public void TheRepositoryList_OnlyTheVerseTextEntryIsOneSided()
+    public void TheRepositoryList_OnlyTheVerseTextUiScaleAndShirtTextureEntriesAreOneSided()
     {
-        Repository().Entries.Where(e => e.OneSidedAllowed).Should().ContainSingle()
-            .Which.Pattern.IsMatch(VerseTextError).Should().BeTrue();
+        var oneSided = Repository().Entries.Where(e => e.OneSidedAllowed).ToList();
+
+        oneSided.Should().HaveCount(3);
+        oneSided.Should().ContainSingle(e => e.Pattern.IsMatch(VerseTextError));
+        oneSided.Should().ContainSingle(e =>
+            e.Pattern.IsMatch("Resolution too small (0x0), resetting UI scale to 1,5."));
+        oneSided.Should().ContainSingle(e => e.Pattern.IsMatch(ShirtTextureError));
+    }
+
+    // Q5708 (Q-report 3.2 and 7): the vanilla quest node error after a debug level set (6da804d6, both PCs) and the
+    // windowed one-sided texture error for the child shirt (7c702987).
+    [Test]
+    public void TheRepositoryList_KnowsTheMonolithQuestNodeError_OnBothInstances()
+    {
+        var list = Repository();
+
+        list.Match(MonolithQuestError, ErrorScope.Batch).Should().NotBeNull();
+        list.Match(MonolithQuestError, ErrorScope.Windowed).Should().NotBeNull();
+        list.Match(MonolithQuestError.Replace("VoidMonolith", "Other"), ErrorScope.Batch).Should().BeNull();
+        list.Match(MonolithQuestError.Replace("NullReferenceException", "InvalidOperationException"),
+            ErrorScope.Batch).Should().BeNull();
+        list.Match("Exception running QuestNode_Root_VoidMonolith: System.NullReferenceException: other",
+            ErrorScope.Batch).Should().BeNull();
+    }
+
+    [Test]
+    public void TheRepositoryList_KnowsTheChildShirtTextureError_OnTheWindowedInstanceOnly()
+    {
+        var list = Repository();
+
+        var entry = list.Match(ShirtTextureError, ErrorScope.Windowed);
+        entry.Should().NotBeNull();
+        entry!.OneSidedAllowed.Should().BeTrue();
+        list.Match(ShirtTextureError, ErrorScope.Batch).Should().BeNull();
+        list.Match(ShirtTextureError.Replace("ShirtBasic_Child", "ShirtBasic_Adult"), ErrorScope.Windowed)
+            .Should().BeNull();
+        list.Match("Failed to find any textures at Things/Item/Other while constructing Multi()",
+            ErrorScope.Windowed).Should().BeNull();
     }
 
     [Test]

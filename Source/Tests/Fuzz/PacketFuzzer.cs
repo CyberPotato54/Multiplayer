@@ -219,8 +219,10 @@ public sealed class PacketFuzzer(int seed)
         // The login steps from here, as an honest client sends them.
         var login = t.State switch
         {
-            FuzzState.Fresh or FuzzState.BootstrapFresh => new[] { Packets.Client_Protocol, Packets.Client_Username },
-            FuzzState.AwaitUsername => [Packets.Client_Username],
+            FuzzState.BootstrapFresh => new[] { Packets.Client_Protocol, Packets.Client_Username },
+            FuzzState.Fresh => [Packets.Client_Protocol, Packets.Client_LoginStart, Packets.Client_LoginProof],
+            FuzzState.AwaitLoginStart => [Packets.Client_LoginStart, Packets.Client_LoginProof],
+            FuzzState.AwaitLoginProof => [Packets.Client_LoginProof],
             FuzzState.AwaitInitData => [Packets.Client_InitData, Packets.Client_JoinData, Packets.Client_WorldRequest],
             FuzzState.AwaitJoinData => [Packets.Client_JoinData, Packets.Client_WorldRequest],
             _ => []
@@ -286,8 +288,10 @@ public sealed class PacketFuzzer(int seed)
         byte[] payload = id switch
         {
             Packets.Client_Protocol => Ser(ClientProtocolPacket.Current()),
-            Packets.Client_Username => Ser(new ClientUsernamePacket(t.AttackerName,
-                t.KnowsPassword ? t.Password : rng.Next(2) == 0 ? null : "guess")),
+            Packets.Client_Username => Ser(new ClientUsernamePacket(t.AttackerName)),
+            // An attacker without the password cannot answer the challenge, so its proof is made up.
+            Packets.Client_LoginStart => Ser(new ClientLoginStartPacket(t.AttackerName, RandomBytes(Scram.NonceBytes),
+                LoginIntent.Login)),
             Packets.Client_InitData => Ser(FuzzHarness.ServerInitPacket()),
             Packets.Client_JoinData => Ser(FuzzHarness.HonestJoinData()),
             Packets.Client_KeepAlive => Ser(new ClientKeepAlivePacket(keepAlive++, rng.Next(0, 6), false, 0)),
@@ -501,7 +505,15 @@ public sealed class PacketFuzzer(int seed)
     public byte[] Build(Packets id) => id switch
     {
         Packets.Client_Protocol => Ser(new ClientProtocolPacket(rng.Next(4) == 0 ? Int() : MpVersion.Protocol)),
-        Packets.Client_Username => Ser(new ClientUsernamePacket(UserName(), PasswordOrNull())),
+        Packets.Client_Username => Ser(new ClientUsernamePacket(UserName())),
+        Packets.Client_LoginStart => Ser(new ClientLoginStartPacket(UserName(), LoginBytes(Scram.NonceBytes),
+            (LoginIntent)(rng.Next(10) < 8 ? rng.Next(0, 3) : rng.Next(3, 256)))),
+        Packets.Client_LoginProof => Ser(new ClientLoginProofPacket
+        {
+            accountProof = LoginBytes(Scram.KeyBytes), serverProof = LoginBytes(Scram.KeyBytes),
+            newVerifier = LoginBytes(Scram.SealedVerifierBytes), newServerProof = LoginBytes(Scram.KeyBytes),
+            sealedDevice = LoginBytes(ClientLoginProofPacket.MaxSealBytes)
+        }),
         Packets.Client_InitData => Ser(InitData()),
         Packets.Client_JoinData => Ser(new ClientJoinDataPacket
         {
@@ -741,7 +753,11 @@ public sealed class PacketFuzzer(int seed)
         autoJoinPoint = (AutoJoinPointFlags)rng.Next(0, 16),
         devModeScope = (DevModeScope)rng.Next(0, 3),
         hasPassword = Bool(),
-        password = Str(256),
+        // The upload carries the server password as a verifier: a well-formed one or any text up to its limit.
+        passwordVerifier = rng.Next(2) == 0
+            ? new ScramVerifier(PasswordHash.Iterations, RandomBytes(PasswordHash.SaltBytes), RandomBytes(Scram.KeyBytes),
+                RandomBytes(Scram.KeyBytes)).Format()
+            : Str(ScramVerifier.MaxTextLength),
         pauseOnLetter = (PauseOnLetter)rng.Next(0, 5),
         pauseOnJoin = Bool(), pauseOnDesync = Bool(),
         timeControl = (TimeControl)rng.Next(0, 4)
@@ -827,20 +843,16 @@ public sealed class PacketFuzzer(int seed)
         _ => Str(20)
     };
 
-    private string? PasswordOrNull()
-    {
-        if (t.KnowsPassword && rng.Next(10) < 7) return t.Password;
-        return rng.Next(5) switch
-        {
-            0 => null,
-            1 => "",
-            2 => "wrong",
-            3 => t.Password.Length > 0 ? t.Password[..^1] : "x",
-            _ => Str(64)
-        };
-    }
-
     private string ChatMsg() => rng.Next(3) == 0 ? Str(200) : Pick(ChatPool);
+
+    // A login field of random length: mostly the length the reader expects, else empty, shorter, or longer than its limit.
+    private byte[] LoginBytes(int size) => RandomBytes(oversize ? size + rng.Next(1, 65) : rng.Next(10) switch
+    {
+        < 6 => size,
+        6 => 0,
+        7 or 8 => rng.Next(0, size + 1),
+        _ => size + rng.Next(1, 65)
+    });
 
     private string Plain(int maxLen)
     {

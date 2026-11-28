@@ -21,6 +21,7 @@ public partial class ScenariosTest
         TwoColonies with { Name = "two-colony-trade", StartTick = 218542 },
         TwoColonies with { Name = "dlc-two-colony", StartTick = 218542 },
         TwoColonies with { Name = "dlc-day6", StartTick = 218542 },
+        TwoColonies with { Name = "dlc-two-colony-ri2", StartTick = 627233 },
     };
 
     [Test]

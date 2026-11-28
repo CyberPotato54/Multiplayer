@@ -2,13 +2,23 @@ using System.Net;
 using System.Net.Sockets;
 using LiteNetLib;
 using Multiplayer.Common;
+using Multiplayer.Common.Accounts.Client;
 using Multiplayer.Common.Networking.Packet;
 
 namespace Tests;
 
-public sealed record LoginClientOptions(string Username, string? Password, bool StopAfterUsernameOk = false);
+/// What the test client proves its login with. Password is the server password of a SetPassword, the current own
+/// password of a ChangePassword, and the password typed at the login otherwise. Protocol 0 sends MpVersion.Protocol.
+/// SkipResultCheck goes on right after the proof, without waiting for Server_LoginResult.
+public sealed record LoginClientOptions(string Username, string? Password, bool StopAfterUsernameOk = false,
+    LoginIntent Intent = LoginIntent.Login, string? NewPassword = null, string? DeviceKey = null, SavedKey? Saved = null,
+    int Protocol = 0, bool SkipResultCheck = false)
+{
+    // The generated ToString would print the passwords and the keys.
+    public override string ToString() => $"LoginClientOptions {{ Username = {Username}, Intent = {Intent} }}";
+}
 
-/// A joining client that sends a chosen password field. It derives from TestJoiningState because the connection
+/// A joining client that logs in with chosen secrets. It derives from TestJoiningState because the connection
 /// states keep one process-wide handler table per state enum, so a second unrelated ClientJoining class cannot register.
 [PacketHandlerClass]
 public sealed class LoginJoiningState : TestJoiningState
@@ -26,13 +36,13 @@ public sealed class LoginJoiningState : TestJoiningState
 
     protected override async Task RunState()
     {
-        connection.Send(ClientProtocolPacket.Current());
+        connection.Send(new ClientProtocolPacket(options.Protocol == 0 ? MpVersion.Protocol : options.Protocol));
         var protocolOk = await TypedPacket<ServerProtocolOkPacket>();
         HasPasswordAsked = protocolOk.hasPassword;
         ModeAsked = protocolOk.loginMode;
         UnsafeAllowed = protocolOk.allowUnsafeActions;
 
-        connection.Send(new ClientUsernamePacket(options.Username, options.Password));
+        if (!await LogIn(options, protocolOk)) return;
 
         var p = await Packet(Packets.Server_UsernameOk);
         p.Seek(p.Length);

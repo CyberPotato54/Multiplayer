@@ -49,7 +49,7 @@ public class ModPinTest
 
     private static byte[] Hex(string text) => Convert.FromHexString(text.Replace(" ", ""));
 
-    private static ClientInitDataPacket Packet(string version = "1.6.4633", int defTypes = 2, int seed = 1)
+    private static ClientInitDataPacket Packet(string version = GameLine.Name + ".4633", int defTypes = 2, int seed = 1)
     {
         var packet = new ClientInitDataPacket
         {
@@ -107,7 +107,7 @@ public class ModPinTest
         Assert.That(file.PinnedBy, Is.EqualTo("dylan"));
         Assert.That(file.PinnedUtc, Is.EqualTo(Pinned));
         Assert.That(file.Payload, Is.EqualTo(ModPin.PayloadOf(packet)));
-        Assert.That(file.Packet.rwVersion, Is.EqualTo("1.6.4633"));
+        Assert.That(file.Packet.rwVersion, Is.EqualTo(GameLine.Name + ".4633"));
         Assert.That(file.Packet.defInfos.Length, Is.EqualTo(2));
     }
 
@@ -179,14 +179,14 @@ public class ModPinTest
 
         Assert.That(logs, Is.EqualTo(new[]
         {
-            $"Mods: loaded the pinned mod reference (RimWorld 1.6.4633, 2 def types, pinned by dylan on 2026-11-14 19:02 UTC, hash {Short(packet)})."
+            $"Mods: loaded the pinned mod reference (RimWorld {GameLine.Name}.4633, 2 def types, pinned by dylan on 2026-11-14 19:02 UTC, hash {Short(packet)})."
         }));
         Assert.That(server.InitData!.ModsHash, Is.EqualTo(ModPin.HashOf(packet)));
         Assert.That(server.InitData.ModsHash, Is.EqualTo(ModPin.HashOf(packet)));
         Assert.That(pin.Pinned, Is.True);
         Assert.That(pin.PinnedBy, Is.EqualTo("dylan"));
         Assert.That(pin.PinnedUtc, Is.EqualTo(Pinned));
-        Assert.That(server.InitData.RwVersion, Is.EqualTo("1.6.4633"));
+        Assert.That(server.InitData.RwVersion, Is.EqualTo(GameLine.Name + ".4633"));
     }
 
     [Test]
@@ -254,7 +254,7 @@ public class ModPinTest
 
         Assert.That(logs, Is.EqualTo(new[]
         {
-            $"Mods: anna supplied the mod reference (RimWorld 1.6.4633, 2 def types, hash {Short(packet)}). It is pinned."
+            $"Mods: anna supplied the mod reference (RimWorld {GameLine.Name}.4633, 2 def types, hash {Short(packet)}). It is pinned."
         }));
         var file = ModPin.Decode(File.ReadAllBytes(pin.FilePath));
         Assert.That(file.PinnedBy, Is.EqualTo("anna"));
@@ -323,7 +323,7 @@ public class ModPinTest
             Assert.That(pin.SuppliedBy, Is.EqualTo("anna"));
             Assert.That(events.Events.Any(e => e.Kind == "mods.pinned"), Is.EqualTo(pinned));
             Assert.That(logs.Single(), Is.EqualTo(
-                $"Mods: anna supplied the mod reference (RimWorld 1.6.4633, 2 def types, hash {Short(packet)})." +
+                $"Mods: anna supplied the mod reference (RimWorld {GameLine.Name}.4633, 2 def types, hash {Short(packet)})." +
                 (pinned
                     ? " It is pinned."
                     : " It is not pinned, because anna is neither a verified admin nor the armed account's verified login.")));
@@ -494,24 +494,24 @@ public class ModPinTest
         var bob = AccountTestPlayers.AddPlaying(server, "bob");
         var dylan = AccountTestPlayers.AddPlaying(server, "dylan");
         pin.Arm("dylan", "console");
-        var fresh = Packet(version: "1.6.4700", defTypes: 3, seed: 9);
+        var fresh = Packet(version: GameLine.Name + ".4700", defTypes: 3, seed: 9);
 
         Assert.That(pin.Replace(dylan, fresh), Is.True);
 
         Assert.That(ModPin.Decode(File.ReadAllBytes(pin.FilePath)).PinnedBy, Is.EqualTo("dylan"));
         Assert.That(server.InitData!.ModsHash, Is.EqualTo(ModPin.HashOf(fresh)));
-        Assert.That(server.InitData.RwVersion, Is.EqualTo("1.6.4700"));
+        Assert.That(server.InitData.RwVersion, Is.EqualTo(GameLine.Name + ".4700"));
         const string text = "The server's mod list changed. Restart the game with the new mods and join again.";
         Assert.That(AccountTestPlayers.Conn(anna).CloseText, Is.EqualTo(text));
         Assert.That(AccountTestPlayers.Conn(bob).CloseText, Is.EqualTo(text));
         Assert.That(AccountTestPlayers.Conn(dylan).CloseText, Is.Null);
         Assert.That(logs.Last(), Is.EqualTo(
-            $"Mods: dylan replaced the mod reference (RimWorld 1.6.4700, 3 def types, hash {Short(fresh)}). Disconnected 2 other players."));
+            $"Mods: dylan replaced the mod reference (RimWorld {GameLine.Name}.4700, 3 def types, hash {Short(fresh)}). Disconnected 2 other players."));
         Assert.That(pin.ArmedName, Is.Null);
         var raised = events.Events.Single(e => e.Kind == "mods.pinned");
         Assert.That(raised.Text, Is.EqualTo("Mods: the mod reference was pinned by dylan."));
         Assert.That(raised.Data["stored"], Is.EqualTo("true"));
-        Assert.That(raised.Data.Values.Any(v => v.Contains("1.6.4700")), Is.False);
+        Assert.That(raised.Data.Values.Any(v => v.Contains(GameLine.Name + ".4700")), Is.False);
     }
 
     // B3 of hard2-run/verify-probe-r1.md (Hard2ProbeR1Pin.ArmedReplacementInFlight_TheArmingChanges) and V-2 of
@@ -546,7 +546,7 @@ public class ModPinTest
                 break;
         }
         logs.Clear();
-        var fresh = Packet(version: "1.6.4700", defTypes: 3, seed: 9);
+        var fresh = Packet(version: GameLine.Name + ".4700", defTypes: 3, seed: 9);
 
         Assert.That(pin.Replace(dylan, fresh), Is.True);
 
@@ -561,7 +561,7 @@ public class ModPinTest
             Assert.That(AccountTestPlayers.Conn(dylan).CloseText, Is.Null);
             Assert.That(logs, Is.EqualTo(new[]
             {
-                $"Mods: dylan replaced the mod reference (RimWorld 1.6.4700, 3 def types, hash {Short(fresh)}). It is not " +
+                $"Mods: dylan replaced the mod reference (RimWorld {GameLine.Name}.4700, 3 def types, hash {Short(fresh)}). It is not " +
                 "pinned, because dylan is neither a verified admin nor the armed account's verified login. Disconnected 1 " +
                 "other players."
             }));
@@ -930,7 +930,7 @@ public class ModPinTest
         Assert.That(pin.BuildChanged, Is.True);
         Assert.That(pin.PendingBy, Is.EqualTo("dylan"));
         Assert.That(events.Events.Any(e => e.Kind == "mods.pinned"), Is.False);
-        Assert.That(logs, Does.Contain($"Mods: dylan supplied the mod reference (RimWorld 1.6.4633, 2 def types, hash " +
+        Assert.That(logs, Does.Contain($"Mods: dylan supplied the mod reference (RimWorld {GameLine.Name}.4633, 2 def types, hash " +
                                        $"{Short(packet)}). It is pinned when dylan finishes joining on this build."));
 
         // Other joiners, admins too, keep getting the new build text until the store.
@@ -1195,7 +1195,7 @@ public class ModPinTest
         var dylan = AccountTestPlayers.AddPlaying(server, "dylan");
         pin.Arm("dylan", "console");
 
-        Assert.That(pin.Replace(dylan, Packet(version: "1.6.4700", defTypes: 3, seed: 9)), Is.True);
+        Assert.That(pin.Replace(dylan, Packet(version: GameLine.Name + ".4700", defTypes: 3, seed: 9)), Is.True);
 
         Assert.That(File.ReadAllText(pin.BuildFilePath), Is.EqualTo(BuildTextOf(File.ReadAllBytes(pin.FilePath))));
     }

@@ -37,16 +37,27 @@ If you have no Steam, skip sections 1 and 2 and use Appendix A.
 Start the game, press Multiplayer and open the Direct tab. Type the address into the field and press Connect. A
 shortcut that starts the game with `-connect=<host>:<port>` joins at start.
 
+After your first clean join to a server, the main menu shows `Join <server name>` under Multiplayer. It joins with the
+login the game saved for that server. Hold Shift to see the login window first. The server browser opens on the Direct
+tab from then on.
+
 What the game shows at login depends on the server.
 
 The login window has a box `Remember on this computer`, and it starts ticked. While it is ticked, a login that the
-server accepts is saved, and the next time you connect to this server the game logs in by itself, with no window.
-Untick it before you press Connect if you want the window to ask every time.
+server accepts is saved, and the next time you connect to this server the game logs in by itself, with no window. Untick
+it before you press Connect if you want the window to ask every time. The game keeps a key that works for this server
+only and keeps no copy of the text you typed, so a saved login reveals nothing that works on another server. Your
+password never crosses the network: the game proves that you know it, and it checks that the server holds it too.
 
 Accounts on: at your first login the game opens the login window. Choose `Set up my login`, type your name and the
-server password, and choose your own password. Use a phrase of several words that you use nowhere else. On later
+server password, and choose your own password of 12 to 128 characters. Use a phrase of several words that you use
+nowhere else. The window does not fill in the server password from an earlier saved login, so you type it once. On later
 visits the game logs you in by itself, or, if you unticked the box, the window shows `Log in`: type your own password,
 not the server password.
+
+If the game leaves the join with the line "The server did not prove that it holds this password. The game left without
+logging in.", the server you reached does not hold your password. Check the address and tell the owner. The same line
+appears when you try `Set up my login` on a server that has no server password.
 
 Accounts off with a server password: the window is headed `Enter the server password`. It has one field, Server
 password, and no Set up my login link. Type your name and the server password the owner sent you. If the game answers
@@ -58,7 +69,7 @@ Accounts off without a server password: no window opens. The game joins with the
 ## 4. When the server runs another build
 
 Steam updates the mod by itself, and a friend usually never sees these windows. When your build and the server's build
-differ, the game shows one of two windows.
+differ, the game shows one of two windows. When the two RimWorld versions differ, it can also show a message box.
 
 - The protocol window opens when the server's protocol number differs from your game's. It shows its text in the
   window itself.
@@ -66,7 +77,7 @@ differ, the game shows one of two windows.
   Files and Configs and a row of buttons at the bottom. `Connect anyway` is off there. The General tab shows both
   builds but does not explain them. Hold the pointer over `Connect anyway` to read why.
 
-There are three cases.
+There are four cases.
 
 Your game is older. With an older protocol, the protocol window says: "The server runs a newer build of the mod. Steam
 has not updated yours yet." and has the button `Update now`. With the same protocol and a lower mod version, the join
@@ -95,6 +106,47 @@ waits for an admin to join once. Try again in a few minutes." The owner's first 
 again a few minutes later. "The server has no mod reference yet. An admin must join first." means the same: the server
 waits for an admin's first join, which on some servers is needed after every restart.
 
+After either text, the window offers `Keep trying`. Press it, and the game tries again every 30 seconds for up to 15
+minutes and joins by itself once the owner has joined. `Stop` ends the count. A connection failure, a server that is
+still starting and the server's limit on connects keep the count going; any other refusal ends it. `Keep trying` works
+when the game logs in by itself: with a saved login, or on a server without a password. A login you type with
+`Remember` ticked is saved for this. After a login typed with `Remember` unticked, the window offers no `Keep trying`,
+so try again by hand.
+
+The server runs another RimWorld version. A server runs one RimWorld line, 1.6 or 1.7, and its players must run
+the same line. A Multiplayer build is made for one line. When the server's protocol number belongs to another line, the
+protocol window shows this text and no `Update now`, because updating the mod cannot change the line: "This server runs
+RimWorld 1.7, and your Multiplayer build is for RimWorld 1.6. Updating the mod does not change that. To join this
+server, start RimWorld 1.7. Choose RimWorld's 1.7 version in Steam under Properties, Betas." Both builds and both
+protocols follow on a second line. A 1.7 game that loaded the mod's 1.6 build gets: "This server runs RimWorld 1.7.
+Your game runs RimWorld 1.7 too, and it loaded the Multiplayer build for RimWorld 1.6. Close RimWorld, let Steam finish
+updating the mod, and start RimWorld again." When the protocols match but the two RimWorld versions are of different
+lines, the join stops before the join window with a message box titled "Another RimWorld version": "This server runs
+RimWorld 1.6.4871 rev1190, and your game runs RimWorld 1.7.5014 rev77. The two versions cannot play together. To join
+this server, start RimWorld 1.6. Choose RimWorld's 1.6 version in Steam under Properties, Betas." In Steam, open the
+Properties of RimWorld, then Betas, pick the version the text names, let Steam finish, and start RimWorld again. A
+standalone server without a RimWorld version of its own yet refuses such a game with a text of the same shape, for
+example "This server runs RimWorld 1.6, and your game runs RimWorld 1.7.5014 rev77." and the same Steam step.
+
+When a join fails and you cannot tell why, or the game shows the Desynced window, press `Make a report`. The Desynced
+window has the button next to `Open desync folder`, and it turns on once the desync file is written. Every
+Disconnected window has the button above the close button. The game writes `report-<date>-<time>.zip` to the `MpLogs`
+folder (in the RimWorld save data folder), opens that folder and copies one summary line to the clipboard. Send the
+zip and the line to the server owner. The game keeps the newest 10 reports.
+
+The zip holds `report.txt` (the time, both builds, the server's host without its port, the refusal reason and the
+server's text, and the tick of a desync), `logs.txt` (the game log), `metadata.txt` (the mod list and the Harmony
+patches) and, for a desync, the newest desync file of this game run as `desync/Desync-<n>.zip`. A desync file that
+cannot be read or rewritten is left out, and `report.txt` says so. The zip holds no password, saved login or key.
+
+The game log is the one the desync file holds. The game redacts the game folder, your home folder, your Steam id and the
+graphics details in it. The game also removes the port from the address of the server you were on, and from any IPv4
+address, bracketed IPv6 address, `localhost` or host name with a dotted ending (such as `play.example.net`) that is
+followed by a port. Another form of address keeps its port. This applies to `logs.txt` and to the log inside the desync
+file (`local_logs.txt`). The other files of the desync file (the traces, the metadata, the incident tally and the
+replay) are copied as the game wrote them. The log still holds your player name and your mod list, so read the zip
+before you post it anywhere public.
+
 ## 5. The build id, mod sync and other differences
 
 Hold the pointer over the Multiplayer button on the main menu. The tooltip shows the build id of your game. The owner
@@ -114,8 +166,9 @@ the game and joins again. When the Sync window names a problem, it does not star
 section. With a planned list, which is the owner's next list, and in the window that says the server refused you, it
 only downloads, and your active mods stay as they are. A failed download stops everything before Sync and names the
 mod. If Steam shows no progress for 5 minutes, the window offers `Keep waiting`. A mod without a Workshop id shows
-`No Workshop id. Ask the owner.` The button is off without Steam running, and when no missing mod has a Workshop id.
-When your mods already match, Steam is running and the server has a verified planned list (its Workshop ids came from
+`No Workshop id. Ask the owner.` In the join window the button is off without Steam running, and when no missing mod
+has a Workshop id. The window that says the server refused you shows the button only while Steam is running. When
+your mods already match, Steam is running and the server has a verified planned list (its Workshop ids came from
 an admin's game) with Workshop mods you lack, the game offers once per game start to download them in the background,
 and you can press `Not now`.
 

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -112,7 +113,25 @@ namespace Multiplayer.Client.Factions
 
         private void GeneratingPawns()
         {
-            _scenario.PostIdeoChosen();
+            // PostIdeoChosen clears and refills the world's custom xenotype list on this PC only. The list is shared
+            // state, so the pages put it back.
+            var saved = Multiplayer.Client != null
+                ? new List<CustomXenotype>(Current.Game.customXenotypeDatabase.customXenotypes)
+                : null;
+
+            try
+            {
+                _scenario.PostIdeoChosen();
+            }
+            finally
+            {
+                if (saved != null)
+                {
+                    var list = Current.Game.customXenotypeDatabase.customXenotypes;
+                    list.Clear();
+                    list.AddRange(saved);
+                }
+            }
         }
     }
 }

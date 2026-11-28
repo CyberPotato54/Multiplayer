@@ -168,7 +168,7 @@ public class ConnectionLimitsTest
         }
 
         Assert.That(server.playerManager.Players, Does.Contain(friend), "the friend is still at the login window");
-        Send(friend!, new ClientUsernamePacket("alice", "pw"));
+        LogIn(friend!, "alice", "pw");
         Assert.That(friend!.conn.username, Is.EqualTo("alice"));
     }
 
@@ -195,7 +195,7 @@ public class ConnectionLimitsTest
         }
 
         Assert.That(server.playerManager.Players, Does.Contain(friend), "the friend is still at the login window");
-        Send(friend!, new ClientUsernamePacket("alice", "pw"));
+        LogIn(friend!, "alice", "pw");
         return friend;
     }
 
@@ -327,7 +327,7 @@ public class ConnectionLimitsTest
         }
 
         Assert.That(server.playerManager.Players, Does.Contain(alice), "alice is still at the login window");
-        Send(alice!, new ClientUsernamePacket("alice", "pw"));
+        LogIn(alice!, "alice", "pw");
         Assert.That(alice!.conn.username, Is.EqualTo("alice"));
     }
 

@@ -256,7 +256,7 @@ internal static class ProcessImage
 public sealed record ProcessInfo(int Id, string Name, string? ImagePath, DateTime? StartTimeUtc);
 
 /// The one rule for comparing a process name: ignores case and a trailing ".exe" on either side, so the configured
-/// "artemis.exe" and the listed "artemis" are the same name and "RimWorldWin64x" is not "RimWorldWin64".
+/// "blender.exe" and the listed "blender" are the same name and "RimWorldWin64x" is not "RimWorldWin64".
 public static class ProcessNames
 {
     public static bool Same(string asked, string actual) =>

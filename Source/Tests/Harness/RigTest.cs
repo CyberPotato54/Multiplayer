@@ -750,13 +750,13 @@ public partial class RigTest
     public void AnotherRigsGameAppearing_EndsTheRunTheSameWay()
     {
         f.When(() => f.BothPlay, () =>
-            f.Table.Processes.Add(new ProcessInfo(98, "RimWorldWin64", @"T:\rwmp-probe\RimWorld\RimWorldWin64.exe",
+            f.Table.Processes.Add(new ProcessInfo(98, "RimWorldWin64", @"X:\other-rig\RimWorld\RimWorldWin64.exe",
                 f.Clock.UtcNow)));
 
         f.Run().Should().Be(2);
 
         Verdict().GetProperty("detail").GetString()
-            .Should().Be(@"another rig's game runs: T:\rwmp-probe\RimWorld\RimWorldWin64.exe (pid 98)");
+            .Should().Be(@"another rig's game runs: X:\other-rig\RimWorld\RimWorldWin64.exe (pid 98)");
     }
 
     [Test]

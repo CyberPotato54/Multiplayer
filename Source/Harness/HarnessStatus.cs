@@ -33,7 +33,7 @@ public static class HarnessStatus
                 : $"{config.OwnerWindow.From:hh\\:mm}-{config.OwnerWindow.To:hh\\:mm}";
             output.WriteLine($"limits: maxInstances={config.MaxInstances} priority={config.Priority} " +
                              $"affinity={config.Affinity} maxMinutes={config.MaxMinutes} ownerWindow={window} " +
-                             $"busyProcesses={string.Join(",", config.BusyProcesses)}" +
+                             $"busyProcesses={(config.BusyProcesses.Count == 0 ? "none" : string.Join(",", config.BusyProcesses))}" +
                              (config.ConcurrentRuns >= 2 ? $" concurrentRuns={config.ConcurrentRuns}" : ""));
         }
 

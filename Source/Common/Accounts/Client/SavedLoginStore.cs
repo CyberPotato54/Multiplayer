@@ -8,19 +8,26 @@ using System.Xml.Linq;
 namespace Multiplayer.Common.Accounts.Client;
 
 /// <summary>
-/// Password may be empty (Remember off, or forgotten). Key is null until one is made. Accounts marks an account
-/// server.
+/// LoginKey is the saved login: the key derived from the password for this server's salt, which proves the password
+/// to this server only. Password holds only a text that v0.1.0 saved (a version 2 file); it is used once more and
+/// replaced by the key at the next accepted login. Both may be empty (Remember off, or forgotten). Key is the device
+/// key, null until one is made. Accounts marks an account server.
 /// </summary>
 public sealed record SavedLogin(string Server, string User, string Password, string Saved, string? Key = null,
-    bool Accounts = false)
+    bool Accounts = false, SavedKey? LoginKey = null)
 {
-    // The generated ToString would print the password and the device key.
-    public override string ToString() => $"SavedLogin {{ Server = {Server}, User = {User}, Password = <redacted>, Key = <redacted> }}";
+    // The generated ToString would print the password, the device key and the login key.
+    public override string ToString() =>
+        $"SavedLogin {{ Server = {Server}, User = {User}, Password = <redacted>, Key = <redacted>, LoginKey = <redacted> }}";
+
+    /// <summary>True when the entry logs in without typing: it holds a login key or a text from v0.1.0.</summary>
+    public bool HasSavedLogin => LoginKey != null || Password.Length > 0;
 }
 
 /// <summary>
-/// The client's remembered logins, kept in MpSavedLogins.xml. The file never leaves the computer. Passwords and device
-/// keys are stored through <see cref="SavedSecret"/>: encrypted when a protector is given, tagged plain text otherwise.
+/// The client's remembered logins, kept in MpSavedLogins.xml. The file never leaves the computer. Login keys, the
+/// passwords v0.1.0 saved and device keys are stored through <see cref="SavedSecret"/>: encrypted when a protector is
+/// given, tagged plain text otherwise.
 /// </summary>
 public sealed class SavedLoginStore
 {
@@ -28,10 +35,13 @@ public sealed class SavedLoginStore
     public const string BadSuffix = ".bad";
     public const int MaxEntries = 64;
 
-    /// <summary>Version 1 stored passwords and keys as they are. Version 2 stores them as tagged values.</summary>
-    public const string FileVersion = "2";
+    /// <summary>
+    /// Version 1 stored passwords and keys as they are. Version 2 stores them as tagged values. Version 3 adds the
+    /// login key (attribute loginKey, a tagged value); its password attribute holds only a text a version 2 file had.
+    /// </summary>
+    public const string FileVersion = "3";
 
-    /// <summary>What writeFailed receives when a password or key could not be encrypted and was left out.</summary>
+    /// <summary>What writeFailed receives when a login key, password or key could not be encrypted and was left out.</summary>
     public const string NotProtectedReport = "SecretNotEncrypted";
 
     private readonly string path;
@@ -61,7 +71,8 @@ public sealed class SavedLoginStore
     }
 
     public int Count => entries.Count;
-    public int PasswordCount => entries.Count(e => e.Password.Length > 0);
+    /// <summary>The entries that log in without typing: a login key or a text from v0.1.0.</summary>
+    public int PasswordCount => entries.Count(e => e.HasSavedLogin);
     public IReadOnlyList<SavedLogin> Entries => entries.ToArray();
 
     public SavedLogin? Find(string server, string user)
@@ -89,16 +100,20 @@ public sealed class SavedLoginStore
         return Commit(next);
     }
 
-    /// <summary>Blanks the password and keeps the key and the mark.</summary>
+    /// <summary>Blanks the login key and the password text, and keeps the device key and the mark.</summary>
     public bool ForgetPassword(string server, string user)
     {
         var entry = Find(server, user);
         if (entry == null) return false;
-        var next = entries.Select(e => e == entry ? e with { Password = "" } : e).ToList();
+        var next = entries.Select(e => ReferenceEquals(e, entry) ? Forgotten(e) : e).ToList();
         return Commit(next);
     }
 
-    /// <summary>Blanks every password and deletes the file an unreadable store was moved to.</summary>
+    private static SavedLogin Forgotten(SavedLogin e) => e with { Password = "", LoginKey = null };
+
+    /// <summary>
+    /// Blanks every login key and password text, and deletes the file an unreadable store was moved to.
+    /// </summary>
     public bool ForgetAllPasswords()
     {
         try
@@ -111,7 +126,7 @@ public sealed class SavedLoginStore
             // The passwords in the file itself are still blanked below.
         }
 
-        return Commit(entries.Select(e => e with { Password = "" }).ToList());
+        return Commit(entries.Select(Forgotten).ToList());
     }
 
     private bool Commit(List<SavedLogin> next)
@@ -122,16 +137,19 @@ public sealed class SavedLoginStore
             var root = new XElement("savedLogins", new XAttribute("version", FileVersion));
             foreach (var e in next)
             {
-                // A value the protector cannot encrypt is not stored: it reads back as no saved password or no key.
+                // A value the protector cannot encrypt is not stored: it reads back as no saved login or no key.
                 var password = SavedSecret.Encode(e.Password, protector);
                 var key = e.Key == null ? null : SavedSecret.Encode(e.Key, protector);
-                if (password == null || (e.Key != null && key == null)) notProtected = true;
+                var loginKey = e.LoginKey == null ? null : SavedSecret.Encode(e.LoginKey.Format(), protector);
+                if (password == null || (e.Key != null && key == null) || (e.LoginKey != null && loginKey == null))
+                    notProtected = true;
                 var el = new XElement("login",
                     new XAttribute("server", e.Server),
                     new XAttribute("user", e.User),
                     new XAttribute("saved", e.Saved),
                     new XAttribute("password", password ?? ""));
                 if (!string.IsNullOrEmpty(key)) el.Add(new XAttribute("key", key));
+                if (!string.IsNullOrEmpty(loginKey)) el.Add(new XAttribute("loginKey", loginKey));
                 if (e.Accounts) el.Add(new XAttribute("accounts", "1"));
                 root.Add(el);
             }
@@ -172,8 +190,9 @@ public sealed class SavedLoginStore
             var legacy = version == null || version == "1";
             var holdsSecret = false;
 
-            // A version 1 value is the text itself. A version 2 value that cannot be read (another user, another PC)
-            // is no saved password, or no key.
+            // A version 1 value is the text itself. A later value that cannot be read (another user, another PC) is
+            // no saved login, or no key. A version 2 password is a text v0.1.0 saved; it stays until the next accepted
+            // login replaces it with the login key.
             string? Read(XElement el, string name)
             {
                 var stored = (string?)el.Attribute(name);
@@ -194,12 +213,15 @@ public sealed class SavedLoginStore
                 if (string.IsNullOrEmpty(server) || string.IsNullOrEmpty(user)) continue;
                 var password = Read(el, "password") ?? "";
                 var key = el.Attribute("key") == null ? null : Read(el, "key");
+                // A login key that does not parse is no saved login; the entry stays.
+                var loginKeyText = el.Attribute("loginKey") == null ? null : Read(el, "loginKey");
+                SavedKey.TryParse(loginKeyText, out var loginKey);
                 server = server!.ToLowerInvariant();
                 user = user!.ToLowerInvariant();
                 // A later line for the same pair replaces the earlier one and counts as the newest.
                 list.RemoveAll(e => e.Server == server && e.User == user);
                 list.Add(new SavedLogin(server, user, password, (string?)el.Attribute("saved") ?? "",
-                    DeviceKey.IsValid(key) ? key : null, (string?)el.Attribute("accounts") == "1"));
+                    DeviceKey.IsValid(key) ? key : null, (string?)el.Attribute("accounts") == "1", loginKey));
             }
 
             while (list.Count > MaxEntries) list.RemoveAt(0);

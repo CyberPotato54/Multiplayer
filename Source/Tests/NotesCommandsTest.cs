@@ -497,7 +497,7 @@ public class NotesCommandsTest
             new Account("bob", "Bob", Created: "2026-11-01"),
             new Account("mallory", "Mallory", Banned: true, BanReason: "griefing", Created: "2026-11-01"),
         ]));
-        var registry = new AccountRegistry(rig.Server, rig.Dir.Path, Pbkdf2Hasher.Instance);
+        var registry = new AccountRegistry(rig.Server, rig.Dir.Path, TestServers.TestSecret);
         Assert.That(registry.LoadAtStart(), Is.Null);
         rig.Server.accounts = registry;
         var alice = Online("Alice");

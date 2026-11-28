@@ -414,7 +414,10 @@ public class FuzzFindingsTest
             });
             Assert.That(configurator.conn.State, Is.EqualTo(ConnectionStateEnum.ServerBootstrap));
 
-            var upload = new ClientBootstrapSettingsPacket(new ServerSettings { gameName = "x" });
+            var upload = new ClientBootstrapSettingsPacket(new ServerSettings
+            {
+                gameName = "x", hasPassword = true, passwordVerifier = TestLogin.Verifier("made-up phrase 1").Format()
+            });
             Send(configurator, upload); // written
             logs.Clear();
 
@@ -759,11 +762,11 @@ public class FuzzFindingsTest
         var waiters = new List<ThreadRecordingConnection>();
         for (var i = 0; i < 3; i++)
         {
-            var conn = new ThreadRecordingConnection();
+            var conn = new ThreadRecordingConnection { Capture = new List<byte[]>() };
             conn.ChangeState(ConnectionStateEnum.ServerJoining);
             var waiter = server.playerManager.OnConnected(conn);
             Send(waiter, ClientProtocolPacket.Current());
-            Send(waiter, new ClientUsernamePacket($"waiter{i}", Pw));
+            TestLogin.LogIn(waiter, conn.Capture, $"waiter{i}", Pw);
             waiters.Add(conn);
         }
         Assert.That(waiters.Select(c => c.UsernameOkThreads.Count), Has.All.Zero, "waiters accepted before the init data");
@@ -811,6 +814,7 @@ public class FuzzFindingsTest
 
         if (!bootstrap)
         {
+            TestServers.SetServerPassword(server, Pw);
             var wd = server.worldData;
             server.persistence = new StandalonePersistence(dir);
             wd.savedGame = Enumerable.Range(0, worldBytes).Select(i => (byte)i).ToArray();
@@ -834,12 +838,13 @@ public class FuzzFindingsTest
         return server.playerManager.OnConnected(conn);
     }
 
-    // Protocol and username; afterwards the player awaits Client_InitData or Client_JoinData.
+    // Protocol and login (the start, then the proof for the captured challenge, or the name alone on a server without a
+    // password); afterwards the player awaits Client_InitData or Client_JoinData.
     private static ServerPlayer Login(MultiplayerServer server, string name, string? password = Pw)
     {
         var player = Connect(server);
         Send(player, ClientProtocolPacket.Current());
-        Send(player, new ClientUsernamePacket(name, password));
+        TestLogin.LogIn(player, ((FuzzConnection)player.conn).Capture!, name, password);
         return player;
     }
 

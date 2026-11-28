@@ -245,6 +245,10 @@ public static class PlanParser
                 if (DlcChecks.CheckQuest(args) is { } questRefusal)
                     throw new PlanException(lineNo, questRefusal);
                 break;
+            case "expect-no-error":
+                if (DlcChecks.CheckNoError(args) is { } noErrorRefusal)
+                    throw new PlanException(lineNo, noErrorRefusal);
+                break;
             case "quest-clock":
                 if (DlcChecks.CheckQuestClock(args) is { } clockRefusal)
                     throw new PlanException(lineNo, clockRefusal);
@@ -253,6 +257,9 @@ public static class PlanParser
             case "wait-read":
                 if (DlcChecks.CheckRead(verb, args) is { } readRefusal)
                     throw new PlanException(lineNo, readRefusal);
+                break;
+            case "pit-collapse":
+                RequireIdOrName("pit-collapse", "gate", "a thing id", args[0], lineNo);
                 break;
             case "queue-incident":
                 if (DlcChecks.CheckQueueIncident(args) is { } queueRefusal)

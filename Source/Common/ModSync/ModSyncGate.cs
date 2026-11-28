@@ -9,7 +9,7 @@ public static class ModSyncGate
 
     public const string SyncOffText =
         "Only a standalone server of this build holds a mod list that Sync with server can match. Use Fix and " +
-        "Restart for the order and settings, or ask the host for the mods.";
+        "restart for the order and settings, or ask the host for the mods.";
 
     /// <summary>
     /// True on a standalone server that runs this fork's build. There the server holds the mod list, so a list, order,

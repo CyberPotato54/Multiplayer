@@ -11,6 +11,41 @@ namespace Multiplayer.Common;
 /// <summary>One mod of the planned list as the server serves it: its Workshop id is 0 when unknown.</summary>
 public sealed record PlannedEntry(string PackageId, string? Name, ulong WorkshopId, bool Verified);
 
+/// <summary>What a new planned mod list changes against the mods in use: counts only, no mod names.</summary>
+public readonly record struct PlannedNotice(int Added, int Removed, int Mods)
+{
+    // "4 new mods, 1 removed", else empty when only the order changed.
+    private string Counts()
+    {
+        var parts = new List<string>();
+        if (Added > 0) parts.Add($"{Added} new {(Added == 1 ? "mod" : "mods")}");
+        if (Removed > 0) parts.Add($"{Removed} removed");
+        return string.Join(", ", parts);
+    }
+
+    public string ChatLine
+    {
+        get
+        {
+            var counts = Counts();
+            if (counts.Length == 0) return "The owner planned a new mod order.";
+            var line = $"The owner planned a new mod list: {counts}.";
+            return Added > 0 ? line + " Your game offers the new mods at your next join." : line;
+        }
+    }
+
+    public string EventText
+    {
+        get
+        {
+            var counts = Counts();
+            return counts.Length == 0
+                ? "Mods: the owner planned a new mod order."
+                : $"Mods: the owner planned a new mod list ({counts}).";
+        }
+    }
+}
+
 /// <summary>
 /// The owner's planned mod list on a standalone server: modlist-planned.xml in the data folder, the Workshop ids that
 /// admins' games supplied for it in modlist-planned.ids beside it, and what a joiner gets of it. Both files come from a
@@ -21,6 +56,11 @@ public sealed class PlannedModList
     public const string IdsFileName = "modlist-planned.ids";
 
     private const string IdsHeader = "# modlist-planned.ids 1";
+
+    // A comment line of the ids file: the key of the planned list that a pin matched. Older servers skip it as a
+    // comment, so the file keeps its version.
+    private const string PinnedMarker = "# pinned ";
+
     private const int MaxListedMissing = 10;
 
     private sealed record RecordedId(string PackageId, ulong WorkshopId, bool Verified, string? Name);
@@ -33,6 +73,14 @@ public sealed class PlannedModList
     // and does not write the file, so a write never replaces ids it could not read.
     private bool idsUnread;
     private bool idsUnreadLogged;
+
+    // The key (ListKey) of the planned list that a stored pin last matched, kept in the ids file, else null.
+    private string? pinnedKey;
+
+    // The key of the planned list that players were last told about, or that stood in the file at the first read of
+    // the run (verified or not). Null before any list.
+    private string? announcedKey;
+    private bool noticeStarted;
 
     // Bootstrap with accounts off: each connection's last asked report, until that connection uploads the world or
     // leaves. Keyed by the player object, so another connection with the same or a similar name never matches.
@@ -107,6 +155,20 @@ public sealed class PlannedModList
     /// <summary>The pin holds a list, and the planned package ids equal its package ids in order, case ignored.</summary>
     public bool MatchesPin => SameIds(PinnedMods());
 
+    /// <summary>
+    /// A stored pin matched this planned list, and the pin holds another list now. The list was the world's and is
+    /// not the next one, so friends are not offered it. A changed file, mods plan clear, or a pin that matches it
+    /// again ends this. With no pin loaded (pin Off, or a new build before its re-pin) no other list replaced it, and
+    /// the list is offered as before.
+    /// </summary>
+    public bool Superseded =>
+        Present && pinnedKey != null && pinnedKey == ListKey() && PinnedMods() is { } pinned && !SameIds(pinned);
+
+    // The planned package ids in order, lower case, as a SHA-256 hex string.
+    private string ListKey() =>
+        HistoryText.Sha256Hex(Encoding.UTF8.GetBytes(string.Join("\n",
+            mods.Select(m => m.PackageId.ToLowerInvariant()))));
+
     private bool SameIds(IReadOnlyList<ClientInitDataPacket.ModData>? pinned) =>
         pinned != null && pinned.Count == mods.Count && mods.Count > 0 &&
         mods.Select(m => m.PackageId)
@@ -123,6 +185,12 @@ public sealed class PlannedModList
     /// succeeds drops the ids of package ids the file no longer lists.
     /// </summary>
     public void Load()
+    {
+        ReadFiles();
+        Announce();
+    }
+
+    private void ReadFiles()
     {
         var hadList = Present;
         LoadIds();
@@ -168,7 +236,11 @@ public sealed class PlannedModList
         var dropped = ids.Keys.Where(k => !listed.Contains(k)).ToList();
         foreach (var key in dropped)
             ids.Remove(key);
-        if (dropped.Count > 0) WriteIds();
+
+        // A changed file is a new plan: the match of an earlier pin no longer counts for it.
+        var newPlan = pinnedKey != null && pinnedKey != ListKey();
+        if (newPlan) pinnedKey = null;
+        if (dropped.Count > 0 || newPlan) WriteIds();
 
         ServerLog.Log($"Mods: read {name}: {mods.Count} mods, {Entries.Count(e => e.WorkshopId != 0)} with a " +
                       "Workshop id.");
@@ -186,9 +258,10 @@ public sealed class PlannedModList
     // or cannot be read, the ids in memory stay and the file is not written until a later read succeeds.
     private void LoadIds()
     {
-        if (ReadIds() is { } read)
+        if (ReadIds(out var readKey) is { } read)
         {
             ids = read;
+            pinnedKey = readKey;
             idsUnread = false;
         }
         else
@@ -199,10 +272,11 @@ public sealed class PlannedModList
     }
 
     // The ids file: its header line, then one line per id: package id, Workshop id, v (verified) or u, and the name.
-    // Lines starting with # are comments. A line the server cannot read is skipped and counted. Null when the file
-    // exists and was not read.
-    private Dictionary<string, RecordedId>? ReadIds()
+    // Lines starting with # are comments; the "# pinned <key>" comment gives the key of the planned list a pin matched.
+    // A line the server cannot read is skipped and counted. Null when the file exists and was not read.
+    private Dictionary<string, RecordedId>? ReadIds(out string? readKey)
     {
+        readKey = null;
         var read = NewIds();
         string text;
         try
@@ -223,10 +297,19 @@ public sealed class PlannedModList
             return null;
         }
 
+        if (OtherVersion(text) is { } version)
+        {
+            ServerLog.Log($"Mods: {IdsFileName} is version {HistoryText.Clean(version, 16)}, which this server does " +
+                          "not read. The server keeps the Workshop ids it read before.");
+            return null;
+        }
+
         var bad = 0;
         foreach (var raw in text.TrimStart((char)0xFEFF).Split('\n'))
         {
             var line = raw.TrimEnd('\r');
+            if (line.StartsWith(PinnedMarker, StringComparison.Ordinal))
+                readKey = line.Substring(PinnedMarker.Length).Trim();
             if (line.Trim().Length == 0 || line.StartsWith("#", StringComparison.Ordinal)) continue;
             if (ParseIdLine(line) is { } recorded)
                 read[recorded.PackageId] = recorded;
@@ -234,9 +317,23 @@ public sealed class PlannedModList
                 bad++;
         }
 
-        if (bad > 0)
+        if (bad == 1)
+            ServerLog.Log($"Mods: {IdsFileName} has 1 line the server cannot read. It is skipped.");
+        else if (bad > 1)
             ServerLog.Log($"Mods: {IdsFileName} has {bad} lines the server cannot read. They are skipped.");
         return read;
+    }
+
+    // The version that the file's header names when it is not this server's, else null. A file without the header, as
+    // a hand edit may leave it, is read as this version. The header is the first line that is not empty.
+    private static string? OtherVersion(string text)
+    {
+        const string prefix = "# modlist-planned.ids";
+        var first = text.TrimStart((char)0xFEFF).Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0);
+        if (first == null || !first.StartsWith(prefix + " ", StringComparison.Ordinal)) return null;
+
+        var version = first.Substring(prefix.Length).Trim();
+        return version == IdsHeader.Substring(prefix.Length).Trim() ? null : version;
     }
 
     private static RecordedId? ParseIdLine(string line)
@@ -291,6 +388,7 @@ public sealed class PlannedModList
         }
 
         var sb = new StringBuilder(IdsHeader).Append('\n');
+        if (pinnedKey != null) sb.Append(PinnedMarker).Append(pinnedKey).Append('\n');
         foreach (var id in ids.Values.OrderBy(r => r.PackageId, StringComparer.OrdinalIgnoreCase))
             sb.Append(id.PackageId).Append('\t')
                 .Append(id.WorkshopId.ToString(CultureInfo.InvariantCulture)).Append('\t')
@@ -312,6 +410,7 @@ public sealed class PlannedModList
     {
         mods = Array.Empty<PlannedMod>();
         ids.Clear();
+        pinnedKey = null;
         Refusal = null;
 
         var planGone = TryDelete(FilePath, PlannedModListFile.FileName);
@@ -351,7 +450,7 @@ public sealed class PlannedModList
     /// </summary>
     public ServerPlannedModListPacket? PacketFor(ServerPlayer joiner)
     {
-        if (!Present) return null;
+        if (!Present || Superseded) return null;
 
         var entries = Entries;
         var withId = entries.Where(e => e.WorkshopId != 0).ToList();
@@ -432,11 +531,30 @@ public sealed class PlannedModList
     /// <summary>The player left: a report held for them is dropped.</summary>
     public void Forget(ServerPlayer player) => held.Remove(player);
 
-    /// <summary>The pin stored a list: a line in the log when it equals the planned list.</summary>
+    /// <summary>
+    /// The pin stored a list. When it equals the planned list, a line in the log, and the ids file keeps the planned
+    /// list's key. When it differs from a planned list that an earlier pin matched, a line in the log: friends are no
+    /// longer offered that list (Superseded).
+    /// </summary>
     public void OnPinned(IReadOnlyList<ClientInitDataPacket.ModData> pinned)
     {
         if (SameIds(pinned))
+        {
             ServerLog.Log($"Mods: the pinned list matches the planned list in {PlannedModListFile.FileName}.");
+            var key = ListKey();
+            if (pinnedKey == key) return;
+            pinnedKey = key;
+            WriteIds();
+            Announce();
+            return;
+        }
+
+        if (Present && pinnedKey != null && pinnedKey == ListKey())
+            ServerLog.Log($"Mods: the pinned list no longer matches the planned list in {PlannedModListFile.FileName}, " +
+                          "which an earlier pin matched, so friends are not offered it. Change the file, remove it " +
+                          $"with mods plan clear, or offer it again by deleting the line that starts with {PinnedMarker}" +
+                          $"in {IdsFileName} and running mods plan reload.");
+        Announce();
     }
 
     /// <summary>
@@ -507,6 +625,7 @@ public sealed class PlannedModList
 
         if (changed) WriteIds();
         ServerLog.Log($"Mods: {who}'s game gave Workshop ids for {resolved} of {planned.Count} planned mods.");
+        Announce();
     }
 
     // The name of the copy that gave the id: an active one first.
@@ -526,7 +645,9 @@ public sealed class PlannedModList
         var lines = new List<string>
         {
             $"Planned list: {entries.Count} mods, {entries.Count(e => e.WorkshopId != 0)} with a Workshop id. " +
-            (MatchesPin ? "It matches the pinned list." : "It is the next list.")
+            (MatchesPin ? "It matches the pinned list."
+                : Superseded ? "An earlier pin matched it, so friends are not offered it."
+                : "It is the next list.")
         };
 
         // Every joiner runs the Multiplayer mod already, so its id is never missing.
@@ -550,6 +671,75 @@ public sealed class PlannedModList
                       "download the list yet. An admin's join replaces them.");
 
         return lines;
+    }
+
+    // --- Notice ---
+
+    /// <summary>
+    /// The notice for a planned list that players have not been told about, else null. A list counts when friends are
+    /// offered it with a download (the rule of PacketFor for a friend): present, not superseded, not the pinned list,
+    /// and every Workshop id verified. The first call of a run only records the list that stands in the file, verified
+    /// or not. Bootstrap mode gives no notice.
+    /// </summary>
+    internal PlannedNotice? TakeNotice()
+    {
+        if (!noticeStarted)
+        {
+            noticeStarted = true;
+            announcedKey = Present ? ListKey() : null;
+            return null;
+        }
+
+        if (server.BootstrapMode || !Present || Superseded || MatchesPin) return null;
+        var withId = Entries.Where(e => e.WorkshopId != 0).ToList();
+        if (withId.Count == 0 || !withId.All(e => e.Verified)) return null;
+
+        var key = ListKey();
+        if (key == announcedKey) return null;
+        announcedKey = key;
+
+        var planned = new HashSet<string>(mods.Select(m => m.PackageId), StringComparer.OrdinalIgnoreCase);
+        var inUse = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in InUseMods())
+            if (m.packageIdNonUnique != null) inUse.Add(m.packageIdNonUnique);
+        return new PlannedNotice(planned.Count(id => !inUse.Contains(id)), inUse.Count(id => !planned.Contains(id)),
+            mods.Count);
+    }
+
+    // Tells every playing player and the webhook about a new planned list, once.
+    private void Announce()
+    {
+        try
+        {
+            if (TakeNotice() is not { } notice) return;
+
+            ServerLog.Log($"Mods: told the players about a new planned mod list ({notice.Added} new, " +
+                          $"{notice.Removed} removed).");
+            server.SendChat(notice.ChatLine);
+            server.events.Raise("mods.planned", notice.EventText, data: new Dictionary<string, string>
+            {
+                ["added"] = notice.Added.ToString(CultureInfo.InvariantCulture),
+                ["removed"] = notice.Removed.ToString(CultureInfo.InvariantCulture),
+                ["mods"] = notice.Mods.ToString(CultureInfo.InvariantCulture)
+            });
+        }
+        catch (Exception e)
+        {
+            ServerLog.Error($"Mods: could not tell the players about the planned mod list: {e.GetType().Name}.");
+        }
+    }
+
+    // The mods in use by the world, none before the server holds them.
+    private IEnumerable<ClientInitDataPacket.ModData> InUseMods()
+    {
+        try
+        {
+            return server.InitData?.Mods ?? new List<ClientInitDataPacket.ModData>();
+        }
+        catch (Exception)
+        {
+            return new List<ClientInitDataPacket.ModData>();
+        }
     }
 
     // --- Helpers ---

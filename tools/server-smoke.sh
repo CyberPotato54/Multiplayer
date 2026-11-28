@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Headless smoke test for the dedicated server.
 #
-# Usage: [SMOKE_CHECKS="1 2 3 ... 50"] tools/server-smoke.sh <directory containing Server.dll>
+# Usage: [SMOKE_CHECKS="1 2 3 ... 51 53 54"] tools/server-smoke.sh <directory containing Server.dll>
 #
 # With no settings.toml the server starts in bootstrap mode and idles until a
 # client connects. The checks below prove that it survives without a terminal,
@@ -69,6 +69,21 @@
 # Check 50 makes Saved/world_cmds.dat unwritable (a directory stands in its place) and expects the stop's
 # command log save to fail with the log line `Event commandlog.failed:` and the command log error line.
 #
+# Check 51 runs --server-password on a password from standard input and starts the server with the verifier line, with a
+# plain password, and with both keys.
+#
+# Check 52 (T6a) starts the server on a folder whose line.txt names the other game line and expects exit code 1, the
+# refusal line that names that line and the folder unchanged (no probe file either). Without Source/Common/GameLine.cs
+# beside this script it is skipped.
+#
+# Check 53 starts a server on a seeded Saved/ with pin Off and no accounts and expects, in order, the line
+# `Event server.started: The server started on build ` and, within 5 seconds, `Event server.ready: Build `, each once.
+# It also expects that the bootstrap server of check 1 logged server.started and no server.ready.
+#
+# Check 54 starts a server with a [webhook] url and expects that `--ctl status` prints the four lines only, that
+# `--ctl status full` adds the line that starts with `Build ` and the `Webhook:` line with the host, and that
+# `--ctl status --json` prints one line that holds `"build"` and the host and nothing of the url's path.
+#
 # Check 4 also fails when the install directory holds status.json or run, the files that the control channel and the
 # status writer leave when a run uses the install directory as its data directory.
 
@@ -76,18 +91,18 @@
 # line. No check calls it today; it stays for later checks.
 #
 # SMOKE_PROTOCOL is the protocol number check 30 expects in the build line of the server log. When it is unset the
-# check reads the number from Source/Common/Version.cs beside this script; a run that copies the script elsewhere
-# (tools/server-smoke-nonroot.sh) sets it.
+# check computes it with tools/protocol.sh beside this script (GameLine.ProtocolOffset plus the fork number in
+# Source/Common/Version.cs); a run that copies the script elsewhere (tools/server-smoke-nonroot.sh) sets it.
 #
 # SMOKE_CHECKS is an optional space-separated list of check numbers to assert
-# (default: every check, 1 to 50; an unknown token is an error). The server of checks 1
+# (default: every check, 1 to 54; an unknown token is an error). The server of checks 1
 # to 3 is started either way. When check 3 is not selected the server is still
 # stopped at the end, without asserting its exit code.
 set -euo pipefail
 
-usage='usage: [SMOKE_CHECKS="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50"] server-smoke.sh <directory containing Server.dll>'
+usage='usage: [SMOKE_CHECKS="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54"] server-smoke.sh <directory containing Server.dll>'
 dir="${1:?$usage}"
-all_checks="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50"
+all_checks="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54"
 for token in ${SMOKE_CHECKS:-$all_checks}; do
   case " $all_checks " in
     *" $token "*) ;;
@@ -126,7 +141,15 @@ pass() { echo "ok   (check $1): $2"; }
 new_tmp() {
   tmp="$(mktemp -d)"
   tmpdirs+=("$tmp")
+  mark_line "$tmp"
 }
+
+# A server of the 1.6 line marks a new data directory with line.txt and refuses a folder of the 1.7 line (T6a), so
+# every directory a check makes is marked for the line of the build under test, as a server marks a new folder at its
+# first start. ServerDataLineTest covers the marker itself. Without Source/Common/GameLine.cs beside this script (a
+# copy run elsewhere) nothing is written.
+smoke_line="$(sed -n 's/^[[:space:]]*public const string Name = "\([0-9.]*\)";.*/\1/p' "$(dirname "$0")/../Source/Common/GameLine.cs" 2>/dev/null || true)"
+mark_line() { [ -z "$smoke_line" ] || printf '%s\n' "$smoke_line" > "$1/line.txt"; }
 
 # CPU time (utime + stime) of a process in clock ticks. The command name in
 # /proc/PID/stat can contain spaces, so cut everything up to the last ")".
@@ -266,7 +289,7 @@ p1_stop() {
 }
 
 # Check 1: the server starts with no terminal and keeps running.
-new_tmp; data="$tmp"
+new_tmp; data="$tmp"; data1="$data"
 env $clean_env MP_SERVER_DATA="$data" dotnet "$dll" < /dev/null > "$data/server.log" 2>&1 &
 pid=$!
 ticks0=0
@@ -516,7 +539,7 @@ if selected 10; then
   # The image's environment, and the HOME Docker sets from the image's passwd entry for the server's user.
   hardened_env=(env -u MP_RESTORE MP_REQUIRE_SETTINGS=1 DOTNET_EnableDiagnostics=0 HOME=/nonexistent MP_CTL_SOCKET=/tmp/rimworld-mp/ctl.sock)
 
-  data10="$(mktemp -d -p /dev/shm)"; tmpdirs+=("$data10")
+  data10="$(mktemp -d -p /dev/shm)"; tmpdirs+=("$data10"); mark_line "$data10"
   tmp10="$(mktemp -d -p /dev/shm)"; tmpdirs+=("$tmp10")
   logs10="$(mktemp -d -p /dev/shm)"; tmpdirs+=("$logs10")
   seed_saved "$data10" '\000\000\000\000'
@@ -990,8 +1013,8 @@ if selected 30; then
   [ "$(stat -c %a "$d/run/ctl.sock")" = 600 ] || fail 30 "the socket is not mode 600"
   [ "$(stat -c %a "$d/run")" = 700 ] || fail 30 "the socket directory is not mode 700"
   proto="${SMOKE_PROTOCOL:-}"
-  [ -n "$proto" ] || proto=$(sed -n 's/.*public const int Protocol = \([0-9][0-9]*\);.*/\1/p' "$(dirname "$0")/../Source/Common/Version.cs" 2>/dev/null || true)
-  [ -n "$proto" ] || fail 30 "cannot read the protocol number from Source/Common/Version.cs"
+  [ -n "$proto" ] || proto=$(bash "$(dirname "$0")/protocol.sh" "$(dirname "$0")/.." 2>/dev/null || true)
+  [ -n "$proto" ] || fail 30 "cannot compute the protocol number with tools/protocol.sh"
   grep -qF ", protocol $proto. Clients with sameBuildOnly join with this build only." "$d/server.log" || fail 30 "the log lacks the build line"
   c_term || fail 30 "the server was still running 5 seconds after SIGTERM"
   [ "$c_code" -eq 0 ] || fail 30 "the server exited with code $c_code after SIGTERM (expected 0)"
@@ -1121,7 +1144,7 @@ if selected 37; then
   seed_saved "$d" '\000\000\000\000'
   printf '[webhook]\nurl = "http://127.0.0.1:9/hook/SMOKESECRET"\n' >> "$d/settings.toml"
   c_start "$d" server.log '' 'Control channel listening on ' || { cat "$d/server.log" >&2; fail 37 "the control channel did not open within 30 seconds"; }
-  wait_for_line "$d/server.log" 'Webhook: json notifications to 127.0.0.1 for 12 event kinds.' 10 \
+  wait_for_line "$d/server.log" 'Webhook: json notifications to 127.0.0.1 for 13 event kinds.' 10 \
     || { cat "$d/server.log" >&2; fail 37 "the log lacks the webhook line"; }
   ctl "$d" --ctl webhook status
   { [ "$ctl_code" -eq 0 ] && grep -qF 'to 127.0.0.1' <<< "$ctl_out"; } \
@@ -1343,6 +1366,117 @@ if selected 50; then
   grep -qF 'Failed to save the command log (stop)' "$d50/server.log"     || p1_bad 50 "$d50" "the log does not hold the command log error line"
   ! grep -qF 'Event commandlog.recovered' "$d50/server.log" || p1_bad 50 "$d50" "a recovered event came with no good save"
   pass 50 "a failing command log save raised commandlog.failed once"
+fi
+
+# Check 51: --server-password prints a passwordVerifier line from a password on standard input and never touches the data
+# directory. A start with that line logs no plain text line, a start with a plain password logs it, and a start with both
+# keys exits 1 with the refusal. No log holds either password.
+if selected 51; then
+  new_tmp; d51="$tmp"
+  nodata51="$d51/no-such-data"
+  code=0
+  line51="$(printf 'smoke-verifier-phrase\n' | env $clean_env MP_SERVER_DATA="$nodata51" timeout 60 dotnet "$dll" --server-password 2>"$d51/command.err")" || code=$?
+  [ "$code" -eq 0 ] || { cat "$d51/command.err" >&2; fail 51 "--server-password exited with code $code (expected 0)"; }
+  case "$line51" in
+    'passwordVerifier = "scram-sha256$300000$'*) ;;
+    *) fail 51 "--server-password did not print a passwordVerifier line" ;;
+  esac
+  [ ! -e "$nodata51" ] || fail 51 "--server-password created the data directory"
+
+  new_tmp; a51="$tmp"
+  seed_saved "$a51" '\000\000\000\000'
+  printf 'hasPassword = true\n%s\n' "$line51" >> "$a51/settings.toml"
+  run_bg "$a51" "$a51/server.log"
+  wait_started 51 "$a51/server.log"
+  stop_bg 51
+  ! grep -qF 'holds the server password in plain text' "$a51/server.log" || { cat "$a51/server.log" >&2; fail 51 "a verifier start logged the plain text line"; }
+
+  new_tmp; b51="$tmp"
+  seed_saved "$b51" '\000\000\000\000'
+  printf 'hasPassword = true\npassword = "smoke-plain-phrase"\n' >> "$b51/settings.toml"
+  run_bg "$b51" "$b51/server.log"
+  wait_started 51 "$b51/server.log"
+  stop_bg 51
+  grep -qF 'holds the server password in plain text' "$b51/server.log" || { cat "$b51/server.log" >&2; fail 51 "a plain password start did not log the plain text line"; }
+
+  new_tmp; c51="$tmp"
+  seed_saved "$c51" '\000\000\000\000'
+  printf 'hasPassword = true\npassword = "smoke-plain-phrase"\n%s\n' "$line51" >> "$c51/settings.toml"
+  p1_run_exit "$c51"
+  [ "$code" -ne 124 ] || fail 51 "the server was still running 30 seconds after starting with both keys"
+  [ "$code" -eq 1 ] || p1_bad 51 "$c51" "the server exited with code $code (expected 1)"
+  grep -qF 'settings.toml, passwordVerifier: password and passwordVerifier are both set' "$c51/server.log" ||
+    p1_bad 51 "$c51" "the log does not hold the refusal line"
+
+  ! grep -rqF -e 'smoke-verifier-phrase' -e 'smoke-plain-phrase' "$d51" "$a51" "$b51" "$c51" --include=server.log --include=command.err ||
+    fail 51 "a log holds one of the passwords"
+  pass 51 "--server-password printed a verifier; the verifier start, the plain start and the both-keys refusal behaved and no log holds a password"
+fi
+
+# Check 52 (T6a): a folder of the other game line is refused before the server writes into it. The folder is made with
+# mktemp so that it carries only the line.txt of the other line (new_tmp would mark it for this line). Without GameLine.cs
+# there is no line to name.
+if selected 52; then
+  if [ -z "$smoke_line" ]; then
+    pass 52 "skipped: no Source/Common/GameLine.cs beside this script"
+  else
+    if [ "$smoke_line" = "1.6" ]; then other52="1.7"; else other52="1.6"; fi
+    new_tmp; logs52="$tmp"
+    d52="$(mktemp -d)"; tmpdirs+=("$d52")
+    seed_saved "$d52" '\000\000\000\000'
+    printf 'version = 1\n' > "$d52/players.toml"
+    printf '%s\n' "$other52" > "$d52/line.txt"
+    tree52() { (cd "$1" && find . -printf '%y %p %s %T@ %m\n' | LC_ALL=C sort && find . -type f -exec sha256sum {} + | LC_ALL=C sort); }
+    before52="$(tree52 "$d52")"
+    code=0
+    env $clean_env MP_SERVER_DATA="$d52" timeout 10 dotnet "$dll" < /dev/null > "$logs52/refused.log" 2>&1 || code=$?
+    [ "$code" -ne 124 ] || fail 52 "the server was still running 10 seconds after starting on a RimWorld $other52 folder"
+    [ "$code" -eq 1 ] || { cat "$logs52/refused.log" >&2; fail 52 "the server exited with code $code on a RimWorld $other52 folder (expected 1)"; }
+    grep -qF "holds the data of a RimWorld $other52 server" "$logs52/refused.log" \
+      || { cat "$logs52/refused.log" >&2; fail 52 "the log does not hold the refusal of a RimWorld $other52 folder"; }
+    [ "$(tree52 "$d52")" = "$before52" ] || fail 52 "the refused start changed the RimWorld $other52 folder"
+    pass 52 "a RimWorld $other52 folder was refused unchanged, with the refusal line in the log"
+  fi
+fi
+
+# Check 53: server.started names the build and server.ready follows once, as friends can join (pin Off, no accounts).
+# The bootstrap server of check 1 raises server.started and never server.ready.
+if selected 53; then
+  new_tmp; d53="$tmp"
+  seed_saved "$d53" '    '
+  run_bg "$d53" "$d53/server.log"
+  wait_started 53 "$d53/server.log"
+  wait_for_line "$d53/server.log" 'Event server.ready: Build ' 5 || { cat "$d53/server.log" >&2; fail 53 "no server.ready event within 5 seconds of server.started"; }
+  stop_bg 53
+  [ "$(grep -c '^Event server.started: The server started on build ' "$d53/server.log")" = 1 ] || { cat "$d53/server.log" >&2; fail 53 "the log does not hold exactly one server.started event with the build"; }
+  [ "$(grep -c '^Event server.ready: Build .* is ready. Friends can join.$' "$d53/server.log")" = 1 ] || { cat "$d53/server.log" >&2; fail 53 "the log does not hold exactly one server.ready event"; }
+  [ "$(grep -n '^Event server.started:' "$d53/server.log" | head -n 1 | cut -d: -f1)" -lt "$(grep -n '^Event server.ready:' "$d53/server.log" | head -n 1 | cut -d: -f1)" ] || fail 53 "server.ready came before server.started"
+  grep -q '^Event server.started: The server started on build ' "$data1/server.log" || { cat "$data1/server.log" >&2; fail 53 "the bootstrap server of check 1 logged no server.started event"; }
+  ! grep -q '^Event server.ready:' "$data1/server.log" || { cat "$data1/server.log" >&2; fail 53 "the bootstrap server of check 1 logged a server.ready event"; }
+  pass 53 "server.started named the build and server.ready followed once; the bootstrap server raised no ready"
+fi
+
+# Check 54: status keeps its four lines, status full adds the host block and status --json prints one line, all with the
+# webhook's host and never its url.
+if selected 54; then
+  new_tmp; d="$tmp"
+  seed_saved "$d" '\000\000\000\000'
+  printf '[webhook]\nurl = "http://127.0.0.1:9/hook/SMOKESECRET"\n' >> "$d/settings.toml"
+  c_start "$d" server.log '' 'Control channel listening on ' || { cat "$d/server.log" >&2; fail 54 "the control channel did not open within 30 seconds"; }
+  ctl "$d" --ctl status
+  { [ "$ctl_code" -eq 0 ] && [ "$(wc -l <<< "$ctl_out")" -eq 4 ] && ! grep -q '^Build ' <<< "$ctl_out"; } \
+    || fail 54 "--ctl status gave code $ctl_code and not the four lines: $ctl_out"
+  ctl "$d" --ctl status full
+  { [ "$ctl_code" -eq 0 ] && grep -q '^Build .*, protocol [0-9]*\.' <<< "$ctl_out" && grep -qF 'Webhook: 127.0.0.1, last ' <<< "$ctl_out"; } \
+    || fail 54 "--ctl status full gave code $ctl_code and lacks the Build line or the Webhook line: $ctl_out"
+  ! grep -q -e SMOKESECRET -e '/hook/' <<< "$ctl_out" || fail 54 "status full holds the webhook url"
+  ctl "$d" --ctl status --json
+  { [ "$ctl_code" -eq 0 ] && [ "$(wc -l <<< "$ctl_out")" -eq 1 ] && grep -qF '"build"' <<< "$ctl_out" && grep -qF '127.0.0.1' <<< "$ctl_out"; } \
+    || fail 54 "--ctl status --json gave code $ctl_code and not one line with the build and the host: $ctl_out"
+  ! grep -q -e SMOKESECRET -e '/hook/' <<< "$ctl_out" || fail 54 "status --json holds the webhook url"
+  c_term || fail 54 "the server was still running 5 seconds after SIGTERM"
+  [ "$c_code" -eq 0 ] || fail 54 "the server exited with code $c_code after SIGTERM (expected 0)"
+  pass 54 "status kept its four lines, status full added the Build and Webhook lines and status --json named the host without the url"
 fi
 
 echo "server smoke test passed"

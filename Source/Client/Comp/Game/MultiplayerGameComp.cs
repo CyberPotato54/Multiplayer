@@ -25,11 +25,17 @@ namespace Multiplayer.Client.Comp
 
         public string idBlockBase64;
 
-        // Which rule the saved incident queues' map fire ticks follow. 0 is a save from before the own map tick rule
-        // (protocol 5708 and earlier), whose fire ticks may count on another clock; the load moves them once
-        // (IncidentQueueOldSaveClocks). A new game starts on the current rule.
-        public const int IncidentQueueClocksNow = 1;
+        // Which rules the saved incident queues follow. 0 is a save from before the own map tick rule (protocol 5708
+        // and earlier), whose map fire ticks may count on another clock. 1 is a save of 0.1.0 (protocol 5709): its
+        // spectator's queue may hold colony map entries that never ran, and a held map's harbinger checks may have
+        // piled up. 2 routes those entries to the map's owner and drops piled-up ones. The load brings an older save
+        // up once (IncidentQueueOldSaveClocks). A new game starts on the current rules.
+        public const int IncidentQueueClocksNow = 2;
         public int incidentQueueClocks = IncidentQueueClocksNow;
+
+        // The harbinger picker's turn (HarbingerTreeColony): the index in the colony roster after the last pick.
+        // Saved, so a join point continues the turn.
+        public int incidentRouteCursor;
 
         public bool IsLowestWins => timeControl == TimeControl.LowestWins;
 
@@ -47,6 +53,7 @@ namespace Multiplayer.Client.Comp
             Scribe_Values.Look(ref unsafeActionsAllowed, "unsafeActionsAllowed");
             Scribe_Values.Look(ref visitLink, "visitLink", true, true);
             Scribe_Values.Look(ref incidentQueueClocks, "incidentQueueClocks", 0, true);
+            Scribe_Values.Look(ref incidentRouteCursor, "incidentRouteCursor", 0);
 
             // Store for back-compat conversion in GameExposeComponentsPatch
             if (Scribe.mode == LoadSaveMode.LoadingVars)

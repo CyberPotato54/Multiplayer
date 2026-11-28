@@ -121,6 +121,22 @@ public static class DlcChecks
     public static string NoErrorText(int since, int now) =>
         $"{Number(now - since)} errors since the mark: {Number(since)} at the mark, {Number(now)} now";
 
+    /// <summary>The argument of `expect-no-error unknown`, which counts only the errors no known pattern covers.
+    /// </summary>
+    public const string UnknownOnly = "unknown";
+
+    /// <summary>The reason the arguments of expect-no-error are refused, or null: none, or `unknown`.</summary>
+    public static string? CheckNoError(IReadOnlyList<string> args) =>
+        args.Count == 0 || args.Count == 1 && args[0] == UnknownOnly
+            ? null
+            : $"expect-no-error: the argument must be {UnknownOnly}, got '{string.Join(" ", args)}'";
+
+    /// <summary>The text of `expect-no-error unknown`: the unknown errors since the mark, and the known ones it left
+    /// out (every error since the mark minus the unknown ones).</summary>
+    public static string NoUnknownErrorText(int since, int now, int sinceUnknown, int nowUnknown) =>
+        $"{Number(nowUnknown - sinceUnknown)} unknown errors since the mark: {Number(sinceUnknown)} at the mark, " +
+        $"{Number(nowUnknown)} now; {Number(now - since - (nowUnknown - sinceUnknown))} known errors left out";
+
     // ---- the unsafe action cancels (plan U) ----
 
     /// <summary>The line every client logs (Log.Message, Client/Guardrails/UnsafeActions.Cancel) when a cancel point
@@ -137,7 +153,8 @@ public static class DlcChecks
     /// <summary>What a read key takes as its subject.</summary>
     public enum ReadSubject
     {
-        None, Thing, Window, FactionPair, Zone, Index, QuestRoot, UnsafeId, JobDef, FactionQueue, Map,
+        None, Thing, Window, FactionPair, Zone, Index, QuestRoot, UnsafeId, JobDef, FactionQueue, Map, LetterDef,
+        MapThing, FactionLetter,
     }
 
     /// <summary>The keys of expect-read and wait-read and their subjects, in the plan's table order. The driver's
@@ -162,6 +179,12 @@ public static class DlcChecks
         new("job-count", ReadSubject.JobDef),
         new("queue", ReadSubject.FactionQueue),
         new("map-ticks", ReadSubject.Map),
+        new("history-letters", ReadSubject.LetterDef),
+        new("pit-stage", ReadSubject.Thing),
+        new("route-cursor", ReadSubject.None),
+        new("thing-count", ReadSubject.MapThing),
+        new("archive-letters", ReadSubject.FactionLetter),
+        new("growth-option", ReadSubject.Thing),
     ];
 
     /// <summary>The expected text that every read matches: the check records the value for a comparison of the two
@@ -172,6 +195,11 @@ public static class DlcChecks
     /// `*` and binds the value to $name, so a later expect-read can take `$name` as its expected text and compare two
     /// readings of one role at different timers.</summary>
     public const string BindPrefix = "*>";
+
+    /// <summary>The start of an expected text that must differ from a reading: `!text` holds when the read is not
+    /// `text`. The plan names a kept reading with it (`!$corpseCell`, which the runner substitutes before the check),
+    /// so a role's later reading must have moved off its earlier one. expect-read only.</summary>
+    public const string DiffersPrefix = "!";
 
     /// <summary>The name after `*>` in the expected text, or null when it is not a keep (`*>` alone and a bad name are
     /// refused by CheckRead).</summary>
@@ -202,8 +230,11 @@ public static class DlcChecks
             ReadSubject.QuestRoot => IsDefName(subject) ? null : "needs a quest root def name",
             ReadSubject.UnsafeId => IsUnsafeId(subject) ? null : "needs an unsafe action id",
             ReadSubject.JobDef => IsDefName(subject) ? null : "needs a job def name",
-            ReadSubject.FactionQueue => IsQueueSubject(subject) ? null : "needs <factionId> or <factionId>:<IncidentDef>",
+            ReadSubject.FactionQueue => IsQueueSubject(subject) ? null : "needs <factionId> or spectator, alone or with :<IncidentDef>",
             ReadSubject.Map => IdOrName(subject) ? null : "needs a map id",
+            ReadSubject.LetterDef => IsDefName(subject) ? null : "needs a letter def name",
+            ReadSubject.MapThing => IsIdDef(subject) ? null : "needs <mapId>:<ThingDef>",
+            ReadSubject.FactionLetter => IsIdDef(subject) ? null : "needs <factionId>:<LetterDef>",
             _ => TryCount(subject, out var n) && n >= 1 || IsName(subject) ? null : "needs a letter number of 1 or more",
         };
         if (bad != null)
@@ -214,6 +245,13 @@ public static class DlcChecks
                 return $"{verb}: {BindPrefix} is for expect-read, got '{args[2]}'";
             if (ReadBindName(args[2]) == null)
                 return $"{verb}: the name after {BindPrefix} must be a bind name, got '{args[2]}'";
+        }
+        if (args[2].StartsWith(DiffersPrefix, StringComparison.Ordinal))
+        {
+            if (verb == "wait-read")
+                return $"{verb}: {DiffersPrefix} is for expect-read, got '{args[2]}'";
+            if (args[2].Length == 1)
+                return $"{verb}: the text after {DiffersPrefix} must not be empty, got '{args[2]}'";
         }
         if (count == 4 && !IsSignal(args[3]))
             return $"{verb}: the signal must be [a-z0-9-]+, got '{args[3]}'";
@@ -227,10 +265,12 @@ public static class DlcChecks
     }
 
     /// <summary>A read holds when its text equals the expected text exactly, or the expected text is AnyValue or a keep
-    /// (`*>name`).</summary>
+    /// (`*>name`), or the expected text is `!text` and the read differs from `text`.</summary>
     public static bool ReadHolds(string expected, string read) =>
         expected == AnyValue || expected.StartsWith(BindPrefix, StringComparison.Ordinal) ||
-        string.Equals(expected, read, StringComparison.Ordinal);
+        (expected.Length > 1 && expected.StartsWith(DiffersPrefix, StringComparison.Ordinal)
+            ? !string.Equals(expected.Substring(DiffersPrefix.Length), read, StringComparison.Ordinal)
+            : string.Equals(expected, read, StringComparison.Ordinal));
 
     public static string ReadText(string key, string subject, string expected, string read) =>
         $"{key} {subject}: expected {expected}, read {read}";
@@ -246,8 +286,9 @@ public static class DlcChecks
             return $"{verb}: the map must be a map id or a $name, got '{args[0]}'";
         if (args.Count == 2)
         {
+            // A $name stands for a whole cell (a `*>name` read of thing-cell keeps one as x,z).
             var parts = args[1].Split(',');
-            if (parts.Length != 2 || !IdOrName(parts[0]) || !IdOrName(parts[1]))
+            if (!IsName(args[1]) && (parts.Length != 2 || !IdOrName(parts[0]) || !IdOrName(parts[1])))
                 return $"{verb}: the cell must be x,z, got '{args[1]}'";
         }
         return null;
@@ -316,12 +357,12 @@ public static class DlcChecks
                                     or >= '0' and <= '9' or '-' or '_'),
                 $"the name must be letters, digits, hyphens and underscores, got '{args[0]}'"),
             "order-job" => Thing(args[0], "pawn") ?? Def(args[1], "job") ?? Thing(args[2], "target"),
-            "gizmo-click" => Thing(args[0], "thing"),
+            "gizmo-click" => Thing(args[0], "thing") ?? GizmoWord(verb, args[1]),
             "dialog-option" => Def(args[0], "window type") ??
                                Need(TryCount(args[1], out _), $"the option must be an index of 0 or more, got '{args[1]}'"),
-            "expect-gizmo" => Thing(args[0], "thing") ??
-                              Need(args[2] is "enabled" or "disabled" or "absent",
-                                  $"the state must be enabled, disabled or absent, got '{args[2]}'"),
+            "expect-gizmo" => Thing(args[0], "thing") ?? GizmoWord(verb, args[1]) ??
+                              Need(args[2] is "enabled" or "disabled" or "guarded" or "absent",
+                                  $"the state must be enabled, disabled, guarded or absent, got '{args[2]}'"),
             "expect-option" => Thing(args[0], "thing") ?? Thing(args[1], "pawn") ??
                                Need(args[3] is "live" or "dead" or "absent",
                                    $"the state must be live, dead or absent, got '{args[3]}'"),
@@ -331,8 +372,78 @@ public static class DlcChecks
         };
     }
 
+    /// <summary>The gizmo word that names the thing's own targeting command instead of a label word: the one
+    /// Command_Action whose icon is the thing's ITargetingSource.UIIcon. The void monolith's Activate command is that
+    /// command (decompile Building_VoidMonolith.cs:647-665: it carries UIIcon and its action begins targeting with the
+    /// monolith). Its label is the level's activateGizmoText, so a label word cannot name it at every level. The mod
+    /// finds the same command by the same type and icon (MonolithActivation.IsActivateGizmo); the MONO-AWAKEN guard's
+    /// rule (UnsafeActions.IsActivateGizmo) adds "not disabled yet", which a read must not add, since it reads the
+    /// command after the guard.</summary>
+    public const string TargeterWord = "@targeter";
+
+    /// <summary>For each candidate icon (null for a command that is no Command_Action), whether it is the thing's
+    /// targeting icon. A thing without a targeting icon throws, so `@targeter absent` cannot pass because the icon did
+    /// not load (a batch instance) while the command is there.</summary>
+    public static List<bool> TargeterFlags<T>(T? icon, IReadOnlyList<T?> candidates, Func<T, T, bool> same)
+        where T : class
+    {
+        if (icon == null)
+            throw new InvalidOperationException(
+                $"{TargeterWord}: the thing has no targeting icon to find its command by");
+        var flags = new List<bool>();
+        foreach (var candidate in candidates)
+            flags.Add(candidate != null && same(candidate, icon));
+        return flags;
+    }
+
+    /// <summary>The unsafe action whose guard greys out the targeting command of a thing of this class, or null.
+    /// Only the void monolith has one (MONO-AWAKEN, Client/Guardrails/MonoAwakenGizmoGuard.cs).</summary>
+    public static string? GuardIdFor(string thingClass) =>
+        thingClass == "Building_VoidMonolith" ? "MONO-AWAKEN" : null;
+
+    /// <summary>Whether a disabled command's reason is the guard's own tooltip (UnsafeActionTable.TooltipOf of the
+    /// thing's guard id). Another entry's tooltip, a vanilla reason or no guard reads disabled, not guarded.</summary>
+    public static bool IsGuardReason(string? reason, string? guardTooltip) =>
+        guardTooltip != null && reason == guardTooltip;
+
+    private static string? GizmoWord(string verb, string word) =>
+        word.StartsWith("@", StringComparison.Ordinal) && word != TargeterWord
+            ? $"{verb}: the gizmo must be a label word or {TargeterWord}, got '{word}'"
+            : null;
+
     /// <summary>What the player sees of a gizmo: absent, disabled or enabled.</summary>
     public static string GizmoState(bool found, bool disabled) => !found ? "absent" : disabled ? "disabled" : "enabled";
+
+    /// <summary>As GizmoState, and guarded when the gizmo is disabled with its own guard's tooltip as its reason
+    /// (IsGuardReason; the driver tells it from vanilla's reasons and from other entries' tooltips).</summary>
+    public static string GizmoState(bool found, bool disabled, bool guarded) =>
+        found && disabled && guarded ? "guarded" : GizmoState(found, disabled);
+
+    /// <summary>Whether a read gizmo state meets the expected one. A guarded gizmo is disabled too, so `disabled`
+    /// accepts both; `guarded` accepts only a gizmo greyed out by an unsafe action guard.</summary>
+    public static bool GizmoMeets(string expected, string found) =>
+        expected == found || expected == "disabled" && found == "guarded";
+
+    /// <summary>The index of the one command the gizmo word names, or -1 with the refusal. A label word matches as
+    /// MatchOne. The targeter word takes the one command whose `targeter` entry is true (its icon is the thing's
+    /// targeting icon); the refusal then lists the labels, so an absent read shows what the thing offered.</summary>
+    public static int FindGizmo(IReadOnlyList<string> labels, IReadOnlyList<bool> targeter, string word,
+        out string? refusal)
+    {
+        if (word != TargeterWord)
+            return MatchOne(labels, word, out refusal);
+        refusal = null;
+        var found = new List<int>();
+        for (var i = 0; i < targeter.Count; i++)
+            if (targeter[i])
+                found.Add(i);
+        if (found.Count == 1)
+            return found[0];
+        refusal = found.Count == 0
+            ? $"no command carries the thing's targeting icon; labels: {string.Join(", ", labels)}"
+            : $"two commands carry the thing's targeting icon: {string.Join(", ", found.Select(i => labels[i]))}";
+        return -1;
+    }
 
     /// <summary>What the player gets from a float menu option: absent, live (it has an action and is not disabled) or
     /// dead.</summary>
@@ -378,26 +489,34 @@ public static class DlcChecks
         return null;
     }
 
-    // ---- the read key queue: <factionId> or <factionId>:<IncidentDef> ----
+    // ---- the read key queue: <factionId> or spectator, alone or with :<IncidentDef> ----
 
-    /// <summary>The subject of the read key queue: a faction id or a $name, alone or with :IncidentDef.</summary>
+    /// <summary>The queue subject that names the spectator faction's queue on the reading PC (R-INCIDENT-ROUTE).</summary>
+    public const string SpectatorQueue = "spectator";
+
+    /// <summary>The subject of the read key queue: a faction id, a $name or spectator, alone or with :IncidentDef.</summary>
     private static bool IsQueueSubject(string subject)
     {
         var colon = subject.IndexOf(':');
-        if (colon < 0)
-            return IdOrName(subject);
-        return IdOrName(subject.Substring(0, colon)) && IsDefName(subject.Substring(colon + 1));
+        var faction = colon < 0 ? subject : subject.Substring(0, colon);
+        return (IdOrName(faction) || faction == SpectatorQueue) && (colon < 0 || IsDefName(subject.Substring(colon + 1)));
     }
 
-    /// <summary>The faction id and the def (null without one) of a subject whose $names the runner has filled;
-    /// throws ArgumentException.</summary>
-    public static void ParseQueueSubject(string subject, out int factionId, out string? def)
+    /// <summary>The faction id (null for spectator) and the def (null without one) of a subject whose $names the
+    /// runner has filled; throws ArgumentException.</summary>
+    public static void ParseQueueSubject(string subject, out int? factionId, out string? def)
     {
         var colon = subject.IndexOf(':');
         var faction = colon < 0 ? subject : subject.Substring(0, colon);
         def = colon < 0 ? null : subject.Substring(colon + 1);
-        if (!TryCount(faction, out factionId) || def != null && !IsDefName(def))
-            throw new ArgumentException($"queue: the subject must be <factionId> or <factionId>:<IncidentDef>, got '{subject}'");
+        factionId = null;
+        if (def != null && !IsDefName(def))
+            throw new ArgumentException($"queue: the subject must be <factionId> or spectator, alone or with :<IncidentDef>, got '{subject}'");
+        if (faction == SpectatorQueue)
+            return;
+        if (!TryCount(faction, out var id))
+            throw new ArgumentException($"queue: the subject must be <factionId> or spectator, alone or with :<IncidentDef>, got '{subject}'");
+        factionId = id;
     }
 
     /// <summary>The read of a faction's queue. Without a def: every entry in the queue's order as
@@ -411,6 +530,25 @@ public static class DlcChecks
             return "empty";
         return string.Join(",", entries.Select(e =>
             e.Def + "@" + e.Target + "@" + Number(e.FireTick) + (e.Tried ? "@tried" : "")));
+    }
+
+    // ---- the subjects <id>:<DefName> (thing-count, archive-letters) ----
+
+    /// <summary>An id or a $name, a colon and one def name.</summary>
+    private static bool IsIdDef(string subject)
+    {
+        var colon = subject.IndexOf(':');
+        return colon > 0 && IdOrName(subject.Substring(0, colon)) && IsDefName(subject.Substring(colon + 1));
+    }
+
+    /// <summary>The id and the def of an &lt;id&gt;:&lt;DefName&gt; subject whose $name the runner has filled; throws
+    /// ArgumentException.</summary>
+    public static (int Id, string Def) ParseIdDef(string key, string subject)
+    {
+        var colon = subject.IndexOf(':');
+        if (colon <= 0 || !TryCount(subject.Substring(0, colon), out var id) || !IsDefName(subject.Substring(colon + 1)))
+            throw new ArgumentException($"{key}: the subject must be <id>:<DefName>, got '{subject}'");
+        return (id, subject.Substring(colon + 1));
     }
 
     // ---- shared ----

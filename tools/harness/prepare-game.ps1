@@ -4,27 +4,70 @@
   Makes the harness game copy: an isolated copy of the Steam RimWorld install with Harmony and Prepatcher.
 .DESCRIPTION
   Usage: pwsh -NoProfile -File tools\harness\prepare-game.ps1 [-Root <harness root>]
-         [-Steam <Steam library>\steamapps\common\RimWorld] [-DryRun] [-Force]
+         [-Steam <Steam library>\steamapps\common\RimWorld] [-Prepatcher <folder>] [-DryRun] [-Force] [-ShowSettings]
   Touches: <Root>\game\<version> (robocopy of the Steam folder without Mods), <Root>\dl (the Prepatcher download, only
-  when no other source exists) and <Root>\harness.toml (written only when missing). It prints one line per action and
-  changes nothing under -DryRun. It never starts the game and never touches the Steam folder.
+  when no other source exists) and <Root>\harness.toml (written only when missing, with -Steam as its steamGame). It
+  prints one line per action and changes nothing under -DryRun. It never starts the game and never touches the Steam
+  folder. -ShowSettings prints the root, the Steam folder and the Prepatcher folder it would use, and stops.
+  Settings: the local file tools\harness\local.conf beside this script (git ignores it; MP_HARNESS_LOCAL names another
+  file) holds key=value lines, and # starts a comment line. A value may be bare or in one pair of double or single
+  quotes. This script reads two keys:
+    root        the harness root. Order: -Root, MP_HARNESS_ROOT, root=, then rwmp-harness in the user's profile folder.
+    prepatcher  a Prepatcher folder to copy when the Workshop has none. Order: -Prepatcher, prepatcher=, then none.
+  -Steam defaults to steamGame of <Root>\harness.toml, then to Steam's own folder
+  (C:\Program Files (x86)\Steam\steamapps\common\RimWorld).
   Runtime: about 3 s for the copy (920 MB), a few more for a download.
   Exit codes: 0 done, 1 error, 4 a RimWorldWin64 process runs from under -Root.
 #>
 [CmdletBinding()]
 param(
-    [string]$Root = 'D:\rwmp-harness',
-    [string]$Steam = 'T:\SteamLibrary\steamapps\common\RimWorld',
+    [string]$Root,
+    [string]$Steam,
+    [string]$Prepatcher,
     [switch]$DryRun,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$ShowSettings
 )
 
 $ErrorActionPreference = 'Stop'
 
+$defaultSteam = 'C:\Program Files (x86)\Steam\steamapps\common\RimWorld'
+$localKeys = 'root', 'clone', 'dotnet', 'throttle', 'prepatcher'
+
+# key=value lines of the local settings file; build.sh reads the same file.
+function Read-LocalSettings([string]$path) {
+    $settings = @{}
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $settings }
+    foreach ($line in Get-Content -LiteralPath $path) {
+        if ($line -match '^\s*(#|$)') { continue }
+        if ($line -notmatch '=') { throw "${path}: '$line' is not key=value" }
+        $key, $value = $line -split '=', 2
+        $key = $key.Trim()
+        if ($localKeys -notcontains $key) { Write-Host "prepare-game: ${path}: unknown key '$key', ignored"; continue }
+        # A value may be bare or in one pair of double or single quotes.
+        $value = $value.Trim()
+        if ($value.Length -ge 2 -and ($value[0] -eq $value[-1]) -and ($value[0] -eq '"' -or $value[0] -eq "'")) {
+            $value = $value.Substring(1, $value.Length - 2)
+        }
+        $settings[$key] = $value
+    }
+    return $settings
+}
+
+# steamGame of a harness.toml, as a literal ('...') or a basic ("...") string; $null when the file or key is missing.
+function Read-SteamGame([string]$toml) {
+    if (-not (Test-Path -LiteralPath $toml -PathType Leaf)) { return $null }
+    foreach ($line in Get-Content -LiteralPath $toml) {
+        if ($line -match "^\s*steamGame\s*=\s*'([^']*)'\s*(#.*)?$") { return $Matches[1] }
+        if ($line -match '^\s*steamGame\s*=\s*"((?:[^"\\]|\\.)*)"\s*(#.*)?$') { return [regex]::Unescape($Matches[1]) }
+    }
+    return $null
+}
+
 # Kept equal to HarnessConfig.Template by Source/Tests/Harness/SetupScriptsTest.cs.
 $harnessTomlTemplate = @'
 # The folder of the Steam RimWorld install the game copy is made from.
-steamGame = 'T:\SteamLibrary\steamapps\common\RimWorld'
+steamGame = 'C:\Program Files (x86)\Steam\steamapps\common\RimWorld'
 # Most game instances one run may start at the same time.
 maxInstances = 2
 # Process priority of game and server: Idle, BelowNormal or Normal.
@@ -35,8 +78,8 @@ affinity = 0
 maxMinutes = 15
 # Local time window HH:mm-HH:mm (may cross midnight) in which windowed, mixed and longer runs may start; empty means never.
 ownerWindow = ""
-# A run refuses to start while a process with one of these names runs.
-busyProcesses = ["artemis"]
+# A run refuses to start while a process with one of these names runs, for example ["blender"]; empty means none.
+busyProcesses = []
 # Runs that may run at the same time: 1 (one at a time) or 2 (two batch-only runs); older harness builds refuse the key.
 # Multiplies the phase limits of a run (reaching playing, a window that stands) on a slower machine: 1 to 5, default 1; older harness builds refuse the key.
 '@
@@ -56,7 +99,32 @@ function Copy-ModFolder([string]$from, [string]$to) {
 }
 
 try {
+    # 0. The settings.
+    $localFile = if ($env:MP_HARNESS_LOCAL) { $env:MP_HARNESS_LOCAL } else { Join-Path $PSScriptRoot 'local.conf' }
+    $local = Read-LocalSettings $localFile
+    if (-not $Root) {
+        $Root = if ($env:MP_HARNESS_ROOT) { $env:MP_HARNESS_ROOT }
+                elseif ($local['root']) { $local['root'] }
+                else { Join-Path ([Environment]::GetFolderPath('UserProfile')) 'rwmp-harness' }
+    }
     $rootFull = [System.IO.Path]::GetFullPath($Root)
+    if (-not $Steam) {
+        $Steam = Read-SteamGame (Join-Path $rootFull 'harness.toml')
+        if (-not $Steam) { $Steam = $defaultSteam }
+    }
+    $Steam = [System.IO.Path]::GetFullPath($Steam)
+    # Only a new harness.toml stores $Steam, as a literal string; the check runs before the copy, not after it.
+    if (-not (Test-Path -LiteralPath (Join-Path $rootFull 'harness.toml')) -and $Steam.Contains("'")) {
+        throw "harness.toml cannot hold a steamGame with a ' in it: $Steam"
+    }
+    if (-not $Prepatcher -and $local['prepatcher']) { $Prepatcher = $local['prepatcher'] }
+    if ($ShowSettings) {
+        Write-Host "local=$(if (Test-Path -LiteralPath $localFile -PathType Leaf) { $localFile } else { "none ($localFile)" })"
+        Write-Host "root=$rootFull"
+        Write-Host "steam=$Steam"
+        Write-Host "prepatcher=$(if ($Prepatcher) { $Prepatcher } else { 'none' })"
+        exit 0
+    }
 
     # 1. Refuse while a game of the harness runs.
     $running = Get-Process -Name RimWorldWin64 -ErrorAction SilentlyContinue |
@@ -107,16 +175,15 @@ try {
 
     $prepatcherDest = Join-Path $dest 'Mods\Prepatcher'
     $workshopPrepatcher = Join-Path $workshop '2934420800'
-    $probePrepatcher = 'T:\rwmp-probe\RimWorld\Mods\Prepatcher'
     $sha256 = $null
     if (Test-Path $workshopPrepatcher) {
         $source = 'workshop'
         Say "mirror Prepatcher from $workshopPrepatcher into Mods\Prepatcher"
         Copy-ModFolder $workshopPrepatcher $prepatcherDest
-    } elseif (Test-Path $probePrepatcher) {
-        $source = 'probe'
-        Say "mirror Prepatcher from $probePrepatcher into Mods\Prepatcher"
-        Copy-ModFolder $probePrepatcher $prepatcherDest
+    } elseif ($Prepatcher -and (Test-Path $Prepatcher)) {
+        $source = 'local'
+        Say "mirror Prepatcher from $Prepatcher into Mods\Prepatcher"
+        Copy-ModFolder $Prepatcher $prepatcherDest
     } else {
         $source = 'download'
         Say "download Prepatcher from $prepatcherUrl into a new folder under $(Join-Path $rootFull 'dl')"
@@ -148,10 +215,14 @@ try {
     if (Test-Path $toml) {
         Say "keep $toml"
     } else {
-        Say "write $toml"
+        # The template with steamGame set to the folder this copy came from.
+        $tomlText = ($harnessTomlTemplate -split '\r?\n' | ForEach-Object {
+            if ($_.StartsWith('steamGame = ')) { "steamGame = '$Steam'" } else { $_ }
+        }) -join "`n"
+        Say "write $toml (steamGame = '$Steam')"
         if (-not $DryRun) {
             New-Item -ItemType Directory -Force -Path $rootFull | Out-Null
-            Set-Content -Path $toml -Value $harnessTomlTemplate
+            Set-Content -Path $toml -Value $tomlText
         }
     }
 

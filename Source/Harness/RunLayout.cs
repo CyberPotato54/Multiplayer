@@ -3,7 +3,34 @@ namespace Multiplayer.Harness;
 /// Where the harness keeps its files under the harness root (spec 3.14).
 public sealed class RunLayout(string root)
 {
-    public const string DefaultRoot = @"D:\rwmp-harness";
+    /// The folder in the user's profile folder that is the harness root when nothing else names one.
+    public const string DefaultFolderName = "rwmp-harness";
+
+    /// The root of last resort: rwmp-harness in the user's profile folder (%USERPROFILE% on Windows).
+    public static string DefaultRoot =>
+        DefaultRootIn(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+    /// rwmp-harness in the given profile folder. An empty profile folder throws FormatException, because a relative
+    /// root would follow the working folder.
+    public static string DefaultRootIn(string profile)
+    {
+        if (string.IsNullOrWhiteSpace(profile))
+            throw new FormatException("no harness root: give --root or set MP_HARNESS_ROOT");
+        return Path.Combine(profile, DefaultFolderName);
+    }
+
+    /// The root of a build that tools/harness/build.sh wrote: mp-harness runs from <root>\builds\<short>\harness, so
+    /// the root is three folders up. Null for any other folder, such as the test runner's or a development build's.
+    public static string? InstalledRoot(string baseDirectory)
+    {
+        var harness = new DirectoryInfo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDirectory)));
+        var builds = harness.Parent?.Parent;
+        if (!harness.Name.Equals("harness", StringComparison.OrdinalIgnoreCase)
+            || builds == null || !builds.Name.Equals("builds", StringComparison.OrdinalIgnoreCase)
+            || builds.Parent == null)
+            return null;
+        return builds.Parent.FullName;
+    }
 
     public string Root { get; } = root;
     public string ConfigPath => Path.Combine(Root, "harness.toml");

@@ -48,7 +48,7 @@ from it, which no check reads.) Test runs from one build directory can therefore
 of several hundred thousand inputs per state, one process per state in parallel:
 
 ```bash
-for st in Fresh AwaitUsername AwaitInitData AwaitJoinData Loading Playing BootstrapFresh Bootstrap; do
+for st in Fresh AwaitLoginStart AwaitLoginProof AwaitInitData AwaitJoinData Loading Playing BootstrapFresh Bootstrap; do
   MP_FUZZ_STATE=$st MP_FUZZ_COLLECT=1 MP_FUZZ_SEED=11,12,13,14,15 \
     MP_FUZZ_ITERATIONS=72000 dotnet test Source/Tests -c Release --no-build \
     --filter "FullyQualifiedName~Tests.Fuzz.PacketFuzzTest" --logger "console;verbosity=normal" > fuzz-$st.log 2>&1 &

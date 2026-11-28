@@ -349,6 +349,137 @@ public class ChatCommandManagerTest
         Assert.That(source.Messages, Does.Contain("Players: connected=2, joined=2, playing=2"));
     }
 
+    private static string[] FourLines => ["Server: running", "World: not loaded, maps=0, join point=never",
+        "Ticks: game=0, net=0, work=0", "Players: connected=0, joined=0, playing=0"];
+
+    [Test]
+    public void Status_ForAPlayer_KeepsTheFourLines()
+    {
+        var server = TestServers.Standalone();
+        server.running = true;
+        var player = AccountTestPlayers.AddPlaying(server, "guest");
+        var before = AccountTestPlayers.Conn(player).ChatMessages.Count;
+
+        server.HandleChatCommand(player, "status");
+
+        Assert.That(AccountTestPlayers.Conn(player).ChatMessages.Skip(before).Count(), Is.EqualTo(4));
+    }
+
+    [Test]
+    public void Status_ForTheConsole_KeepsTheFourLines()
+    {
+        var server = TestServers.Standalone();
+        server.running = true;
+        var source = new RecordingChatSource();
+
+        server.HandleChatCommand(source, "status");
+
+        Assert.That(source.Messages, Is.EqualTo(FourLines));
+    }
+
+    [Test]
+    public void StatusFull_ForTheConsole_AddsTheHostBlock()
+    {
+        var server = TestServers.Standalone();
+        server.running = true;
+        var source = new RecordingChatSource();
+
+        server.HandleChatCommand(source, "status full");
+
+        Assert.That(source.Messages.Take(4), Is.EqualTo(FourLines));
+        Assert.That(source.Messages[4], Does.StartWith("Build "));
+        Assert.That(source.Messages, Does.Contain("Webhook: off."));
+    }
+
+    [Test]
+    public void StatusJson_ForTheConsole_IsOneLine()
+    {
+        var server = TestServers.Standalone();
+        var source = new RecordingChatSource();
+
+        server.HandleChatCommand(source, "status --json");
+
+        Assert.That(source.Messages, Has.Count.EqualTo(1));
+        Assert.That(source.Messages[0], Does.StartWith("{\"running\":").And.Contain("\"build\":"));
+    }
+
+    [TestCase("status full")]
+    [TestCase("status --json")]
+    public void StatusFullOrJson_ForAPlayer_IsRefused(string line)
+    {
+        var server = TestServers.Standalone();
+        var player = AccountTestPlayers.AddPlaying(server, "guest");
+        var before = AccountTestPlayers.Conn(player).ChatMessages.Count;
+
+        server.HandleChatCommand(player, line);
+
+        Assert.That(AccountTestPlayers.Conn(player).ChatMessages.Skip(before), Is.EqualTo(new[] { "No permission" }));
+    }
+
+    [Test]
+    public void Status_ForAPlayer_DoesNotReadTheHostOnlySources()
+    {
+        var server = TestServers.Standalone();
+        var calls = 0;
+        server.hostStatusExtras = () => { calls++; throw new InvalidOperationException("boom"); };
+        var player = AccountTestPlayers.AddPlaying(server, "guest");
+        var source = new RecordingChatSource();
+
+        server.HandleChatCommand(player, "status");
+        server.HandleChatCommand(source, "status");
+
+        Assert.That(calls, Is.Zero);
+        Assert.That(source.Messages, Has.Count.EqualTo(4));
+    }
+
+    [Test]
+    public void StatusFull_ForAnAdminPlayerWithAccountsOn_AddsTheHostBlock()
+    {
+        var server = TestServers.Standalone();
+        server.running = true;
+        server.standaloneSettings = new StandaloneSettings
+        {
+            Identity = new IdentitySettings { Accounts = true },
+            History = server.standaloneSettings.History,
+            Ops = server.standaloneSettings.Ops,
+            Lag = server.standaloneSettings.Lag
+        };
+        var admin = AccountTestPlayers.AddPlaying(server, "dylan", admin: true);
+        var before = AccountTestPlayers.Conn(admin).ChatMessages.Count;
+
+        server.HandleChatCommand(admin, "status full");
+
+        var said = AccountTestPlayers.Conn(admin).ChatMessages.Skip(before).ToList();
+        Assert.That(said[0], Is.EqualTo("Server: running"));
+        Assert.That(said[4], Does.StartWith("Build "));
+        Assert.That(said, Does.Contain("Attention:"));
+    }
+
+    [Test]
+    public void Status_WithAnUnknownArgument_ShowsTheUsage()
+    {
+        var server = TestServers.Standalone();
+        var source = new RecordingChatSource();
+
+        server.HandleChatCommand(source, "status verbose");
+
+        Assert.That(source.Messages, Is.EqualTo(new[] { "Usage: status [full|--json]" }));
+    }
+
+    [Test]
+    public void Status_OnAHostedGame_KeepsTheFourLines()
+    {
+        var server = TestServers.Hosted("host");
+        server.running = true;
+        var source = new RecordingChatSource();
+
+        server.HandleChatCommand(source, "status");
+        server.HandleChatCommand(source, "status full");
+
+        Assert.That(source.Messages.Take(4), Is.EqualTo(FourLines));
+        Assert.That(source.Messages.Skip(4), Is.EqualTo(new[] { "Only available on a standalone server." }));
+    }
+
     [Test]
     public void ModsCommand_ShowsServerModList()
     {

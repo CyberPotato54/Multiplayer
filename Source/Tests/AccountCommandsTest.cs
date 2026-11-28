@@ -9,13 +9,6 @@ public class AccountCommandsTest
     private const string ServerPassword = "invite-password-123";
     private const string AlicePassword = "alice-password-0000";
 
-    private sealed class FastHasher : ICredentialHasher
-    {
-        public string Create(string password) => PasswordHash.Create(password, 50000);
-        public bool Verify(string password, string hash) => Pbkdf2Hasher.Instance.Verify(password, hash);
-        public void Spend(int iterations) => Pbkdf2Hasher.Instance.Spend(iterations);
-    }
-
     private TempDataDir dir = null!;
     private string path = null!;
     private MultiplayerServer server = null!;
@@ -59,13 +52,13 @@ public class AccountCommandsTest
         events = new EventRecorder(server);
         File.WriteAllText(path, AccountFile.Serialize(
         [
-            new Account("alice", "Alice", PasswordHash.Create(AlicePassword, 50000), "2026-11-01", Created: "2026-11-01"),
+            new Account("alice", "Alice", TestLogin.Verifier(AlicePassword).Format(), "2026-11-01", Created: "2026-11-01"),
             new Account("bob", "Bob", Created: "2026-11-01"),
-            new Account("dylan", "Dylan", PasswordHash.Create("dylan-password-0000", 50000), "2026-11-20", Admin: true,
+            new Account("dylan", "Dylan", TestLogin.Verifier("dylan-password-0000").Format(), "2026-11-20", Admin: true,
                 Created: "2026-11-01"),
             new Account("mallory", "Mallory", Banned: true, BanReason: "griefing", Created: "2026-11-01"),
         ]));
-        registry = new AccountRegistry(server, dir.Path, new FastHasher());
+        registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
         Assert.That(registry.LoadAtStart(), Is.Null);
         server.accounts = registry;
         info.Clear();
@@ -97,15 +90,15 @@ public class AccountCommandsTest
     [Test]
     public void PlayerUnlock_ClearsTheLock()
     {
-        for (var i = 0; i < 5; i++) registry.Logins.Decide("alice", "wrong-password-" + i, ServerPassword, false);
-        Assert.That(registry.Logins.Decide("alice", AlicePassword, ServerPassword, false).Accepted, Is.False);
+        for (var i = 0; i < 5; i++) TestLogin.Decide(registry.Logins, "alice", "wrong-password-" + i, ServerPassword, false);
+        Assert.That(TestLogin.Decide(registry.Logins, "alice", AlicePassword, ServerPassword, false).Accepted, Is.False);
 
         Run(console, "player unlock alice");
 
         Assert.That(Last(), Is.EqualTo("Unlocked Alice."));
         Assert.That(info, Does.Contain("Login unlocked: Alice, by console."));
         Assert.That(events.Events.Any(e => e.Kind == "account.unlocked" && e.Text == "Login unlocked: Alice."), Is.True);
-        Assert.That(registry.Logins.Decide("alice", AlicePassword, ServerPassword, false).Accepted, Is.True);
+        Assert.That(TestLogin.Decide(registry.Logins, "alice", AlicePassword, ServerPassword, false).Accepted, Is.True);
     }
 
     [Test]
@@ -198,7 +191,7 @@ public class AccountCommandsTest
     [Test]
     public void PlayerReset_ClearsTheDeviceKeys()
     {
-        Assert.That(registry.AddDevice("alice", "AAAAAAAAAAAAAAAAAAAAAA"), Is.True);
+        Assert.That(registry.AddDevice("alice", DeviceKey.Hash("AAAAAAAAAAAAAAAAAAAAAA")), Is.True);
         Assert.That(File.ReadAllText(path), Does.Contain("devices"));
         Run(console, "player reset alice");
         Assert.That(Find("alice").Devices, Is.Empty);
@@ -323,7 +316,7 @@ public class AccountCommandsTest
     [Test]
     public void TheConsole_CanUnlockAnAdminAccount()
     {
-        for (var i = 0; i < 5; i++) registry.Logins.Decide("dylan", "wrong-password-" + i, ServerPassword, false);
+        for (var i = 0; i < 5; i++) TestLogin.Decide(registry.Logins, "dylan", "wrong-password-" + i, ServerPassword, false);
         Assert.That(registry.Logins.Limiter.IsLocked("dylan"), Is.True);
         Run(console, "player unlock dylan");
         Assert.That(Last(), Is.EqualTo("Unlocked Dylan."));
@@ -517,7 +510,7 @@ public class AccountCommandsTest
         for (var i = 0; i < 5; i++)
         {
             if (record == LoginLimiter.ServerRecord) registry.Logins.Limiter.RecordFailure(record);
-            else registry.Logins.Decide(record, "wrong-password-" + i, ServerPassword, false);
+            else TestLogin.Decide(registry.Logins, record, "wrong-password-" + i, ServerPassword, false);
         }
 
         Assert.That(registry.Logins.Limiter.IsLocked(record), Is.True);
@@ -533,7 +526,7 @@ public class AccountCommandsTest
     public void PlayerUnlock_OfAFriend_ByAnAdmin_Unlocks()
     {
         var dylan = AccountTestPlayers.AddPlaying(server, "Dylan", admin: true);
-        for (var i = 0; i < 5; i++) registry.Logins.Decide("alice", "wrong-password-" + i, ServerPassword, false);
+        for (var i = 0; i < 5; i++) TestLogin.Decide(registry.Logins, "alice", "wrong-password-" + i, ServerPassword, false);
         Assert.That(registry.Logins.Limiter.IsLocked("alice"), Is.True);
         Run(dylan, "player unlock alice");
         Assert.That(Said(dylan), Is.EqualTo(new[] { "Unlocked Alice." }));

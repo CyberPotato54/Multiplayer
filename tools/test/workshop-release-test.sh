@@ -96,7 +96,7 @@ SH
   chmod +x "$T/fake-gitleaks" "$T/fake-steamcmd" "$T/bin/wslpath" "$T/bin/cmd.exe" || return 1
   export GITLEAKS="$T/fake-gitleaks" FAKE_C="$T/c" FAKE_STEAMCMD_ARGS="$T/steamcmd.args"
   export PATH="$T/bin:$ORIG_PATH" HOME="$ORIG_HOME"
-  unset STEAMCMD STEAM_LOGIN FAKE_STEAMCMD_RC
+  unset STEAMCMD STEAM_LOGIN FAKE_STEAMCMD_RC MP_PRIVATE_STRINGS_FILE
 }
 
 teardown() {
@@ -558,6 +558,73 @@ t_email_address_in_a_text_file_is_refused() {
   make_package
   plant AssembliesCustom/MultiplayerCommon.dll 'MZ\x00\x00someone@gmail.com.mx\x00'
   ok
+}
+
+# ------------------------------------------------------------------ private strings
+
+# strings_file <patterns...>: writes a list with a comment, a blank line and one line of patterns joined with |
+strings_file() {
+  local joined; joined="$(printf '%s|' "$@")"
+  { printf '# made-up patterns for the tests\n\n'; printf '%s\n' "${joined%|}"; } > "$T/private-strings.txt"
+  export MP_PRIVATE_STRINGS_FILE="$T/private-strings.txt"
+}
+
+t_private_string_in_a_text_file_is_refused() {
+  strings_file 'zork-[0-9]+' 'plugh'
+  plant Defs/a.xml '<Defs><!-- the Plugh room --></Defs>'
+  refused "private string in Defs/a.xml" || return 1
+  refused "plugh" || return 1
+  ! grep -qi 'the Plugh room' "$T/stderr" || { echo "    the matched text is in stderr"; return 1; }
+  [ ! -e "$OUT/workshop_item.vdf" ] || return 1
+}
+
+t_private_string_in_a_dll_as_ascii_is_refused() {
+  strings_file 'zork-[0-9]+'
+  plant AssembliesCustom/Multiplayer.dll 'MZ\x00\x00zork-42\x00\x00'
+  refused "private string in AssembliesCustom/Multiplayer.dll" || return 1
+  make_package
+  plant AssembliesCustom/Multiplayer.pdb 'BSJB\x00\x01zork-7\x00'
+  refused "private string in AssembliesCustom/Multiplayer.pdb"
+}
+
+t_private_string_in_a_dll_as_utf16le_is_refused() {
+  strings_file 'zork-[0-9]+'
+  mkdir -p "$T/stage/Multiplayer/AssembliesCustom"
+  { printf 'MZ\x00\x00\x01\x00'; printf 'zork-42' | iconv -f UTF-8 -t UTF-16LE; printf '\x00\x00\x05'; } \
+    > "$T/stage/Multiplayer/AssembliesCustom/Multiplayer.dll"
+  rezip
+  run_release --dry-run "$PKG" "$OUT"
+  refused "private string in AssembliesCustom/Multiplayer.dll" || return 1
+  refused 'zork-[0-9]+' || return 1
+  ! grep -q 'zork-42' "$T/stderr" || { echo "    the matched text is in stderr"; return 1; }
+}
+
+t_clean_package_passes_the_private_string_check() {
+  strings_file 'zork-[0-9]+' 'plugh'
+  plant AssembliesCustom/Multiplayer.dll 'MZ\x00\x00nothing private\x00'
+  ok || return 1
+  grep -qF 'private strings: no findings' "$T/stdout" || return 1
+  [ -f "$OUT/workshop_item.vdf" ] || return 1
+}
+
+t_missing_private_string_list_is_skipped() {
+  export MP_PRIVATE_STRINGS_FILE="$T/no-such-list.txt"
+  plant Defs/a.xml '<Defs><!-- zork-42 --></Defs>'
+  ok || return 1
+  grep -qF "private-string check skipped: no tools/pub""lic/private-strings.txt" "$T/stdout" || return 1
+  # With no variable set, the copy of the script in the fake repository finds no list beside it.
+  unset MP_PRIVATE_STRINGS_FILE
+  rm -rf "$OUT"
+  run_release --dry-run "$PKG" "$OUT"
+  ok || return 1
+  grep -qF 'private-string check skipped' "$T/stdout"
+}
+
+t_private_string_list_without_a_pattern_is_refused() {
+  printf '# only a comment\n\n' > "$T/private-strings.txt"
+  export MP_PRIVATE_STRINGS_FILE="$T/private-strings.txt"
+  run_release --dry-run "$PKG" "$OUT"
+  refused "holds no pattern"
 }
 
 # ------------------------------------------------------------------ the out dir and Windows paths

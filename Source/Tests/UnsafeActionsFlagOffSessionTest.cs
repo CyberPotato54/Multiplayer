@@ -127,6 +127,24 @@ public class UnsafeActionsFlagOffSessionTest
         Assert.That(flagOff, Does.Contain("Close"));
     }
 
+    // Only OpenSessionAt creates a session, so every session says whether it waits before takeoff. A second factory
+    // (MultiplayerMapComp.CreateGravshipTravelSession, unused) made sessions that never did (v0.1.1 backlog, plan U final
+    // concern 4).
+    [Test]
+    public void OnlyOpenSessionAt_CreatesASession()
+    {
+        var clientDir = Path.GetDirectoryName(ClientSource.File("Persistent/GravshipTravelSession.cs"))!;
+        var root = Path.GetDirectoryName(clientDir)!;
+        var creators = Directory.GetFiles(root, "*.cs", SearchOption.AllDirectories)
+            .Where(f => File.ReadAllText(f).Contains("new GravshipTravelSession("))
+            .Select(f => Path.GetRelativePath(root, f).Replace('\\', '/'))
+            .ToList();
+
+        Assert.That(creators, Is.EqualTo(new[] { "Persistent/GravshipTravelSession.cs" }));
+        var open = ClientSource.Method("Persistent/GravshipTravelSession.cs", "GravshipTravelUtils", "OpenSessionAt");
+        Assert.That(open.ToString(), Does.Contain("new GravshipTravelSession(map)"));
+    }
+
     [Test]
     public void TheWorldCommand_HandsTheTransitionToTheSessions()
     {
@@ -196,6 +214,9 @@ public class UnsafeActionsFlagOffSessionTest
             {
                 public static WindowStack WindowStack = new WindowStack();
                 public static RimWorld.Planet.WorldObjectsHolder WorldObjects = new RimWorld.Planet.WorldObjectsHolder();
+                // No picker is open in these tests (LaunchPickerSessionTest covers the picker).
+                public static RimWorld.Planet.TilePicker TilePicker;
+                public static RimWorld.Planet.World World = new RimWorld.Planet.World();
             }
         }
 
@@ -203,7 +224,15 @@ public class UnsafeActionsFlagOffSessionTest
         {
             public class ColonistBar { public class Entry { } }
 
-            public class Dialog_MessageBox : Verse.Window { public Verse.TaggedString text; }
+            public class Dialog_MessageBox : Verse.Window
+            {
+                public Verse.TaggedString text;
+                public Action buttonAAction;
+            }
+
+            public class Building_GravEngine { public Verse.Map Map; }
+
+            public class CompPilotConsole { public Building_GravEngine engine; }
         }
 
         namespace RimWorld.Planet
@@ -219,6 +248,24 @@ public class UnsafeActionsFlagOffSessionTest
             }
 
             public class MapParent { public Verse.Map Map; }
+
+            public enum WorldRenderMode { None, Planet }
+
+            public class WorldRenderer { public WorldRenderMode wantedMode; }
+
+            public class World { public WorldRenderer renderer = new WorldRenderer(); }
+
+            public class TilePicker
+            {
+                public Func<PlanetTile, bool> validator;
+                public Action<PlanetTile> tileChosen;
+                public Action noTileChosen;
+                public Action onGuiAction;
+                public Action onUpdateAction;
+                public bool Active;
+                public bool ForGravship;
+                public void StopTargetingInt() => Active = false;
+            }
 
             public class WorldObjectsHolder
             {

@@ -47,4 +47,27 @@ public static class TestServers
     // Connected through PlayerManager.OnConnected with a RecordingConnection whose username is null.
     public static ServerPlayer AddUnauthenticated(MultiplayerServer server) =>
         server.playerManager.OnConnected(new RecordingConnection(null!));
+
+    /// A fixed secret for the tests. A server that has none gets it from SetServerPassword.
+    public static readonly LoginSecret TestSecret = new(Enumerable.Range(1, LoginSecret.Length).Select(i => (byte)i).ToArray());
+
+    private static readonly Dictionary<string, ScramVerifier> Verifiers = new();
+
+    // Sets hasPassword and password, the fixed test secret when the server has none, and the server verifier at 50,000
+    // iterations, as IdentityModule resolves a plain password. Each password and salt is derived once per test run.
+    public static void SetServerPassword(MultiplayerServer server, string password)
+    {
+        server.settings.hasPassword = true;
+        server.settings.password = password;
+        server.loginSecret ??= TestSecret;
+        var salt = server.loginSecret.PlainPasswordSalt();
+        var key = password + "\n" + Convert.ToBase64String(salt);
+        lock (Verifiers)
+        {
+            if (!Verifiers.TryGetValue(key, out var verifier))
+                Verifiers[key] = verifier = ServerPasswordSetting.Resolve(server.settings, server.loginSecret,
+                    Pbkdf2Hasher.Instance, TestLogin.Iterations)!;
+            server.serverVerifier = verifier;
+        }
+    }
 }

@@ -505,9 +505,9 @@ public class RegistryGuardTest
     [Test]
     public void SessionMember_RoundTripsItsLine()
     {
-        var member = new SessionMember("batch2", new RunIdentity(4242, HarnessStart), @"D:\rwmp-harness\runs\x");
+        var member = new SessionMember("batch2", new RunIdentity(4242, HarnessStart), @"X:\harness-root\runs\x");
 
-        member.Line.Should().Be(@"batch2|4242|2026-11-17T14:00:00.0000000Z|D:\rwmp-harness\runs\x");
+        member.Line.Should().Be(@"batch2|4242|2026-11-17T14:00:00.0000000Z|X:\harness-root\runs\x");
         SessionMember.Parse(member.Line).Should().Be(member);
         SessionMember.Parse("batch2|x|y|z").Should().BeNull();
     }

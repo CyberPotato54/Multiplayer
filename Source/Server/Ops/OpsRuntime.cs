@@ -171,6 +171,12 @@ public sealed class OpsRuntime
             server.events.Raised += log.Guard<ServerEvent>("sink", OnWebhookEvent);
             Register("webhook", new WebhookCommand(server, sender), "Show the webhook's state or send a test notification.",
                 "webhook status | webhook test");
+            server.hostStatusExtras = () =>
+            {
+                var c = sender!.Counters;
+                return new HostStatusExtras(startedUtc, tracker?.LastJoinPointUtc ?? baseSaveUtc, c.Host,
+                    c.Enabled ? WebhookCommand.LastText(c, server.UtcNow()) : "off");
+            };
         });
         #endregion
     }

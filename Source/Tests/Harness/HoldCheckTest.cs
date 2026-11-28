@@ -708,6 +708,97 @@ public class HoldCheckTest
         result.Skipped.Should().ContainSingle().Which.Should().Contain("skipped");
     }
 
+    // A required pair (R-INCIDENT-HELD's) that H4 cannot judge is missing, so the run is inconclusive, not a pass.
+    [Test]
+    public void RequiredHeldHashThatCannotBeJudged_IsMissingNotSkipped()
+    {
+        var run = WithJoinPoints(6600, 8400);
+        run.HeldHashes.Add(new HeldHash("a", 1, 7000, 12000, Required: true));
+        var result = run.Check();
+        result.Violations.Should().BeEmpty();
+        result.Skipped.Should().NotContain(s => s.StartsWith("H4", StringComparison.Ordinal));
+        result.Missing.Should().Equal("H4 missing: held hash of a for map 1 at 7000 and 12000 lies outside the " +
+                                      "absence of the colony, and the row requires the pair");
+
+        var judged = WithJoinPoints(6600, 8400);
+        judged.HeldHashes.Add(new HeldHash("a", 1, 7000, 9000, Required: true));
+        judged.Check().Violations.Should().ContainSingle().Which.Should().StartWith("H4");
+
+        var noReloads = WithJoinPoints(8400);
+        noReloads.HeldHashes.Add(new HeldHash("a", 1, 7000, 9000, Required: true));
+        var unjudged = noReloads.Check();
+        unjudged.Skipped.Should().NotContain(s => s.StartsWith("H4", StringComparison.Ordinal));
+        unjudged.Missing.Should().ContainSingle().Which.Should().Contain("lacks a join point reload");
+    }
+
+    // I-1 (review of 6371463c): a missing or late pause is H1's to judge. A required pair then stays skipped, so the
+    // run keeps H1's `fail hold` instead of becoming `inconclusive hold-missing` (Verdict.Decide looks at inconclusive
+    // reasons before hold violations).
+    [Test]
+    public void RequiredHeldHash_WithoutAPause_KeepsTheH1Failure()
+    {
+        var run = WithJoinPoints(6600, 8400);
+        run.Server.Remove(Pause6004);
+        run.HeldHashes.Add(new HeldHash("a", 1, 7000, 9000, Required: true));
+        var result = run.Check();
+        result.Violations.Should().Contain("H1: map 1 had no pause between 6000 and 11700");
+        result.Missing.Should().BeEmpty();
+        result.Skipped.Should().ContainSingle().Which.Should().Contain("which had no pause");
+    }
+
+    [Test]
+    public void RequiredHeldHash_WithALatePause_KeepsTheH1Failure()
+    {
+        const string late = "Offline: sent a pause for map 1 of faction 0 at tick 7500 (hold).";
+        var run = Standard(t => Held(t, 7500), late);
+        run.Server.Add("Join point started at tick 6600 by HarnessA.");
+        run.Server.Add("Join point started at tick 8400 by HarnessA.");
+        run.HeldHashes.Add(new HeldHash("a", 1, 7000, 9000, Required: true));
+        var result = run.Check();
+        result.Violations.Should().Contain(v => v.StartsWith("H1: map 1 paused at 7500", StringComparison.Ordinal));
+        result.Missing.Should().BeEmpty();
+        result.Skipped.Should().ContainSingle().Which.Should().Contain("before its pause at 7500");
+    }
+
+    // M-3: a hash file without one element of the held map proves nothing, so the pair is missing, required or not.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void HeldHash_WithoutMapElements_IsMissing(bool required)
+    {
+        var run = WithJoinPoints(6600, 8400);
+        run.Sha = (role, tick) => role != "a" ? null : new[]
+        {
+            new KeyValuePair<string, string>("maps/0/colonists", tick.ToString()),
+            new KeyValuePair<string, string>("world/factions", "1")
+        };
+        run.HeldHashes.Add(new HeldHash("a", 1, 7000, 9000, Required: required));
+        var result = run.Check();
+        result.Violations.Should().BeEmpty();
+        result.Missing.Should().Equal("H4 missing: held hash of a for map 1 at 7000 and 9000 has no maps/1/ element " +
+                                      "in save-7000 or save-9000");
+    }
+
+    // N-1 (re-review of 23ff2a3d): a held map in one hash file only is a change, not a missing pair: H4 fails the run
+    // (`fail hold`), whichever file lacks it.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void HeldHash_WithTheMapInOneFileOnly_IsAViolation(bool inFirst)
+    {
+        var run = WithJoinPoints(6600, 8400);
+        run.Sha = (role, tick) => role != "a" ? null : (tick == 7000) == inFirst
+            ? new[]
+            {
+                new KeyValuePair<string, string>("maps/1/things", "aa"),
+                new KeyValuePair<string, string>("maps/0/colonists", "11")
+            }
+            : new[] { new KeyValuePair<string, string>("maps/0/colonists", "11") };
+        run.HeldHashes.Add(new HeldHash("a", 1, 7000, 9000, Required: true));
+        var result = run.Check();
+        result.Missing.Should().BeEmpty();
+        result.Violations.Should().ContainSingle().Which.Should()
+            .StartWith("H4: maps/1/things differs between save-7000 and save-9000 of a");
+    }
+
     private static PlanStep PlanStepOf(PlanCondition condition, params string[] words) =>
         new(condition, words[0], words.Skip(1).ToList());
 

@@ -31,21 +31,20 @@ public sealed class AccountFileRead
 public sealed class AccountRegistry : IAccountTable
 {
     private readonly MultiplayerServer server;
-    private readonly ICredentialHasher hasher;
     private List<Account> accounts = new();
     private Dictionary<string, Account> byKey = new(StringComparer.Ordinal);
     private byte[]? lastSha;
     private bool fileSeen;
 
-    public AccountRegistry(MultiplayerServer server, string dataDir, ICredentialHasher hasher)
+    /// <param name="secret">The server's login secret, for the fake verifiers of names without a password.</param>
+    public AccountRegistry(MultiplayerServer server, string dataDir, LoginSecret secret)
     {
         this.server = server;
-        this.hasher = hasher;
         FilePath = Path.Combine(dataDir, AccountFile.FileName);
-        Logins = new LoginGate(server, this, hasher);
+        Logins = new LoginGate(server, this, secret);
     }
 
-    /// <summary>The login gate, built with the registry's hasher so its limiter lives as long as the registry.</summary>
+    /// <summary>The login gate, built here so its limiter lives as long as the registry.</summary>
     public LoginGate Logins { get; }
 
     public void OnSecond() => Logins.OnSecond();
@@ -63,16 +62,43 @@ public sealed class AccountRegistry : IAccountTable
 
     public Account? Find(string key) => byKey.TryGetValue(key, out var account) ? account : null;
 
-    public int HighestIterations
+    /// <summary>The iteration count of every account with a hash, in either format.</summary>
+    public IReadOnlyList<int> IterationCounts
     {
         get
         {
-            var highest = 0;
+            var counts = new List<int>();
             foreach (var account in accounts)
-                if (account.Hash != null)
-                    highest = Math.Max(highest, PasswordHash.IterationsOf(account.Hash));
-            return highest > 0 ? highest : PasswordHash.Iterations;
+                if (account.Hash != null && ScramVerifier.TryFromStored(account.Hash, out var verifier))
+                    counts.Add(verifier!.Iterations);
+            return counts;
         }
+    }
+
+    /// <summary>
+    /// Rewrites every pbkdf2-sha256 hash as a login verifier in one change. Returns the number of accounts converted,
+    /// 0 when there is none or the file could not be written. LoadAtStart runs it once, before the listener opens; a
+    /// reload never runs it. When the write fails the old hashes stay in memory, and the login gate reads them through
+    /// ScramVerifier.TryFromStored, so those accounts still log in.
+    /// </summary>
+    public int ConvertLegacyHashes()
+    {
+        var converted = 0;
+        var status = Change(copy =>
+        {
+            converted = 0;
+            for (var i = 0; i < copy.Count; i++)
+            {
+                var hash = copy[i].Hash;
+                if (hash == null || !hash.StartsWith(PasswordHash.Prefix + "$", StringComparison.Ordinal)) continue;
+                if (!ScramVerifier.TryFromStored(hash, out var verifier)) continue;
+                copy[i] = copy[i] with { Hash = verifier!.Format() };
+                converted++;
+            }
+
+            return converted > 0 ? AccountChangeStatus.Done : AccountChangeStatus.Unchanged;
+        }, () => ServerLog.Log($"Converted {converted} password hashes in players.toml to login verifiers."));
+        return status == AccountChangeStatus.Done ? converted : 0;
     }
 
     /// <summary>True when a connection's identity has this key and is verified (logged in to the account).</summary>
@@ -88,6 +114,8 @@ public sealed class AccountRegistry : IAccountTable
         var read = ReadFile();
         if (read.Problem != null) return read.Problem;
         Apply(read);
+        if (accounts.Any(a => a.Hash != null && a.Hash.StartsWith(PasswordHash.Prefix + "$", StringComparison.Ordinal)))
+            ConvertLegacyHashes();
         return null;
     }
 
@@ -315,8 +343,8 @@ public sealed class AccountRegistry : IAccountTable
         return new AccountChange(status, status is AccountChangeStatus.Done or AccountChangeStatus.Unchanged ? changed : null);
     }
 
-    public SetPasswordStatus SetPassword(string key, string spelling, string newPassword, string? expectedHash,
-        string? deviceKey)
+    public SetPasswordStatus SetPassword(string key, string spelling, string newVerifier, string? expectedHash,
+        string? deviceHash)
     {
         var stale = false;
         var hadHash = false;
@@ -335,12 +363,11 @@ public sealed class AccountRegistry : IAccountTable
 
             hadHash = current.Hash != null;
             var devices = new List<string>(hadHash ? current.Devices : Array.Empty<string>());
-            if (deviceKey != null)
+            if (deviceHash != null)
             {
-                var hash = DeviceKey.Hash(deviceKey);
-                if (!devices.Contains(hash, StringComparer.Ordinal))
+                if (!devices.Contains(deviceHash, StringComparer.Ordinal))
                 {
-                    devices.Add(hash);
+                    devices.Add(deviceHash);
                     deviceAdded = true;
                     while (devices.Count > AccountFile.MaxDevices) devices.RemoveAt(0);
                 }
@@ -348,7 +375,7 @@ public sealed class AccountRegistry : IAccountTable
 
             stored = current with
             {
-                Hash = hasher.Create(newPassword),
+                Hash = newVerifier,
                 PasswordSet = Today(),
                 Name = spelling,
                 DeviceHashes = devices.Count > 0 ? devices : null
@@ -375,7 +402,7 @@ public sealed class AccountRegistry : IAccountTable
         return stale ? SetPasswordStatus.Stale : SetPasswordStatus.NotStored;
     }
 
-    public bool AddDevice(string key, string deviceKey, string? expectedHash = null)
+    public bool AddDevice(string key, string deviceHash, string? expectedHash = null)
     {
         Account? updated = null;
         var status = Change(copy =>
@@ -386,9 +413,8 @@ public sealed class AccountRegistry : IAccountTable
             if (current.Banned || current.Hash == null) return AccountChangeStatus.NotFound;
             if (expectedHash != null && !string.Equals(current.Hash, expectedHash, StringComparison.Ordinal))
                 return AccountChangeStatus.NotFound;
-            var hash = DeviceKey.Hash(deviceKey);
-            if (current.Devices.Contains(hash, StringComparer.Ordinal)) return AccountChangeStatus.Exists;
-            var devices = new List<string>(current.Devices) { hash };
+            if (current.Devices.Contains(deviceHash, StringComparer.Ordinal)) return AccountChangeStatus.Exists;
+            var devices = new List<string>(current.Devices) { deviceHash };
             while (devices.Count > AccountFile.MaxDevices) devices.RemoveAt(0);
             updated = current with { DeviceHashes = devices };
             copy[i] = updated;

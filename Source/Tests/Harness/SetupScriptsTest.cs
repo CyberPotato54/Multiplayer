@@ -41,6 +41,37 @@ public class SetupScriptsTest
         var text = File.ReadAllText(path).Replace("\r\n", "\n");
         text.Should().NotContain("tasklist.exe | grep", "the throttle test must not depend on a pipe under pipefail");
         text.Should().Contain("tasks=\"$(tasklist.exe 2>/dev/null)\" || tasks=\"\"");
-        text.Should().Contain("<<< \"$tasks\"");
+        text.Should().Contain("grep -qiE \"$throttle\" <<< \"$tasks\"");
+    }
+
+    // The machine's own values live in the git-ignored tools/harness/local.conf, so the scripts carry generic defaults.
+    [Test]
+    public void BuildScript_TakesItsMachineValuesFromTheLocalFile()
+    {
+        var root = FindRepositoryRoot();
+        var text = File.ReadAllText(Path.Combine(root, "tools", "harness", "build.sh")).Replace("\r\n", "\n");
+
+        text.Should().Contain("local_file=\"${MP_HARNESS_LOCAL:-$here/local.conf}\"");
+        text.Should().Contain("throttle=\"${BUILD_THROTTLE_PATTERN:-${local_throttle:-RimWorldWin64}}\"");
+        text.Should().Contain("elif [ -n \"${MP_HARNESS_ROOT:-}\" ]; then root=\"$MP_HARNESS_ROOT\"; root_from=\"MP_HARNESS_ROOT\"");
+        text.Should().Contain("[[ \"$root\" == /* ]] || fail");
+        text.IndexOf("echo \"root=$root (from $root_from)\"", StringComparison.Ordinal).Should()
+            .BeLessThan(text.IndexOf("git clone -q", StringComparison.Ordinal), "a build names its root before the clone");
+        text.Should().Contain("clone=\"$(wsl_path \"${local_clone:-~/.cache/rwmp-harness/clone}\")\"");
+        text.Should().NotContain("/mnt/", "the root comes from --root, the local file or the user's profile folder");
+    }
+
+    [Test]
+    public void PrepareGame_TakesItsMachineValuesFromTheLocalFileAndHarnessToml()
+    {
+        var root = FindRepositoryRoot();
+        var text = File.ReadAllText(Path.Combine(root, "tools", "harness", "prepare-game.ps1")).Replace("\r\n", "\n");
+
+        text.Should().Contain("Join-Path $PSScriptRoot 'local.conf'");
+        text.Should().Contain("$Steam = Read-SteamGame (Join-Path $rootFull 'harness.toml')");
+        text.Should().Contain($"$defaultSteam = '{HarnessConfig.DefaultSteamGame}'");
+        text.Should().Contain("[string]$Root,\n").And.Contain("[string]$Steam,\n");
+        File.ReadAllText(Path.Combine(root, ".gitignore")).Replace("\r\n", "\n").Split('\n')
+            .Should().Contain("/tools/harness/local.conf");
     }
 }

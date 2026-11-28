@@ -62,6 +62,7 @@ public class UnsafeActionsCommandTest
         server.worldData.mapCmds[ScheduledCommand.Global] = [];
         server.persistence!.WriteJoinPoint(server.worldData, 0);
         server.gameTimer = 100;
+        server.loginSecret = TestServers.TestSecret;
         server.settingsReloader = new SettingsReloader(server, dir.Path, Pbkdf2Hasher.Instance);
     }
 
@@ -208,6 +209,15 @@ public class UnsafeActionsCommandTest
 
         Assert.That(server.commands.SentCmds, Is.Zero);
         Assert.That(Global(), Is.Empty);
+        Assert.That(logs, Does.Contain(
+            $"Command policy: dropped {TypeName} from guest: only the server sends this command. Later refusals for " +
+            "this player are not logged."));
+
+        // A second refusal for the same player is not logged again.
+        ((ServerPlayingState)guest.conn.StateObj!).HandleClientCommand(
+            new ClientCommandPacket(Type, ScheduledCommand.Global, [1]));
+        Assert.That(logs.Count(l => l.StartsWith("Command policy: dropped", StringComparison.Ordinal)), Is.EqualTo(1));
+        Assert.That(server.commands.SentCmds, Is.Zero);
     }
 }
 

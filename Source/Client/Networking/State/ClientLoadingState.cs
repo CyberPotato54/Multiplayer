@@ -148,6 +148,8 @@ public class ClientLoadingState(ConnectionBase connection) : ClientBaseState(con
         });
         var loadingMs = watch.ElapsedMilliseconds;
         Log.Message($"Loaded game in {loadingMs}ms");
+        PinWaitRetrier.OnJoined();
+        RejoinMenu.Remember(Multiplayer.session);
         connection.ChangeState(ConnectionStateEnum.ClientPlaying);
     }
 }

@@ -8,7 +8,9 @@ lan = false
 asyncTime = true
 multifaction = true
 hasPassword = true
-# Replace the placeholder with a password of your own: the server refuses to start with it.
+# Replace the next line with the output of `dotnet Server.dll --server-password` (`mpctl server-password` in the
+# container). It prints a passwordVerifier line, so the file holds no readable password. A plain password still
+# loads, with a warning, and the server refuses to start with the placeholder or with both keys.
 password = "SET_ON_THE_SERVER"
 devModeScope = "HostOnly"
 debugMode = false
@@ -73,7 +75,7 @@ maxTotalMiB = 128
 [webhook]
 url = ""
 format = "discord"
-events = ["server.*", "player.joined", "player.left", "joinpoint.failed", "desync.*", "shutdown.*", "rollback.*", "note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size"]
+events = ["server.*", "player.joined", "player.left", "joinpoint.failed", "desync.*", "shutdown.*", "rollback.*", "note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size", "mods.planned"]
 
 # The shutdown command forces a join point this many seconds before the stop. 0 turns that off.
 [shutdown]

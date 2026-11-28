@@ -65,8 +65,9 @@ public static class GetModsOffer
         return plannedVerified && plannedMissingWithId > 0 ? GetModsMode.DownloadOnly : GetModsMode.TodaysSubscribe;
     }
 
-    public static GetModsMode ForRefusal(bool plannedVerified, int plannedMissingWithId) =>
-        plannedVerified && plannedMissingWithId > 0 ? GetModsMode.DownloadOnly : GetModsMode.None;
+    /// <summary>Without Steam the downloads cannot start, so the refusal window offers no button.</summary>
+    public static GetModsMode ForRefusal(bool steamRunning, bool plannedVerified, int plannedMissingWithId) =>
+        steamRunning && plannedVerified && plannedMissingWithId > 0 ? GetModsMode.DownloadOnly : GetModsMode.None;
 
     /// <summary>Without Steam the downloads cannot start, so the clean join offers nothing.</summary>
     public static bool ForCleanJoin(bool steamRunning, bool plannedVerified, int plannedMissingWithId, bool alreadyOffered) =>

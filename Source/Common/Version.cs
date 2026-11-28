@@ -5,8 +5,8 @@ namespace Multiplayer.Common
 {
     public static class MpVersion
     {
-        public const string SimpleVersion = "0.1.0";
-        public const int Protocol = 5709;
+        public const string SimpleVersion = "0.1.1";
+        public const int Protocol = GameLine.ProtocolOffset + 5710;
 
         public static readonly string? GitHash = Assembly.GetExecutingAssembly()
             .GetCustomAttributes<AssemblyMetadataAttribute>()

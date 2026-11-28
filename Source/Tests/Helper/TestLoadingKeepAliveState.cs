@@ -12,7 +12,7 @@ public class TestLoadingKeepAliveState : AsyncConnectionState
     [TypedPacketHandler]
     public void HandleKeepAlive(ServerKeepAlivePacket packet) { }
 
-    private const string RwVersion = "1.0.0";
+    private const string RwVersion = GameLine.Name + ".0";
 
     protected override async Task RunState()
     {

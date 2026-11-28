@@ -23,8 +23,7 @@ public static class LimitFixtures
     {
         var server = TestServers.Standalone();
         server.settings.maxPlayers = maxPlayers;
-        server.settings.hasPassword = password != null;
-        server.settings.password = password ?? "";
+        if (password != null) TestServers.SetServerPassword(server, password);
         server.worldData.savedGame = [1, 2, 3];
         server.worldData.sessionData = [4];
         server.worldData.mapData[0] = [5];
@@ -42,15 +41,22 @@ public static class LimitFixtures
         return server.playerManager.OnConnected(conn);
     }
 
-    /// Protocol and username: afterwards the player waits in Joining, or the server has closed the connection.
+    /// Protocol and login: afterwards the player waits in Joining, or the server has closed the connection.
     public static ServerPlayer Login(MultiplayerServer server, string name, string? password = null,
-        string? address = Tunnel)
+        string? address = Tunnel, string? deviceKey = null, LoginIntent intent = LoginIntent.Login,
+        string? newPassword = null)
     {
         var player = Connect(server, address);
         Send(player, ClientProtocolPacket.Current());
-        Send(player, new ClientUsernamePacket(name, password));
+        LogIn(player, name, password, deviceKey, intent, newPassword);
         return player;
     }
+
+    /// The login of a player whose protocol the server accepted: the name alone on a server without a password, else
+    /// the start and the proof for the challenge the connection captured.
+    public static void LogIn(ServerPlayer player, string name, string? password, string? deviceKey = null,
+        LoginIntent intent = LoginIntent.Login, string? newPassword = null) =>
+        TestLogin.LogIn(player, Conn(player).Capture!, name, password, deviceKey, intent, newPassword);
 
     /// A logged-in player in Playing, as AddPlayingPlayer leaves one, on a connection that counts what it is sent.
     public static ServerPlayer Playing(MultiplayerServer server, string name, string? address = Tunnel)

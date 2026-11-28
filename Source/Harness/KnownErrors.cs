@@ -19,9 +19,8 @@ public sealed class KnownErrors
 {
     public const string FileName = "known-errors.txt";
 
-    /// G28, in that order.
-    public static readonly IReadOnlyList<string> SimulationTexts =
-        ["Exception during ticking", "Map cmd exception", "World cmd exception", "!!! Tickable of"];
+    /// G28, in that order. The driver's expect-no-error unknown keeps the same list (Shared/KnownErrorLines.cs).
+    public static readonly IReadOnlyList<string> SimulationTexts = Shared.KnownErrorLines.SimulationTexts;
 
     private const string Separator = " | ";
     private const string OneSidedModifier = "one-sided";
@@ -98,6 +97,14 @@ public sealed class KnownErrors
     public static bool IsSimulationText(string text) =>
         SimulationTexts.Any(t => text.Contains(t, StringComparison.Ordinal));
 
+    /// The patterns of the entries that cover this source (Batch or Windowed), in file order: what the rig writes beside
+    /// an instance's plan for `expect-no-error unknown` (Shared/KnownErrorLines.cs).
+    public IEnumerable<string> PatternsFor(ErrorScope source) =>
+        Entries.Where(e => Covers(e, source)).Select(e => e.Pattern.ToString());
+
+    private static bool Covers(KnownError entry, ErrorScope source) =>
+        entry.Scope == ErrorScope.Any ? source is ErrorScope.Batch or ErrorScope.Windowed : entry.Scope == source;
+
     /// The first entry that covers the text for this source (Batch, Windowed or Server), or null. The pattern is
     /// matched against the first line of the text. A simulation text never matches.
     public KnownError? Match(string text, ErrorScope source)
@@ -109,10 +116,7 @@ public sealed class KnownErrors
         var firstLine = newline < 0 ? text : text[..newline];
         foreach (var entry in Entries)
         {
-            var covers = entry.Scope == ErrorScope.Any
-                ? source is ErrorScope.Batch or ErrorScope.Windowed
-                : entry.Scope == source;
-            if (covers && entry.Pattern.IsMatch(firstLine))
+            if (Covers(entry, source) && entry.Pattern.IsMatch(firstLine))
                 return entry;
         }
 

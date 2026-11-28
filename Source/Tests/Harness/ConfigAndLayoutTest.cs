@@ -18,7 +18,7 @@ priority = ""Idle""
 affinity = 15
 maxMinutes = 30
 ownerWindow = ""20:00-23:30""
-busyProcesses = [""artemis"", ""blender""]
+busyProcesses = [""renderjob"", ""blender""]
 ");
 
         config.SteamGame.Should().Be(@"E:\Games\RimWorld");
@@ -29,22 +29,36 @@ busyProcesses = [""artemis"", ""blender""]
         config.OwnerWindow.Should().NotBeNull();
         config.OwnerWindow!.From.Should().Be(new TimeSpan(20, 0, 0));
         config.OwnerWindow.To.Should().Be(new TimeSpan(23, 30, 0));
-        config.BusyProcesses.Should().Equal("artemis", "blender");
+        config.BusyProcesses.Should().Equal("renderjob", "blender");
     }
 
+    // The defaults name no machine: Steam's own install folder and no busy process.
     [Test]
     public void Config_Parse_UsesTheRecommendedDefaults()
     {
         foreach (var config in new[] { HarnessConfig.Parse(""), HarnessConfig.Parse(HarnessConfig.Template) })
         {
-            config.SteamGame.Should().Be(@"T:\SteamLibrary\steamapps\common\RimWorld");
+            config.SteamGame.Should().Be(@"C:\Program Files (x86)\Steam\steamapps\common\RimWorld");
             config.MaxInstances.Should().Be(2);
             config.Priority.Should().Be("BelowNormal");
             config.Affinity.Should().Be(0);
             config.MaxMinutes.Should().Be(15);
             config.OwnerWindow.Should().BeNull();
-            config.BusyProcesses.Should().Equal("artemis");
+            config.BusyProcesses.Should().BeEmpty();
         }
+
+        HarnessConfig.Template.Split('\n').Should().Contain("busyProcesses = []");
+    }
+
+    // A local harness.toml keeps its own values over the defaults.
+    [Test]
+    public void Config_Parse_LocalValuesReplaceTheDefaults()
+    {
+        var config = HarnessConfig.Parse("steamGame = 'E:\\Games\\Steam\\steamapps\\common\\RimWorld'\n" +
+                                         "busyProcesses = [\"renderjob\"]\n");
+
+        config.SteamGame.Should().Be(@"E:\Games\Steam\steamapps\common\RimWorld");
+        config.BusyProcesses.Should().Equal("renderjob");
     }
 
     [TestCase("colour = 1", "colour")]
@@ -307,6 +321,68 @@ busyProcesses = [""artemis"", ""blender""]
             Environment.SetEnvironmentVariable("MP_HARNESS_ROOT", "  ");
             var act = () => HarnessArgs.Parse(new[] { "run" }).Root;
             act.Should().Throw<FormatException>().WithMessage("MP_HARNESS_ROOT needs a path");
+        }
+        finally { Environment.SetEnvironmentVariable("MP_HARNESS_ROOT", old); }
+    }
+
+    [Test]
+    public void Layout_InstalledRoot_IsThreeFoldersAboveABuildsHarnessFolder()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "some-root");
+        var harness = Path.Combine(root, "builds", "abc1234", "harness");
+
+        RunLayout.InstalledRoot(harness).Should().Be(root);
+        RunLayout.InstalledRoot(harness + Path.DirectorySeparatorChar).Should().Be(root);
+        RunLayout.InstalledRoot(Path.Combine(root, "builds", "abc1234", "server")).Should().BeNull();
+        RunLayout.InstalledRoot(Path.Combine(root, "other", "abc1234", "harness")).Should().BeNull();
+        RunLayout.InstalledRoot(TestContext.CurrentContext.TestDirectory).Should().BeNull();
+    }
+
+    [Test]
+    public void Layout_DefaultRoot_IsInTheUsersProfileFolder()
+    {
+        RunLayout.DefaultRoot.Should().Be(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "rwmp-harness"));
+        RunLayout.DefaultRootIn(Path.Combine(Path.GetTempPath(), "p"))
+            .Should().Be(Path.Combine(Path.GetTempPath(), "p", "rwmp-harness"));
+    }
+
+    [TestCase("")]
+    [TestCase("  ")]
+    public void Layout_DefaultRootIn_AnEmptyProfileFolderIsAFormatError(string profile)
+    {
+        var act = () => RunLayout.DefaultRootIn(profile);
+
+        act.Should().Throw<FormatException>().WithMessage("no harness root: give --root or set MP_HARNESS_ROOT");
+    }
+
+    [Test]
+    public void Args_ResolveRoot_TakesOptionThenEnvironmentThenTheBuildThenTheDefault()
+    {
+        var temp = Path.GetTempPath();
+        var installed = Path.Combine(temp, "r", "builds", "abc1234", "harness");
+        var elsewhere = Path.Combine(temp, "dev", "bin");
+
+        HarnessArgs.ResolveRoot(Path.Combine(temp, "o"), Path.Combine(temp, "e"), installed)
+            .Should().Be(Path.Combine(temp, "o"));
+        HarnessArgs.ResolveRoot(null, Path.Combine(temp, "e"), installed).Should().Be(Path.Combine(temp, "e"));
+        HarnessArgs.ResolveRoot(null, null, installed).Should().Be(Path.Combine(temp, "r"));
+        HarnessArgs.ResolveRoot(null, null, elsewhere).Should().Be(RunLayout.DefaultRoot);
+    }
+
+    [Test]
+    public void Args_Root_ReadsTheEnvironment()
+    {
+        var old = Environment.GetEnvironmentVariable("MP_HARNESS_ROOT");
+        var root = Path.Combine(Path.GetTempPath(), "env-root");
+        try
+        {
+            Environment.SetEnvironmentVariable("MP_HARNESS_ROOT", root);
+            HarnessArgs.Parse(new[] { "run" }).Root.Should().Be(root);
+            HarnessArgs.Parse(new[] { "run", "--root", Path.Combine(root, "x") }).Root
+                .Should().Be(Path.Combine(root, "x"));
+            Environment.SetEnvironmentVariable("MP_HARNESS_ROOT", null);
+            HarnessArgs.Parse(new[] { "run" }).Root.Should().Be(RunLayout.DefaultRoot);
         }
         finally { Environment.SetEnvironmentVariable("MP_HARNESS_ROOT", old); }
     }

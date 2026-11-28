@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 using Multiplayer.Harness.Shared;
 using UnityEngine;
 using Verse;
@@ -32,6 +33,22 @@ namespace Multiplayer.Harness.Driver
 
         /// <summary>Every error Drain has dequeued, first sight or not (expect-no-error, A234 L7).</summary>
         public int Total { get; private set; }
+
+        /// <summary>The errors Drain has dequeued that no known pattern covers (expect-no-error unknown); it counts
+        /// only once LoadKnownPatterns found the rig's file.</summary>
+        public int UnknownTotal { get; private set; }
+
+        /// <summary>The known patterns of this instance's mode (KnownErrorLines), or null when the rig wrote none.
+        /// </summary>
+        public List<Regex> KnownPatterns { get; private set; }
+
+        /// <summary>Reads the rig's known-patterns.txt beside the plan; a missing file leaves KnownPatterns null.
+        /// </summary>
+        public void LoadKnownPatterns(string path)
+        {
+            if (File.Exists(path))
+                KnownPatterns = KnownErrorLines.Parse(File.ReadAllText(path));
+        }
 
         /// <summary>How often Drain has dequeued this exact log mark line since the process started (the read key
         /// `cancels`, plan U).</summary>
@@ -67,6 +84,8 @@ namespace Multiplayer.Harness.Driver
             {
                 Total++;
                 var text = ErrorKey.Normalize(message, dataDir);
+                if (KnownPatterns != null && !KnownErrorLines.Covers(KnownPatterns, text))
+                    UnknownTotal++;
                 var key = ErrorKey.Hex(ErrorKey.Of(message, dataDir));
                 if (counts.TryGetValue(key, out var n))
                 {

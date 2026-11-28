@@ -7,19 +7,23 @@ namespace Tests;
 public class UsernamePacketTest
 {
     [Test]
-    public void ToString_HidesThePassword()
+    public void ToString_ShowsTheName()
     {
-        var text = new ClientUsernamePacket("Alice", "MARKER-PW").ToString();
-
-        Assert.That(text, Does.Contain("Alice"));
-        Assert.That(text, Does.Not.Contain("MARKER-PW"));
+        Assert.That(new ClientUsernamePacket("Alice").ToString(), Does.Contain("Alice"));
     }
 
     [Test]
-    public void Packet_BytesAreUnchanged()
+    public void Packet_CarriesTheNameOnly()
     {
         Assert.That(Serialize(new ClientUsernamePacket("Alice")), Is.EqualTo(ByteWriter.GetBytes("Alice")));
-        Assert.That(Serialize(new ClientUsernamePacket("Alice", "pw")), Is.EqualTo(ByteWriter.GetBytes("Alice", "pw")));
+    }
+
+    [Test]
+    public void Packet_ReadsBackTheName()
+    {
+        var packet = new ClientUsernamePacket();
+        packet.Bind(new PacketReader(new ByteReader(ByteWriter.GetBytes("Alice"))));
+        Assert.That(packet.username, Is.EqualTo("Alice"));
     }
 
     private static byte[] Serialize(ClientUsernamePacket packet)

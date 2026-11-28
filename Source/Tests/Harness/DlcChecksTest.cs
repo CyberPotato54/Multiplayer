@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Multiplayer.Common;
 using Multiplayer.Harness.Shared;
 
 namespace Tests.Harness;
@@ -122,6 +123,8 @@ public class DlcChecksTest
     [TestCase("goodwill 16 0", "expect-read: goodwill needs <factionId>:<otherFactionId>, got '16'")]
     [TestCase("world-ticks - 1/1", null)]
     [TestCase("growth-session $child 1", null)]
+    [TestCase("growth-option $child 0", null)]
+    [TestCase("growth-option child 0", "expect-read: growth-option needs a thing id, got 'child'")]
     [TestCase("fish-pause $fishZone false/0", null)]
     [TestCase("fish-pause zone false/0", "expect-read: fish-pause needs a zone id, got 'zone'")]
     [TestCase("ransom-target 1 4242", null)]
@@ -134,12 +137,16 @@ public class DlcChecksTest
     [TestCase("cancels MONO_AWAKEN 1", "expect-read: cancels needs an unsafe action id, got 'MONO_AWAKEN'")]
     [TestCase("job-count ActivateMonolith 0", null)]
     [TestCase("job-count Activate.Monolith 0", "expect-read: job-count needs a job def name, got 'Activate.Monolith'")]
+    [TestCase("history-letters ThreatBig 1", null)]
+    [TestCase("history-letters - 1", "expect-read: history-letters needs a letter def name, got '-'")]
     [TestCase("colour - red", "expect-read: the key must be one of anomaly-level, forage, dig, thing-cell, map-held, " +
                               "window, ransom-letters, goodwill, world-ticks, growth-session, fish-pause, ransom-target, " +
-                              "quests, unsafe-actions, cancels, job-count, queue, map-ticks, got 'colour'")]
+                              "quests, unsafe-actions, cancels, job-count, queue, map-ticks, history-letters, pit-stage, route-cursor, " +
+                              "thing-count, archive-letters, growth-option, got 'colour'")]
     public void ReadKeys_ValidateTheirSubjects(string args, string? reason) =>
         DlcChecks.CheckRead("expect-read", A(args)).Should().Be(reason);
 
+    [TestCase("history-letters ThreatBig 1 revealed", null)]
     [TestCase("anomaly-level - Stirring s1", null)]
     [TestCase("anomaly-level - Stirring S1", "wait-read: the signal must be [a-z0-9-]+, got 'S1'")]
     [TestCase("forage x true s1", "wait-read: forage needs a thing id, got 'x'")]
@@ -152,6 +159,35 @@ public class DlcChecksTest
     [TestCase("quests Mechanoid.Signal 1", "expect-read: quests needs a quest root def name, got 'Mechanoid.Signal'")]
     public void Quests_TakesARootDef(string args, string? reason) =>
         DlcChecks.CheckRead("expect-read", A(args)).Should().Be(reason);
+
+    // R-INCIDENT-ROUTE reads the spectator's queue on both roles without a bind step: `spectator` stands for the
+    // spectator faction's id on the reading PC.
+    [TestCase("queue spectator *", null)]
+    [TestCase("queue spectator:HarbingerTreeSpawn 0", null)]
+    [TestCase("queue spectators *", "expect-read: queue needs <factionId> or spectator, alone or with :<IncidentDef>, got 'spectators'")]
+    [TestCase("queue spectator:Harbinger.Tree 0", "expect-read: queue needs <factionId> or spectator, alone or with :<IncidentDef>, got 'spectator:Harbinger.Tree'")]
+    public void Queue_TakesSpectator(string args, string? reason) =>
+        DlcChecks.CheckRead("expect-read", A(args)).Should().Be(reason);
+
+    [Test]
+    public void Queue_SpectatorParsesAsNoFactionId()
+    {
+        DlcChecks.ParseQueueSubject("spectator", out var faction, out var def);
+        faction.Should().BeNull();
+        def.Should().BeNull();
+        DlcChecks.ParseQueueSubject("spectator:HarbingerTreeSpawn", out faction, out def);
+        faction.Should().BeNull();
+        def.Should().Be("HarbingerTreeSpawn");
+    }
+
+    [Test]
+    public void HistoryLetters_IsAReadKey_WithALetterDefSubject()
+    {
+        DlcChecks.CheckRead("expect-read", A("history-letters ThreatBig 1")).Should().BeNull();
+        DlcChecks.CheckRead("expect-read", A("history-letters - 1")).Should().Contain("needs a letter def name");
+        DlcChecks.ReadKeys.Should().Contain(new KeyValuePair<string, DlcChecks.ReadSubject>(
+            "history-letters", DlcChecks.ReadSubject.LetterDef));
+    }
 
     [Test]
     public void Read_StarRecordsAnyValue()
@@ -193,6 +229,60 @@ public class DlcChecksTest
         DlcChecks.ReadHolds(kept, "empty").Should().BeFalse();
         DlcChecks.ReadText("queue", "18", kept, "empty")
             .Should().Be("queue 18: expected ResourcePodCrash@1@204600, read empty");
+    }
+
+    // `!text` holds when the read differs from text; the plan names a kept reading (`!$corpseCell`), which the runner
+    // substitutes before the check. It is for expect-read only.
+    [Test]
+    public void Read_BangHoldsOnlyWhenTheReadDiffers()
+    {
+        DlcChecks.ReadHolds("!70,64", "71,60").Should().BeTrue();
+        DlcChecks.ReadHolds("!70,64", "70,64").Should().BeFalse();
+        DlcChecks.ReadHolds("!70,64", "gone").Should().BeTrue();
+        DlcChecks.ReadHolds("!", "x").Should().BeFalse();
+        DlcChecks.ReadText("thing-cell", "5", "!70,64", "70,64").Should().Be("thing-cell 5: expected !70,64, read 70,64");
+        DlcChecks.CheckRead("expect-read", A("thing-cell 5 !$corpseCell")).Should().BeNull();
+        DlcChecks.CheckRead("expect-read", A("thing-cell 5 !"))
+            .Should().Be("expect-read: the text after ! must not be empty, got '!'");
+        DlcChecks.CheckRead("wait-read", A("thing-cell 5 !70,64 fired"))
+            .Should().Be("wait-read: ! is for expect-read, got '!70,64'");
+    }
+
+    [Test]
+    public void Read_PitStage_TakesAThingId()
+    {
+        DlcChecks.ReadKeys.Should().Contain(new KeyValuePair<string, DlcChecks.ReadSubject>(
+            "pit-stage", DlcChecks.ReadSubject.Thing));
+        DlcChecks.CheckRead("wait-read", A("pit-stage $pitgate 2 stage2")).Should().BeNull();
+        DlcChecks.CheckRead("expect-read", A("pit-stage x 2")).Should().Be("expect-read: pit-stage needs a thing id, got 'x'");
+    }
+
+    // R-MONO3 waits for the pit gate to emerge: thing-count counts the spawned things of a def on a map.
+    [TestCase("thing-count $aMap:PitGate 1", null)]
+    [TestCase("thing-count 0:PitGate 0", null)]
+    [TestCase("thing-count PitGate 1", "expect-read: thing-count needs <mapId>:<ThingDef>, got 'PitGate'")]
+    [TestCase("thing-count x:PitGate 1", "expect-read: thing-count needs <mapId>:<ThingDef>, got 'x:PitGate'")]
+    [TestCase("thing-count 0:Pit.Gate 1", "expect-read: thing-count needs <mapId>:<ThingDef>, got '0:Pit.Gate'")]
+    [TestCase("thing-count :PitGate 1", "expect-read: thing-count needs <mapId>:<ThingDef>, got ':PitGate'")]
+    public void Read_ThingCount_TakesAMapAndAThingDef(string args, string? reason) =>
+        DlcChecks.CheckRead("expect-read", A(args)).Should().Be(reason);
+
+    // R-MONO2's B reads A's reveal letter in A's archive: archive-letters counts a letter def in a faction's archive.
+    [TestCase("archive-letters $aFaction:ThreatBig 1", null)]
+    [TestCase("archive-letters 16:ThreatBig *", null)]
+    [TestCase("archive-letters ThreatBig 1", "expect-read: archive-letters needs <factionId>:<LetterDef>, got 'ThreatBig'")]
+    [TestCase("archive-letters 16:Threat.Big 1", "expect-read: archive-letters needs <factionId>:<LetterDef>, got '16:Threat.Big'")]
+    public void Read_ArchiveLetters_TakesAFactionAndALetterDef(string args, string? reason) =>
+        DlcChecks.CheckRead("expect-read", A(args)).Should().Be(reason);
+
+    [Test]
+    public void Read_IdDefSubject_ParsesOnceTheNameIsFilled()
+    {
+        DlcChecks.ParseIdDef("thing-count", "0:PitGate").Should().Be((0, "PitGate"));
+        var act = () => DlcChecks.ParseIdDef("thing-count", "$aMap:PitGate");
+        act.Should().Throw<ArgumentException>()
+            .WithMessage("thing-count: the subject must be <id>:<DefName>, got '$aMap:PitGate'");
+        DlcChecks.CheckRead("wait-read", A("thing-count $aMap:PitGate 1 emerged")).Should().BeNull();
     }
 
     [Test]
@@ -243,11 +333,17 @@ public class DlcChecksTest
     [TestCase("order-job", "5 Go.to 5", "order-job: the job must be one def name, got 'Go.to'")]
     [TestCase("gizmo-click", "$monolith Activate", null)]
     [TestCase("gizmo-click", "x Activate", "gizmo-click: the thing must be a thing id or a $name, got 'x'")]
+    [TestCase("gizmo-click", "$monolith @targeter", null)]
+    [TestCase("gizmo-click", "$monolith @icon", "gizmo-click: the gizmo must be a label word or @targeter, got '@icon'")]
     [TestCase("dialog-option", "Dialog_NodeTree 0", null)]
     [TestCase("dialog-option", "Dialog_NodeTree x", "dialog-option: the option must be an index of 0 or more, got 'x'")]
     [TestCase("expect-gizmo", "$monolith Activate disabled", null)]
+    [TestCase("expect-gizmo", "$monolith @targeter guarded", null)]
+    [TestCase("expect-gizmo", "$monolith @targeter absent", null)]
+    [TestCase("expect-gizmo", "5 @Targeter enabled",
+        "expect-gizmo: the gizmo must be a label word or @targeter, got '@Targeter'")]
     [TestCase("expect-gizmo", "5 Activate maybe",
-        "expect-gizmo: the state must be enabled, disabled or absent, got 'maybe'")]
+        "expect-gizmo: the state must be enabled, disabled, guarded or absent, got 'maybe'")]
     [TestCase("expect-option", "$console $pawn Pilot dead", null)]
     [TestCase("expect-option", "5 6 Pilot alive", "expect-option: the state must be live, dead or absent, got 'alive'")]
     [TestCase("expect-option", "5 x Pilot live", "expect-option: the pawn must be a thing id or a $name, got 'x'")]
@@ -268,6 +364,88 @@ public class DlcChecksTest
     [TestCase(true, false, "enabled")]
     public void GizmoState_ReadsWhatThePlayerSees(bool found, bool disabled, string state) =>
         DlcChecks.GizmoState(found, disabled).Should().Be(state);
+
+    // guarded: disabled with an unsafe action tooltip. A guard tooltip on a gizmo that is not disabled, or on none,
+    // changes nothing.
+    [TestCase(false, false, false, "absent")]
+    [TestCase(false, true, true, "absent")]
+    [TestCase(true, false, false, "enabled")]
+    [TestCase(true, false, true, "enabled")]
+    [TestCase(true, true, false, "disabled")]
+    [TestCase(true, true, true, "guarded")]
+    public void GizmoState_TellsTheGuardFromOtherReasons(bool found, bool disabled, bool guarded, string state) =>
+        DlcChecks.GizmoState(found, disabled, guarded).Should().Be(state);
+
+    // `disabled` accepts any greyed out gizmo, `guarded` only one the guard greyed out.
+    [TestCase("disabled", "disabled", true)]
+    [TestCase("disabled", "guarded", true)]
+    [TestCase("guarded", "guarded", true)]
+    [TestCase("guarded", "disabled", false)]
+    [TestCase("guarded", "enabled", false)]
+    [TestCase("guarded", "absent", false)]
+    [TestCase("enabled", "guarded", false)]
+    [TestCase("absent", "absent", true)]
+    [TestCase("enabled", "enabled", true)]
+    public void GizmoMeets_LetsDisabledAcceptGuarded(string expected, string found, bool meets) =>
+        DlcChecks.GizmoMeets(expected, found).Should().Be(meets);
+
+    // The targeter word takes the command flagged as carrying the thing's targeting icon, whatever its label: the
+    // monolith's Activate command is labelled by the level (activateGizmoText + "..."), so the label word found none.
+    [Test]
+    public void TargeterWord_FindsTheOneCommandWithTheThingsIcon_WhateverItsLabel()
+    {
+        string[] labels = ["Study", "Entity codex...", "Begin something...", "DEV: Activate"];
+        DlcChecks.FindGizmo(labels, [false, false, true, false], DlcChecks.TargeterWord, out var refusal)
+            .Should().Be(2);
+        refusal.Should().BeNull();
+
+        DlcChecks.FindGizmo(labels, [false, false, false, false], DlcChecks.TargeterWord, out refusal).Should().Be(-1);
+        refusal.Should().Be("no command carries the thing's targeting icon; labels: Study, Entity codex..., " +
+                            "Begin something..., DEV: Activate");
+
+        DlcChecks.FindGizmo(labels, [true, false, true, false], DlcChecks.TargeterWord, out refusal).Should().Be(-1);
+        refusal.Should().Be("two commands carry the thing's targeting icon: Study, Begin something...");
+
+        // A label word ignores the flags and matches as MatchOne.
+        DlcChecks.FindGizmo(labels, [], "codex", out refusal).Should().Be(1);
+        DlcChecks.FindGizmo(labels, [], "Activate", out refusal).Should().Be(3);
+    }
+
+    // The driver's icon test (Drive.FindCommand): a candidate is the command's icon when it is a Command_Action, else
+    // null. Only the same icon object marks a command; a thing whose targeting icon did not load fails the step, so
+    // `@targeter absent` cannot pass in a batch instance whose texture is missing while the command is there.
+    [Test]
+    public void TargeterFlags_MarkOnlyTheSameIcon_AndAMissingIconFails()
+    {
+        var icon = new object();
+        var other = new object();
+        DlcChecks.TargeterFlags(icon, [other, null, icon], ReferenceEquals).Should().Equal(false, false, true);
+
+        var none = () => DlcChecks.TargeterFlags<object>(null, [other, icon], ReferenceEquals);
+        none.Should().Throw<InvalidOperationException>()
+            .WithMessage("@targeter: the thing has no targeting icon to find its command by");
+    }
+
+    // `guarded` needs the thing's own guard's tooltip: the monolith's is MONO-AWAKEN's. The gravship entries' tooltip,
+    // a vanilla reason (the monolith's own discovery text is shaped like this one) and no reason read disabled.
+    [Test]
+    public void GuardReason_IsTheThingsOwnGuardTooltipOnly()
+    {
+        DlcChecks.GuardIdFor("Building_VoidMonolith").Should().Be("MONO-AWAKEN");
+        DlcChecks.GuardIdFor("Building_GravEngine").Should().BeNull();
+
+        var mono = UnsafeActionTable.TooltipOf(DlcChecks.GuardIdFor("Building_VoidMonolith")!);
+        mono.Should().Be("Not safe in multiplayer yet (void awakening). The server owner can allow it for testing.");
+        DlcChecks.IsGuardReason(mono, mono).Should().BeTrue();
+        DlcChecks.IsGuardReason(UnsafeActionTable.TooltipOf("GRAV-PILOT"), mono).Should().BeFalse();
+        DlcChecks.IsGuardReason(UnsafeActionTable.TooltipOf("GRAV-RITUAL"), mono).Should().BeFalse();
+        DlcChecks.IsGuardReason("Requires the discovery of:\n  - 3 more advanced entities", mono).Should().BeFalse();
+        DlcChecks.IsGuardReason(null, mono).Should().BeFalse();
+        DlcChecks.IsGuardReason(mono, null).Should().BeFalse();
+
+        DlcChecks.GizmoState(true, true, DlcChecks.IsGuardReason(UnsafeActionTable.TooltipOf("GRAV-PILOT"), mono))
+            .Should().Be("disabled");
+    }
 
     [TestCase(false, true, false, "absent")]
     [TestCase(true, true, false, "live")]

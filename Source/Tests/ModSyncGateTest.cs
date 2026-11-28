@@ -20,4 +20,13 @@ public class ModSyncGateTest
         Assert.That(ModSyncGate.ConnectAnywayOffText, Does.Contain("desync"));
         Assert.That(ModSyncGate.ConnectAnywayOffText, Does.Not.Contain("—"));
     }
+
+    // The join window's button reads "Fix and restart" (key MpFixAndRestart, JoinDataWindow.cs:374), so the text that
+    // points to it names it the same way (n1 docs audit, text table).
+    [Test]
+    public void SyncOffText_NamesTheFixAndRestartButtonAsItReads()
+    {
+        Assert.That(ModSyncGate.SyncOffText, Does.Contain("Use Fix and restart for the order and settings"));
+        Assert.That(ModSyncGate.SyncOffText, Does.Not.Contain("Fix and Restart"));
+    }
 }

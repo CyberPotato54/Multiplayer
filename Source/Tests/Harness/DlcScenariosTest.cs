@@ -47,7 +47,7 @@ public class DlcScenariosTest
     [Test]
     public void Names_AreRegistered()
     {
-        DlcScenarios.Names.Should().HaveCount(26).And.OnlyHaveUniqueItems();
+        DlcScenarios.Names.Should().HaveCount(27).And.OnlyHaveUniqueItems();
         foreach (var name in DlcScenarios.Names)
             Scenarios.AllNames.Should().Contain(name);
     }
@@ -66,6 +66,98 @@ public class DlcScenariosTest
         DlcScenarios.SeedOf(DlcScenarios.Day6Maker).Should().Be("dlc-two-colony");
         DlcScenarios.SeedOf("dlc-quest1").Should().Be("dlc-day6");
         DlcScenarios.SeedOf("dlc-bio1").Should().Be("dlc-two-colony");
+        DlcScenarios.SeedOf("dlc-ri2").Should().Be("dlc-two-colony-ri2");
+    }
+
+    // Q5708 ops: the growth window opens only at the letter's timeout, so R-BIO2 reads it past the timeout on both roles
+    // and runs past the read.
+    [Test]
+    public void Bio2_ReadsTheWindowPastTheLettersTimeout_OnBothRoles()
+    {
+        var p = Build("dlc-bio2");
+        var birthday = p.PlanA.Steps.Single(s => s.Verb == "devaction" && s.Args[0] == "forcebirthday");
+        var aRead = p.PlanA.Steps.Single(s => s.Verb == "expect-read" && s.Args[0] == "window");
+        var bRead = p.PlanB.Steps.Single(s => s.Verb == "expect-read" && s.Args[0] == "window");
+        var aEnd = p.PlanA.Steps.Single(s => s.Verb == "expect-no-error");
+        aRead.Condition.Kind.Should().Be(ConditionKind.TimerAtLeast);
+        bRead.Condition.Should().Be(aRead.Condition);
+        (aRead.Condition.Number - birthday.Condition.Number).Should().BeGreaterThan(DlcScenarios.GrowthLetterTimeout);
+        aRead.Args.Should().Equal("window", DlcScenarios.GrowthWindow, "1");
+        bRead.Args.Should().Equal("window", DlcScenarios.GrowthWindow, "0");
+        aEnd.Condition.Number.Should().BeGreaterThan(aRead.Condition.Number);
+        Scenarios.DefaultTicks("dlc-bio2").Should().BeGreaterThan(DlcScenarios.BioTwoCheckAt);
+    }
+
+    // R-MONO2: the reveal letter goes to A's archive, which B's History view never lists, so both roles wait for it in
+    // A's archive as their own PC holds it; 600 timers after `revealed` both check A's archive holds it and record the
+    // count, and A also checks its own History view.
+    // R-BIO2's machine check comes at the session's start (`grown`): the colonist bar's window option reads 1 on A and
+    // 0 on B, at the signal and 600 timers later (ctl-a, without BIO-2, offers it to B). A's resume watchers cover both
+    // maps, so a letter pause no longer stops the clocks before the timeout.
+    [Test]
+    public void Bio2_ReadsTheWindowOptionAtTheSessionsStart_AndResumesPauses()
+    {
+        var p = Build("dlc-bio2");
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            var expected = plan.Role == "a" ? "1" : "0";
+            var texts = Texts(plan);
+            var wait = texts.IndexOf("wait-read growth-session 901 1 grown");
+            wait.Should().BeGreaterThan(-1, plan.Role);
+            texts[wait + 1].Should().Be("expect-read growth-option 901 " + expected, plan.Role);
+            plan.Steps[wait + 1].Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, "grown"));
+            texts[wait + 2].Should().Be("expect-read growth-option 901 " + expected, plan.Role);
+            plan.Steps[wait + 2].Condition.Should().Be(new PlanCondition(ConditionKind.TimerAfter, 600));
+        }
+        var a = Texts(p.PlanA);
+        a.Should().Contain("resume-paused 0 3").And.Contain("resume-paused 1 3");
+        a.IndexOf("resume-paused 0 3").Should().BeLessThan(a.IndexOf("mark start"));
+        Texts(p.PlanB).Should().NotContain(t => t.StartsWith("resume-paused"));
+    }
+
+    [Test]
+    public void MonoTwo_WaitsForTheRevealLetterInAsArchive_OnBothRoles()
+    {
+        var p = Build("dlc-mono2");
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            var steps = plan.Steps.ToList();
+            var texts = Texts(plan);
+            var start = texts.IndexOf("mark start");
+            var wait = texts.IndexOf("wait-read archive-letters 16:ThreatBig 1 revealed");
+            wait.Should().BeGreaterThan(start, plan.Role);
+            steps[wait + 1].Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, "revealed"), plan.Role);
+            texts[wait + 2].Should().Be("expect-archive 16 letter any 1 def:ThreatBig", plan.Role);
+            steps[wait + 2].Condition.Should().Be(new PlanCondition(ConditionKind.TimerAfter, 600));
+            texts[wait + 3].Should().Be("expect-read archive-letters 16:ThreatBig *", plan.Role);
+            texts.Should().NotContain(t => t.StartsWith("wait-read history-letters"), plan.Role);
+        }
+        var a = Texts(p.PlanA);
+        a.Should().ContainInOrder("expect-read archive-letters 16:ThreatBig *", "expect-news view letter def:ThreatBig 1",
+            "expect-read history-letters ThreatBig *");
+        Texts(p.PlanB).Should().NotContain(t => t.StartsWith("expect-news") || t.StartsWith("expect-read history"));
+        Scenarios.DefaultTicks("dlc-mono2").Should().Be(36000);
+    }
+
+    [Test]
+    public void RiTwo_RunsOnTheDerivedSeed_AndCountsTheFestivalLetterInAsArchiveOnly()
+    {
+        DlcScenarios.SeedOf("dlc-ri2").Should().Be("dlc-two-colony-ri2");
+        var p = Build("dlc-ri2");
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            Texts(plan).Should().NotContain(t => t.StartsWith("devaction"), "the derived seed needs no time jump");
+            var checks = plan.Steps.Where(s => s.Verb == "expect-archive").ToList();
+            checks.Should().HaveCount(2);
+            checks[0].Args.Take(5).Should().Equal("16", "letter", "any", "1", "def:NeutralEvent");
+            checks[1].Args.Take(6).Should().Equal("18", "letter", "any", "0", "0", "def:NeutralEvent");
+            foreach (var check in checks)
+                check.Args.TakeLast(2).Should().Equal("label:" + DlcScenarios.FestivalLabelWord, "since:218542");
+            var at = plan.Steps.ToList().IndexOf(checks[0]);
+            plan.Steps[at].Condition.Should().Be(new PlanCondition(ConditionKind.TimerAtLeast, Start + DlcScenarios.RiTwoCheckAt));
+            plan.Steps[at + 1].Should().Be(checks[1]);
+        }
+        Scenarios.DefaultTicks("dlc-ri2").Should().BeGreaterThan(DlcScenarios.RiTwoCheckAt);
     }
 
     [Test]
@@ -191,6 +283,162 @@ public class DlcScenariosTest
             plan.Steps.Should().Contain(s => s.Verb == "mark" && s.Args[0] == "restart", plan.Role);
     }
 
+    // R-ANO4: A views the corpse's cell and the debug teleport moves it; both roles read its cell four times. The
+    // check is the first read after the click: A's read of `thing-cell $corpse` at ActAt + 2,400 (k = 2), which must
+    // differ from the cell kept before the click. B never views A's map.
+    [Test]
+    public void AnoFour_TeleportsTheCorpseWhileAViewsIt()
+    {
+        var p = Build("dlc-ano4");
+        var a = Texts(p.PlanA);
+        var keep = a.IndexOf("expect-read thing-cell $corpse *>corpseCell");
+        var view = a.IndexOf("view-map 0 $corpseCell");
+        var click = a.IndexOf("gizmo-click $corpse Teleport");
+        keep.Should().BeGreaterThan(a.IndexOf("bind-thing corpse " + DlcScenarios.CorpseDef + " 0 newest"));
+        view.Should().BeGreaterThan(keep);
+        click.Should().BeGreaterThan(view);
+        // "DEV: Teleport" needs god mode (DebugSettings.ShowDevGizmos): A turns it on right before the click at
+        // ActAt + 1,500 and off right after it. B never turns it on.
+        a[click - 1].Should().Be("god-mode on");
+        a[click + 1].Should().Be("god-mode off");
+        var godOn = p.PlanA.Steps[click - 1];
+        p.PlanA.Steps[click].Condition.Kind.Should().Be(ConditionKind.Playing);
+        p.PlanA.Steps[click + 1].Condition.Kind.Should().Be(ConditionKind.Playing);
+        p.PlanB.Steps.Should().NotContain(s => s.Verb == "god-mode");
+        var clickStep = godOn;
+        var kept = p.PlanA.Steps.Single(s => s.Verb == "devaction");
+        (clickStep.Condition.Number - kept.Condition.Number).Should().Be(1500);
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            var reads = plan.Steps.Where(s => s.Verb == "expect-read" && s.Args[2] == "*").ToList();
+            reads.Select(r => r.Condition.Number - kept.Condition.Number).Should().Equal(1200, 2400, 3600, 4800);
+            reads.Should().OnlyContain(r => r.Args[0] == "thing-cell" && r.Args[1] == "$corpse");
+        }
+        var afterClick = p.PlanA.Steps.Where(s => s.Verb == "expect-read" && s.Args[2] == "*")
+            .First(r => r.Condition.Number > clickStep.Condition.Number);
+        (afterClick.Condition.Number - kept.Condition.Number).Should().Be(2400);
+        // The machine check: right after A's k = 2 reading, A reads the cell again and it must differ from the kept one.
+        var differs = p.PlanA.Steps.Single(s => s.Args.Count == 3 && s.Args[2] == "!$corpseCell");
+        differs.Verb.Should().Be("expect-read");
+        differs.Condition.Should().Be(afterClick.Condition);
+        p.PlanB.Steps.Should().NotContain(s => s.Args.Count == 3 && s.Args[2].StartsWith("!"));
+        p.PlanB.Steps.Where(s => s.Verb == "view-map").Select(s => s.Args[0]).Should().OnlyContain(m => m == "1");
+        p.PlanB.Steps.Should().NotContain(s => s.Verb == "gizmo-click");
+        // ctl-a reads A's camera, and a batch camera's view rect holds no cell: run refuses a batch A.
+        DlcScenarios.ModeRefusal("dlc-ano4", LaunchMode.Batch, LaunchMode.Batch).Should().Contain("--mixed");
+        DlcScenarios.ModeRefusal("dlc-ano4", LaunchMode.Windowed, LaunchMode.Batch).Should().BeNull();
+    }
+
+    // R-MONO3: A sets level Waking, fires the pit gate and begins its collapse (PitGate.BeginCollapsing, synced and
+    // debug only). The collapse lasts 25,000 to 27,500 ticks and stage 2 holds the last 3,600, so the row runs past
+    // the latest collapse tick. A and B stay on their own maps.
+    [Test]
+    public void MonoThree_CollapsesTheGateWhileAViewsIt()
+    {
+        var p = Build("dlc-mono3");
+        var a = Texts(p.PlanA);
+        a.Should().ContainInOrder("devaction setanomalylevel... Waking", "devaction doincident PitGate",
+            "wait-read thing-count 0:PitGate 1 emerged", "bind-thing pitgate PitGate 0 newest", "pit-collapse $pitgate");
+        p.PlanB.Steps.Should().NotContain(s => s.Verb == "pit-collapse");
+        // The gate emerges 5,000 to 20,000 ticks after the incident: each role watches for it and binds it at a
+        // deadline 600 timers after the latest emergence. The bind is a timer step, so a gate that never emerges fails
+        // the bind at that timer; no step waits for the watcher's signal, which would block until the slow limit.
+        DlcScenarios.PitBindAt.Should().Be(DlcScenarios.ActAt + 300 + DlcScenarios.PitEmergeMaxTicks + 600);
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            var texts = Texts(plan);
+            var wait = texts.IndexOf("wait-read thing-count 0:PitGate 1 emerged");
+            wait.Should().BeGreaterThan(texts.IndexOf("mark start"), plan.Role);
+            texts[wait + 1].Should().Be("bind-thing pitgate PitGate 0 newest", plan.Role);
+            plan.Steps[wait + 1].Condition.Should().Be(
+                new PlanCondition(ConditionKind.TimerAtLeast, Start + DlcScenarios.PitBindAt), plan.Role);
+            plan.Steps.Should().NotContain(s => s.Condition.Kind == ConditionKind.Event && s.Condition.Name == "emerged",
+                plan.Role);
+            texts.IndexOf("wait-read pit-stage $pitgate 2 stage2").Should().BeGreaterThan(wait + 1, plan.Role);
+        }
+        // The pass read of both roles: wait for stage 2, then read 2 again 300 timers later.
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            var texts = Texts(plan);
+            var wait = texts.IndexOf("wait-read pit-stage $pitgate 2 stage2");
+            wait.Should().BeGreaterThan(-1, plan.Role);
+            // wait-read does not block: the next step waits for its signal, and the read comes 300 timers after that.
+            texts[wait + 1].Should().Be("mark stage2");
+            plan.Steps[wait + 1].Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, "stage2"));
+            texts[wait + 2].Should().Be("expect-read pit-stage $pitgate 2");
+            plan.Steps[wait + 2].Condition.Should().Be(new PlanCondition(ConditionKind.TimerAfter, 300));
+        }
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+            plan.Steps.Where(s => s.Verb == "view-map").Select(s => s.Args[0]).Should()
+                .OnlyContain(m => m == (plan.Role == "a" ? "0" : "1"));
+        // The bind deadline, and with it the send, stays inside PitCollapseBeginBy past the latest emergence.
+        (DlcScenarios.PitBindAt - DlcScenarios.ActAt - DlcScenarios.PitEmergeMaxTicks).Should()
+            .BeLessThan(DlcScenarios.PitCollapseBeginBy);
+        Scenarios.DefaultTicks("dlc-mono3").Should().BeGreaterThan(DlcScenarios.ActAt + DlcScenarios.PitCollapseBeginBy +
+            DlcScenarios.PitEmergeMaxTicks + DlcScenarios.PitCollapseMaxTicks);
+    }
+
+    // The v0.1.1 rig run: every hold row try failed A's end check on the known batch Verse.Text line of the join point
+    // reload. The hold rows' end checks leave out the known errors (`expect-no-error unknown`), on A and on B's return
+    // plan; every other row keeps the plain check.
+    [Test]
+    public void HoldRows_EndChecksLeaveOutTheKnownErrors()
+    {
+        foreach (var name in Rows)
+        {
+            var p = Build(name);
+            var hold = name is "dlc-hold2" or "dlc-hold3";
+            var plans = new List<Plan> { p.PlanA };
+            plans.AddRange(p.Actions.OfType<RestartInstanceAfterQuit>().Select(r => r.Plan));
+            if (!hold)
+                plans.Add(p.PlanB);
+            if (hold)
+                plans.Should().HaveCountGreaterThan(1, $"{name} has A's plan and a return plan");
+            foreach (var plan in plans)
+            {
+                var unknown = plan.Steps.Where(s => s.Verb == "expect-no-error" && s.Args.SequenceEqual(["unknown"]));
+                // Each hold plan (A's and each return plan) ends with exactly one; no other plan has one.
+                unknown.Should().HaveCount(hold ? 1 : 0, $"{name} {plan.Role}");
+                if (!plan.Steps.Any(s => s.Verb == "expect-no-error"))
+                    continue;
+                var end = plan.Steps.Last(s => s.Verb == "expect-no-error");
+                end.Args.Should().Equal(hold ? new[] { "unknown" } : Array.Empty<string>(), $"{name} {plan.Role}");
+            }
+        }
+    }
+
+    // R-HOLD2 and R-HOLD3 pin the path of the debug quest. Whether the generated quest runs is for the rig run to say.
+    [Test]
+    public void HoldRows_UseTheQuestPathOfAScriptThatPeacefulSeedsAccept()
+    {
+        DlcScenarios.HoldScript.Should().Be("ThreatReward_GameCondition_Joiner");
+        var p2 = Build("dlc-hold2");
+        p2.PlanA.Steps.Single(s => s.Verb == "devaction" && s.Args[0] == "generatequest...").Args
+            .Should().Equal("generatequest...", "ThreatReward_GameCondition_Joiner", "500points", "world");
+        p2.PlanA.Steps.Single(s => s.Verb == "expect-quest").Args[0].Should().Be("ThreatReward_GameCondition_Joiner");
+        var p3 = Build("dlc-hold3");
+        p3.PlanB.Steps.Single(s => s.Verb == "devaction" && s.Args[0] == "generatequest...").Args
+            .Should().Equal("generatequest...", "ThreatReward_GameCondition_Joiner", "500points");
+        p3.PlanA.Steps.Single(s => s.Verb == "quest-clock").Args[0].Should().Be("ThreatReward_GameCondition_Joiner");
+        // The offer lasts 1 to 2 days (60,000 to 120,000 ticks) of B's map clock; the row runs past the longest.
+        Scenarios.DefaultTicks("dlc-hold3").Should().BeGreaterThan(DlcScenarios.ActAt + 120000);
+    }
+
+    // wait-read does not block (its watcher raises the signal later), so the step after it must wait for the signal.
+    [Test]
+    public void MonoEnd_ChecksTheCreditsAfterTheDisruptSignal_OnBothRoles()
+    {
+        var p = Build("dlc-mono-end");
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            var steps = plan.Steps.ToList();
+            var wait = steps.FindIndex(s => s.Verb == "wait-read");
+            steps[wait + 1].Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, "disrupted"), plan.Role);
+            steps[wait + 2].Verb.Should().Be("expect-read");
+            steps[wait + 2].Condition.Kind.Should().Be(ConditionKind.TimerAfter);
+        }
+    }
+
     [Test]
     public void Save1_IsSecondColonyWithoutItsConsoleJoinPoints()
     {
@@ -292,8 +540,11 @@ public class DlcScenariosTest
 
         var a = Texts(p.PlanA);
         a.Should().ContainInOrder("devaction setanomalylevel... Waking", "expect-read unsafe-actions - on",
-            "mark unsafe-off", "wait-read unsafe-actions - off flag-off", "expect-gizmo 903 Activate disabled",
+            "mark unsafe-off", "wait-read unsafe-actions - off flag-off", "expect-gizmo 903 @targeter guarded",
             "forge-activate $colonist 903");
+        // The gizmo read runs on A's own flag-off signal, before the forge.
+        p.PlanA.Steps.Single(s => s.Verb == "expect-gizmo").Condition.Should()
+            .Match<PlanCondition>(c => c.Kind == ConditionKind.Event && c.Name == "flag-off");
         var forge = p.PlanA.Steps.Single(s => s.Verb == "forge-activate");
         p.PlanA.Steps.Take(p.PlanA.Steps.ToList().IndexOf(forge)).Should()
             .Contain(s => s.Condition.Kind == ConditionKind.Event && s.Condition.Name == "flag-off",
@@ -301,6 +552,31 @@ public class DlcScenariosTest
         Texts(p.PlanB).Should().ContainInOrder("mark unsafe-off", "wait-read unsafe-actions - off flag-off");
         foreach (var plan in new[] { p.PlanA, p.PlanB })
             ShowsTheCancel(plan, "MONO-AWAKEN", "ActivateMonolith");
+    }
+
+    // R1Q: every rig read of the label word "Activate" at Waking found no command (absent), on 5707, 5708 and 5709.
+    // Every row that reads or clicks the monolith's Activate command names it by its icon, as the mod's guard does,
+    // and the rows that expect the guard expect `guarded`, which a vanilla reason cannot give.
+    [Test]
+    public void TheMonolithRows_NameTheActivateCommandByItsIcon()
+    {
+        foreach (var (row, step) in new[]
+                 {
+                     (Reload, "expect-gizmo 903 @targeter guarded"),
+                     ("dlc-guard-off", "expect-gizmo 903 @targeter guarded"),
+                     ("dlc-guard-on", "expect-gizmo 903 @targeter enabled"),
+                     ("dlc-mono-end", "gizmo-click 903 @targeter"),
+                 })
+        {
+            var p = Build(row);
+            Texts(p.PlanA).Should().Contain(step, row);
+            foreach (var plan in ProcessPlans(p))
+            {
+                plan.Steps.Where(s => s.Verb is "expect-gizmo" or "gizmo-click")
+                    .Should().OnlyContain(s => s.Args[1] == DlcChecks.TargeterWord, row);
+                PlanParser.Parse(PlanText.Format(plan)).Steps.Should().HaveCount(plan.Steps.Count, row);
+            }
+        }
     }
 
     [Test]

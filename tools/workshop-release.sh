@@ -6,7 +6,8 @@
 #   --dry-run  builds <out>/content and <out>/workshop_item.vdf and prints the steamcmd command. It runs nothing else.
 #   --upload   does the same, then runs exactly the printed command and passes its exit code on.
 #   --create   lets --upload create a new Workshop item (item id 0). Without it --upload refuses id 0.
-# Environment: GITLEAKS (default gitleaks); STEAMCMD and STEAM_LOGIN (both required by --upload only).
+# Environment: GITLEAKS (default gitleaks); STEAMCMD and STEAM_LOGIN (both required by --upload only);
+# MP_PRIVATE_STRINGS_FILE (the private-string list, default private-strings.txt in the public subfolder beside this script; tests set it).
 # --item-file holds the Workshop item id. Without the option the script reads About/PublishedFileId.txt of the
 # repository it lives in (found from the script's own folder, not the current folder); without that file the id is 0
 # and the first upload creates the item. Its id then goes into About/PublishedFileId.txt. A named item file that does
@@ -266,6 +267,47 @@ while IFS= read -r -d '' file; do
   if LC_ALL=C grep -I -q -E -- "$private_ip" "$file"; then fail "the package holds a private network address in $rel"; fi
   if LC_ALL=C grep -I -q -E -- "$email" "$file"; then fail "the package holds an e-mail address in $rel"; fi
 done < <(find "$content" -type f -print0)
+
+# Private strings. The list is private-strings.txt in the public subfolder beside this script (the export leaves that
+# folder out, so a public clone has no list), or the file named by MP_PRIVATE_STRINGS_FILE. Every text file is checked,
+# and the strings of every .dll and .pdb in ASCII and in UTF-16LE. A hit names the file and the part of the pattern
+# that matched, never the matched text. Without a list the check is skipped.
+ps_dir="pub""lic"
+ps_file="${MP_PRIVATE_STRINGS_FILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${ps_dir}/private-strings.txt}"
+if [ ! -f "$ps_file" ]; then
+  # The path is assembled so that this exported script does not name the folder the export leaves out.
+  echo "private-string check skipped: no tools/${ps_dir}/private-strings.txt"
+else
+  command -v strings >/dev/null || fail "strings (binutils) is not installed, the private-string check needs it"
+  ps_parts="$tmp/private-parts"
+  sed -e 's/\r$//' -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$ps_file" | tr '|' '\n' | sed '/^$/d' > "$ps_parts"
+  [ -s "$ps_parts" ] || fail "the private-string list $ps_file holds no pattern"
+  while IFS= read -r part; do
+    rc=0; grep -E -- "$part" /dev/null || rc=$?
+    [ "$rc" -le 1 ] || fail "the private-string list $ps_file holds a pattern part that is not a valid extended regex: $part"
+  done < "$ps_parts"
+  ps_which() { # <file to scan> prints the first pattern part that matches it
+    local part
+    while IFS= read -r part; do
+      if LC_ALL=C grep -a -q -i -E -e "$part" -- "$1"; then printf '%s' "$part"; return 0; fi
+    done < "$ps_parts"
+    return 1
+  }
+  ps_scan="$tmp/private-strings-scan"
+  while IFS= read -r -d '' file; do
+    rel="${file#"$content"/}"
+    ps_hit=""
+    case "$rel" in
+      *.dll|*.pdb)
+        { LC_ALL=C strings -a -n 4 -e s -- "$file"; LC_ALL=C strings -a -n 4 -e l -- "$file"; } > "$ps_scan"
+        if LC_ALL=C grep -a -q -i -E -f "$ps_parts" -- "$ps_scan"; then ps_hit="$(ps_which "$ps_scan")"; fi ;;
+      *)
+        if LC_ALL=C grep -I -q -i -E -f "$ps_parts" -- "$file"; then ps_hit="$(ps_which "$file")"; fi ;;
+    esac
+    [ -z "$ps_hit" ] || fail "the package holds a private string in $rel (matched pattern part: $ps_hit)"
+  done < <(find "$content" -type f -print0)
+  echo "private strings: no findings"
+fi
 
 # 9. A known item id goes into the content.
 if [ "$item_id" != "0" ]; then

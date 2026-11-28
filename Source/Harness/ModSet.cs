@@ -154,8 +154,25 @@ public sealed class ModSet
 /// modsets\<name>\: modset.txt, the imported copies and their manifests (A146).
 public static class ModSetStore
 {
-    public const string DefaultWorkshop = @"T:\SteamLibrary\steamapps\workshop\content\294100";
     public const string MarkerFile = "harness-modset.txt";
+
+    /// The Workshop content folder of RimWorld in the Steam library that holds steamGame:
+    /// <library>\steamapps\common\<game> gives <library>\steamapps\workshop\content\294100. Both separators count, and
+    /// the result keeps the one steamGame uses, so a Windows path gives the same folder on any OS. A steamGame whose
+    /// parent is not common or whose grandparent is not steamapps (either case) is refused.
+    public static string WorkshopFor(string steamGame)
+    {
+        var separators = new[] { '\\', '/' };
+        var separator = steamGame.Contains('\\') ? '\\' : '/';
+        var parts = steamGame.TrimEnd(separators).Split(separators);
+        if (parts.Length < 4
+            || !parts[^2].Equals("common", StringComparison.OrdinalIgnoreCase)
+            || !parts[^3].Equals("steamapps", StringComparison.OrdinalIgnoreCase))
+            throw new ModSetException(
+                $"steamGame '{steamGame}' is not a <Steam library>\\steamapps\\common\\RimWorld folder, give --workshop");
+
+        return string.Join(separator, parts[..^2].Append("workshop").Append("content").Append("294100"));
+    }
 
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 

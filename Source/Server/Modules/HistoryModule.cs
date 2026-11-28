@@ -36,6 +36,8 @@ public static class HistoryModule
         server.EverySecond += server.modPin.OnSecond;
         server.modPin.LoadAtStart();
         server.modPin.LogNeedsAccounts();
+        server.readySignal = new ReadySignal(server);
+        server.EverySecond += server.readySignal.OnSecond;
         server.plannedMods = new PlannedModList(server, host.DataDir);
         server.plannedMods.Load();
         var store = new EvidenceStore(host.DataDir);

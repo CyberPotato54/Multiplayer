@@ -24,7 +24,7 @@ namespace Multiplayer.Client
     [HarmonyPatch(typeof(MainMenuDrawer), nameof(MainMenuDrawer.DoMainMenuControls))]
     public static class MainMenu_AddHeight
     {
-        static void Prefix(ref Rect rect) => rect.height += 45f;
+        static void Prefix(ref Rect rect) => rect.height += 45f + RejoinMenu.ExtraHeight;
     }
 
     [HarmonyPatch(typeof(OptionListingUtility), nameof(OptionListingUtility.DrawOptionListing))]
@@ -60,6 +60,9 @@ namespace Multiplayer.Client
                                 VersionChecker.OpenNewVersionDialogIfApplicable();
                             }
                         }));
+
+                    if (RejoinMenu.Shown)
+                        optList.Insert(newColony + 2, RejoinMenu.Option());
                 }
             }
 

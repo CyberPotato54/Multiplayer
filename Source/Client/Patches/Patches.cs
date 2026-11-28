@@ -3,6 +3,7 @@ using Multiplayer.API;
 using RimWorld;
 using RimWorld.Planet;
 using System;
+using System.Globalization;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -175,14 +176,14 @@ namespace Multiplayer.Client
         public static bool DoubleSave_Prefix(string label, ref double value)
         {
             if (Scribe.mode != LoadSaveMode.Saving) return true;
-            Scribe.saver.WriteElement(label, value.ToString("G17"));
+            Scribe.saver.WriteElement(label, value.ToString("G17", CultureInfo.InvariantCulture));
             return false;
         }
 
         public static bool FloatSave_Prefix(string label, ref float value)
         {
             if (Scribe.mode != LoadSaveMode.Saving) return true;
-            Scribe.saver.WriteElement(label, value.ToString("G9"));
+            Scribe.saver.WriteElement(label, value.ToString("G9", CultureInfo.InvariantCulture));
             return false;
         }
     }

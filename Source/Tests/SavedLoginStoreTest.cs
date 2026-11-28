@@ -35,7 +35,12 @@ public class SavedLoginStoreTest
     private string StorePath => dir.File(SavedLoginStore.FileName);
 
     private static SavedLogin Login(string server, string user, string password = "pw", string? key = null,
-        bool accounts = false) => new(server, user, password, "", key, accounts);
+        bool accounts = false, SavedKey? loginKey = null) => new(server, user, password, "", key, accounts, loginKey);
+
+    // Made-up salt and key bytes.
+    private static SavedKey MadeUpKey(byte start = 7) => new(50000,
+        Enumerable.Range(0, 16).Select(i => (byte)(start + i)).ToArray(),
+        Enumerable.Range(0, 32).Select(i => (byte)(start * 3 + i)).ToArray());
 
     [Test]
     public void SaveFindForget()
@@ -267,7 +272,7 @@ public class SavedLoginStoreTest
         Assert.That(store.Save(Login(Host, "bob", Secret, key, true)), Is.True);
 
         Assert.That(FileText, Does.Not.Contain(Secret).And.Not.Contain(key));
-        Assert.That(FileText, Does.Contain("version=\"2\"").And.Contain("password=\"fake1:").And.Contain("key=\"fake1:"));
+        Assert.That(FileText, Does.Contain("version=\"3\"").And.Contain("password=\"fake1:").And.Contain("key=\"fake1:"));
 
         var again = new SavedLoginStore(StorePath, protector: new FakeProtector()).Find(Host, "bob")!;
         Assert.That(again.Password, Is.EqualTo(Secret));
@@ -281,7 +286,7 @@ public class SavedLoginStoreTest
         var key = DeviceKey.Create();
         new SavedLoginStore(StorePath).Save(Login(Host, "bob", Secret, key, true));
 
-        Assert.That(FileText, Does.Contain("version=\"2\"").And.Contain("password=\"plain1:" + Secret + "\"")
+        Assert.That(FileText, Does.Contain("version=\"3\"").And.Contain("password=\"plain1:" + Secret + "\"")
             .And.Contain("key=\"plain1:" + key + "\""));
         var again = new SavedLoginStore(StorePath).Find(Host, "bob")!;
         Assert.That(again.Password, Is.EqualTo(Secret));
@@ -308,7 +313,7 @@ public class SavedLoginStoreTest
         Assert.That(entry.Accounts, Is.True);
         Assert.That(entry.Saved, Is.EqualTo("2026-11-01"), "the migration keeps the saved date");
 
-        Assert.That(FileText, Does.Not.Contain(Secret).And.Not.Contain(key).And.Contain("version=\"2\""));
+        Assert.That(FileText, Does.Not.Contain(Secret).And.Not.Contain(key).And.Contain("version=\"3\""));
         Assert.That(new SavedLoginStore(StorePath, protector: new FakeProtector()).Find(Host, "bob")!.Password,
             Is.EqualTo(Secret));
     }
@@ -447,5 +452,164 @@ public class SavedLoginStoreTest
         Assert.That(SavedSecret.Decode(null, protector), Is.EqualTo(""));
         Assert.That(SavedSecret.Encode("x:y", null), Is.EqualTo("plain1:x:y"));
         Assert.That(SavedSecret.Decode("plain1:x:y", protector), Is.EqualTo("x:y"));
+    }
+
+    // ---- Version 3: the login key ----
+
+    private static string Version2(string storedPassword, string? storedKey = null) =>
+        "<savedLogins version=\"2\"><login server=\"" + Host + "\" user=\"bob\" saved=\"2026-11-01\" password=\"" +
+        storedPassword + "\"" + (storedKey != null ? " key=\"" + storedKey + "\"" : "") +
+        " accounts=\"1\" /></savedLogins>";
+
+    [Test]
+    public void V3_RoundTrip_KeepsTheLoginKey()
+    {
+        var device = DeviceKey.Create();
+        var loginKey = MadeUpKey();
+        var store = new SavedLoginStore(StorePath, protector: new FakeProtector());
+        Assert.That(store.Save(Login(Host, "bob", "", device, true, loginKey)), Is.True);
+
+        Assert.That(FileText, Does.Contain("version=\"3\"").And.Contain("loginKey=\"fake1:"));
+        Assert.That(FileText, Does.Not.Contain(loginKey.Format())
+            .And.Not.Contain(Convert.ToBase64String(loginKey.SaltedPassword))
+            .And.Not.Contain(Convert.ToBase64String(loginKey.Salt)));
+
+        var again = new SavedLoginStore(StorePath, protector: new FakeProtector()).Find(Host, "bob")!;
+        Assert.That(again.LoginKey, Is.Not.Null);
+        Assert.That(again.LoginKey!.Format(), Is.EqualTo(loginKey.Format()));
+        Assert.That(again.Password, Is.EqualTo(""));
+        Assert.That(again.Key, Is.EqualTo(device));
+        Assert.That(again.Accounts, Is.True);
+    }
+
+    [Test]
+    public void V3_WithoutAProtector_TheLoginKeyIsTaggedPlainText()
+    {
+        var loginKey = MadeUpKey();
+        new SavedLoginStore(StorePath).Save(Login(Host, "bob", "", loginKey: loginKey));
+        Assert.That(FileText, Does.Contain("loginKey=\"plain1:" + loginKey.Format() + "\""));
+        Assert.That(new SavedLoginStore(StorePath).Find(Host, "bob")!.LoginKey!.Format(), Is.EqualTo(loginKey.Format()));
+    }
+
+    [Test]
+    public void NoLoginKey_WritesNoLoginKeyAttribute()
+    {
+        new SavedLoginStore(StorePath, protector: new FakeProtector()).Save(Login(Host, "bob", ""));
+        Assert.That(FileText, Does.Not.Contain("loginKey="));
+    }
+
+    [TestCase("plain1:not a key")]
+    [TestCase("plain1:scram1$49999$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")]
+    [TestCase("fake1:")]
+    [TestCase("unknown:abc")]
+    public void AnUnreadableLoginKey_ReadsAsNoKey_AndTheEntryStays(string stored)
+    {
+        File.WriteAllText(StorePath,
+            "<savedLogins version=\"3\"><login server=\"" + Host + "\" user=\"bob\" saved=\"\" password=\"\" loginKey=\"" +
+            stored + "\" accounts=\"1\" /></savedLogins>");
+        SavedLoginStore? store = null;
+        Assert.DoesNotThrow(() => store = new SavedLoginStore(StorePath, protector: new FakeProtector()));
+        var entry = store!.Find(Host, "bob")!;
+        Assert.That(entry.LoginKey, Is.Null);
+        Assert.That(entry.Accounts, Is.True);
+        Assert.That(File.Exists(StorePath + SavedLoginStore.BadSuffix), Is.False);
+    }
+
+    [Test]
+    public void V2File_LoadsItsPasswordsAsLegacyText()
+    {
+        // A file v0.1.0 wrote: the password is the text, encrypted (fake1) or tagged (plain1).
+        var device = DeviceKey.Create();
+        var protector = new FakeProtector();
+        File.WriteAllText(StorePath, Version2(SavedSecret.Encode(Secret, protector)!, SavedSecret.Encode(device, protector)));
+        var text = FileText;
+
+        var store = new SavedLoginStore(StorePath, protector: new FakeProtector());
+        var entry = store.Find(Host, "bob")!;
+        Assert.That(entry.Password, Is.EqualTo(Secret));
+        Assert.That(entry.LoginKey, Is.Null);
+        Assert.That(entry.Key, Is.EqualTo(device));
+        Assert.That(entry.Accounts, Is.True);
+        Assert.That(store.PasswordCount, Is.EqualTo(1));
+        Assert.That(FileText, Is.EqualTo(text), "a version 2 file is not written again at load");
+
+        File.WriteAllText(StorePath, Version2("plain1:" + Secret));
+        Assert.That(new SavedLoginStore(StorePath).Find(Host, "bob")!.Password, Is.EqualTo(Secret));
+    }
+
+    [Test]
+    public void V2LegacyText_SurvivesTheNextWrite_UntilItIsReplaced()
+    {
+        File.WriteAllText(StorePath, Version2("plain1:" + Secret));
+        var store = new SavedLoginStore(StorePath);
+        store.Save(Login("lnl:other:1", "bob", "", loginKey: MadeUpKey()));
+
+        Assert.That(FileText, Does.Contain("version=\"3\""));
+        Assert.That(new SavedLoginStore(StorePath).Find(Host, "bob")!.Password, Is.EqualTo(Secret));
+    }
+
+    [Test]
+    public void ForgetPassword_BlanksKeyAndText()
+    {
+        var device = DeviceKey.Create();
+        var store = new SavedLoginStore(StorePath);
+        store.Save(Login(Host, "bob", Secret, device, true, MadeUpKey()));
+        store.Save(Login("lnl:other:1", "bob", "", loginKey: MadeUpKey(9)));
+
+        Assert.That(store.ForgetPassword(Host, "bob"), Is.True);
+        var entry = store.Find(Host, "bob")!;
+        Assert.That(entry.Password, Is.EqualTo(""));
+        Assert.That(entry.LoginKey, Is.Null);
+        Assert.That(entry.Key, Is.EqualTo(device), "the device key stays");
+        Assert.That(entry.Accounts, Is.True);
+        Assert.That(store.Find("lnl:other:1", "bob")!.LoginKey, Is.Not.Null, "the other entry keeps its key");
+
+        var again = new SavedLoginStore(StorePath).Find(Host, "bob")!;
+        Assert.That(again.LoginKey, Is.Null);
+        Assert.That(again.Password, Is.EqualTo(""));
+    }
+
+    [Test]
+    public void ForgetAllPasswords_BlanksKeyAndText()
+    {
+        var device = DeviceKey.Create();
+        var store = new SavedLoginStore(StorePath);
+        store.Save(Login(Host, "bob", "", device, true, MadeUpKey()));
+        store.Save(Login("lnl:b:1", "bob", "legacy text"));
+
+        Assert.That(store.ForgetAllPasswords(), Is.True);
+        Assert.That(store.Entries.All(e => e.Password == "" && e.LoginKey == null), Is.True);
+        Assert.That(store.Find(Host, "bob")!.Key, Is.EqualTo(device));
+        Assert.That(store.PasswordCount, Is.EqualTo(0));
+        Assert.That(FileText, Does.Not.Contain("loginKey="));
+        Assert.That(new SavedLoginStore(StorePath).PasswordCount, Is.EqualTo(0));
+    }
+
+    [Test]
+    public void PasswordCount_CountsKeysAndLegacyTexts()
+    {
+        var store = new SavedLoginStore(StorePath);
+        store.Save(Login(Host, "bob", "", loginKey: MadeUpKey()));
+        store.Save(Login("lnl:b:1", "bob", "legacy text"));
+        store.Save(Login("lnl:c:1", "bob", "legacy text", loginKey: MadeUpKey(9)));
+        store.Save(Login("lnl:d:1", "bob", "", DeviceKey.Create(), true));
+
+        Assert.That(store.PasswordCount, Is.EqualTo(3));
+        Assert.That(store.Count, Is.EqualTo(4));
+    }
+
+    [Test]
+    public void ALoginKeyTheProtectorCannotEncrypt_IsLeftOut()
+    {
+        var loginKey = MadeUpKey();
+        foreach (var protector in new[] { new FakeProtector { FailProtect = true }, new FakeProtector { Throw = true } })
+        {
+            var reports = new List<string>();
+            var store = new SavedLoginStore(StorePath, writeFailed: reports.Add, protector: protector);
+            Assert.That(store.Save(Login(Host, "bob", "", loginKey: loginKey)), Is.True);
+            Assert.That(FileText, Does.Not.Contain("loginKey=").And.Not.Contain(loginKey.Format()));
+            Assert.That(store.Find(Host, "bob")!.LoginKey, Is.SameAs(loginKey), "this session keeps it");
+            Assert.That(reports, Is.EqualTo(new[] { SavedLoginStore.NotProtectedReport }), "reported, with no value");
+        }
     }
 }

@@ -19,7 +19,7 @@ public sealed class SettingsReloader
 {
     public static readonly string[] LiveKeys =
     {
-        "maxPlayers", "hasPassword", "password", "pauseOnJoin", "pauseOnDesync", "autoJoinPoint",
+        "maxPlayers", "hasPassword", "password", "passwordVerifier", "pauseOnJoin", "pauseOnDesync", "autoJoinPoint",
         "standaloneDesyncCheck", "allowUnsafeActions"
     };
 
@@ -91,13 +91,19 @@ public sealed class SettingsReloader
         var identity = read.Tables.Identity;
         if (identity.CheckAgainst(read.Flat) is { } tooLong) return Fail(sourceName, tooLong);
         if (PlaceholderPassword.IsUsedBy(read.Flat)) return Fail(sourceName, PlaceholderPassword.Problem);
+        if (ServerPasswordSetting.Check(read.Flat) is { } passwordProblem) return Fail(sourceName, passwordProblem);
+        // The server loads its login secret at start, before the reloader exists. Without it the reload changes
+        // nothing: a secret made here would give other fake salts after a restart than the real ones keep.
+        if (server.loginSecret is not { } secret) return FailWithoutSecret(sourceName);
 
         AccountRegistry? registry = null;
         AccountFileRead? accountsRead = null;
         var passwordsOnDisk = 0;
         if (identity.Accounts)
         {
-            registry = server.accounts ?? new AccountRegistry(server, dataDir, hasher);
+            // A registry made here applies the file as read: a reload converts no old hash, and the gate reads one
+            // through ScramVerifier.TryFromStored.
+            registry = server.accounts ?? new AccountRegistry(server, dataDir, secret);
             accountsRead = registry.ReadFile();
             if (accountsRead.ExceptionType != null) LogException(sourceName, AccountFile.FileName, accountsRead.ExceptionType);
             if (accountsRead.Problem != null) return Fail(sourceName, accountsRead.Problem);
@@ -112,12 +118,16 @@ public sealed class SettingsReloader
 
         // 3. Apply.
         var unsafeBefore = server.settings.allowUnsafeActions;
+        var passwordBefore = server.settings.password;
+        // Only the plain password key needs a derivation here; a verifier is parsed.
+        var verifier = ServerPasswordSetting.Resolve(read.Flat, secret, hasher);
         foreach (var key in LiveKeys)
         {
             var field = Field(key);
             field.SetValue(server.settings, field.GetValue(read.Flat));
         }
 
+        server.serverVerifier = verifier;
         server.standaloneSettings = read.Tables;
 
         if (server.settings.allowUnsafeActions != unsafeBefore && !server.BootstrapMode &&
@@ -163,6 +173,19 @@ public sealed class SettingsReloader
 
         if (identity.OwnedWithoutAccounts)
             ServerLog.Log("Warning: factions = \"Owned\" with accounts off. A colony follows the name that is typed at the join, and anyone with the server password can type any name.");
+
+        if (server.settings.password != passwordBefore)
+            foreach (var line in ServerPasswordSetting.StartLines(server.settings))
+            {
+                notes.Add(line);
+                ServerLog.Log(line);
+            }
+
+        if (!identity.Accounts && ServerPasswordSetting.HasNoKey(server.settings))
+        {
+            notes.Add(ServerPasswordSetting.NoKeyLine);
+            ServerLog.Error(ServerPasswordSetting.NoKeyLine);
+        }
 
         foreach (var key in RestartKeys)
             if (Differs(key, read.Flat))
@@ -272,6 +295,14 @@ public sealed class SettingsReloader
 
     private static void LogException(string sourceName, string file, string typeName) =>
         ServerLog.Error($"Reload by {sourceName}: {typeName} while reading {file}.");
+
+    private ReloadResult FailWithoutSecret(string sourceName)
+    {
+        const string reason = "the server has no login secret";
+        ServerLog.Error($"Reload by {sourceName} failed: {reason}. Nothing was changed.");
+        server.events.Raise("settings.reload_failed", "A settings reload failed.");
+        return new ReloadResult(false, $"Reload failed: {reason}. Nothing was changed.", Array.Empty<string>());
+    }
 
     private ReloadResult Fail(string sourceName, SettingsProblem problem)
     {

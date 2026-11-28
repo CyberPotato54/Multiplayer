@@ -6,12 +6,13 @@ using Multiplayer.Common.Networking.Packet;
 
 namespace Tests.Fuzz;
 
-/// The connection state the attacker is held in. Fresh, AwaitUsername and BootstrapFresh have not logged in; the others
-/// logged in with the password (the bootstrap server has none).
+/// The connection state the attacker is held in. Fresh, AwaitLoginStart, AwaitLoginProof and BootstrapFresh have not
+/// logged in; the others logged in with the password (the bootstrap server has none).
 public enum FuzzState
 {
     Fresh,          // ServerJoining, awaiting Client_Protocol
-    AwaitUsername,  // ServerJoining, protocol accepted, awaiting Client_Username
+    AwaitLoginStart, // ServerJoining, protocol accepted, awaiting Client_LoginStart
+    AwaitLoginProof, // ServerJoining, challenge sent, awaiting Client_LoginProof
     AwaitJoinData,  // ServerJoining, logged in with the password, awaiting Client_JoinData
     Loading,        // ServerLoading, parked behind a join point that an honest player is making
     Playing,        // ServerPlaying after a full login through the real packets
@@ -175,7 +176,8 @@ public sealed class FuzzHarness : IDisposable
     public FuzzState State { get; }
     public FuzzConfig Config { get; }
     public bool IsBootstrap => State is FuzzState.BootstrapFresh or FuzzState.Bootstrap;
-    public bool Unauthenticated => State is FuzzState.Fresh or FuzzState.AwaitUsername or FuzzState.BootstrapFresh;
+    public bool Unauthenticated =>
+        State is FuzzState.Fresh or FuzzState.AwaitLoginStart or FuzzState.AwaitLoginProof or FuzzState.BootstrapFresh;
 
     public MultiplayerServer Server { get; private set; } = null!;
     public ServerPlayer Alice { get; private set; } = null!;
@@ -213,6 +215,8 @@ public sealed class FuzzHarness : IDisposable
     private int errorLines, infoLines;
     // The tick named by the last "Join point moved to tick N" line of the current datagram, or -1.
     private int joinPointMovedTo = -1;
+    // The server logged "Join point aborted: the issuer <name> reported a desync." in the current datagram.
+    private bool issuerDesyncAbortLogged;
     private long logChars;
     private readonly List<string> recentLog = new(16);
     private readonly Dictionary<string, int> connLogSigs = new();
@@ -280,6 +284,10 @@ public sealed class FuzzHarness : IDisposable
             var digits = new string(s.Skip("Join point moved to tick ".Length).TakeWhile(char.IsDigit).ToArray());
             if (int.TryParse(digits, out var movedTo)) joinPointMovedTo = movedTo;
         }
+
+        if (s.StartsWith("Join point aborted: the issuer ", StringComparison.Ordinal) &&
+            s.EndsWith(" reported a desync.", StringComparison.Ordinal))
+            issuerDesyncAbortLogged = true;
 
         if (s.StartsWith("Saved the command log", StringComparison.Ordinal) ||
             s.StartsWith("Wrote the last join point", StringComparison.Ordinal))
@@ -357,6 +365,7 @@ public sealed class FuzzHarness : IDisposable
 
         if (!IsBootstrap)
         {
+            TestServers.SetServerPassword(Server, Password);
             var wd = Server.worldData;
             Server.persistence = new StandalonePersistence(dataDir);
             // As HistoryModule sets it. The fuzzed requests are limited by the window, as they were before the limiter.
@@ -403,7 +412,7 @@ public sealed class FuzzHarness : IDisposable
             conn.ChangeState(ConnectionStateEnum.ServerJoining);
             Carol = Server.playerManager.OnConnected(conn);
             Carol.HandleReceive(Raw(ClientProtocolPacket.Current()), true);
-            Carol.HandleReceive(Raw(new ClientUsernamePacket(ConfiguratorName, null)), true);
+            Carol.HandleReceive(Raw(new ClientUsernamePacket(ConfiguratorName)), true);
             Carol.HandleReceive(Raw(HonestJoinData()), true);
             if (conn.State != ConnectionStateEnum.ServerBootstrap || (string?)ConfiguratorField.GetValue(null) != ConfiguratorName)
                 throw new InvalidOperationException($"The honest configurator did not reach ServerBootstrap: {conn.State}.");
@@ -414,7 +423,7 @@ public sealed class FuzzHarness : IDisposable
 
     public static ClientInitDataPacket ServerInitPacket() => new()
     {
-        rwVersion = "1.5.4409",
+        rwVersion = GameLine.Name + ".4409",
         debugOnlySyncCmds = [7],
         hostOnlySyncCmds = [8],
         modCtorRoundMode = RoundModeEnum.ToNearest,
@@ -471,9 +480,8 @@ public sealed class FuzzHarness : IDisposable
         if (State is not (FuzzState.Fresh or FuzzState.BootstrapFresh))
         {
             Drive(ClientProtocolPacket.Current());
-            if (State != FuzzState.AwaitUsername)
+            if (State != FuzzState.AwaitLoginStart && LogInHonestly())
             {
-                Drive(new ClientUsernamePacket(AttackerName, IsBootstrap ? null : Password));
                 if (State is not (FuzzState.AwaitJoinData or FuzzState.AwaitInitData))
                 {
                     Drive(HonestJoinData());
@@ -507,6 +515,34 @@ public sealed class FuzzHarness : IDisposable
         dropAttackerForJoinPoint = false;
     }
 
+    /// The attacker's login with the password: the name alone on the bootstrap server, else the start and the proof for
+    /// the challenge the server sent. In AwaitLoginProof it stops after the start. True when it went on to the proof.
+    private bool LogInHonestly()
+    {
+        if (IsBootstrap)
+        {
+            Drive(new ClientUsernamePacket(AttackerName));
+            return true;
+        }
+
+        var exchange = TestLogin.Exchange(AttackerName, LoginIntent.Login, LoginMode.SharedPassword, Password);
+        var sent = new List<byte[]>();
+        AttackerConn.Capture = sent;
+        try
+        {
+            Drive(exchange.Start);
+        }
+        finally
+        {
+            AttackerConn.Capture = null;
+        }
+
+        if (State == FuzzState.AwaitLoginProof) return false;
+        if (TestLogin.LastChallenge(sent) is { } challenge && exchange.Answer(challenge) is { } proof)
+            Drive(proof);
+        return true;
+    }
+
     private void Drive<T>(T packet) where T : struct, IPacket
     {
         var s = packet.Serialize();
@@ -534,8 +570,10 @@ public sealed class FuzzHarness : IDisposable
         {
             FuzzState.Fresh or FuzzState.BootstrapFresh =>
                 conn.State == ConnectionStateEnum.ServerJoining && conn.StateObj!.GetPacketHandler(Packets.Client_Protocol) != null,
-            FuzzState.AwaitUsername =>
-                conn.State == ConnectionStateEnum.ServerJoining && conn.StateObj!.GetPacketHandler(Packets.Client_Username) != null,
+            FuzzState.AwaitLoginStart =>
+                conn.State == ConnectionStateEnum.ServerJoining && conn.StateObj!.GetPacketHandler(Packets.Client_LoginStart) != null,
+            FuzzState.AwaitLoginProof =>
+                conn.State == ConnectionStateEnum.ServerJoining && conn.StateObj!.GetPacketHandler(Packets.Client_LoginProof) != null,
             FuzzState.AwaitJoinData =>
                 conn.State == ConnectionStateEnum.ServerJoining && conn.StateObj!.GetPacketHandler(Packets.Client_JoinData) != null,
             FuzzState.AwaitInitData =>
@@ -793,6 +831,7 @@ public sealed class FuzzHarness : IDisposable
         errorLines = 0;
         infoLines = 0;
         joinPointMovedTo = -1;
+        issuerDesyncAbortLogged = false;
         logChars = 0;
         console.Lines = 0;
         console.Chars = 0;
@@ -952,8 +991,12 @@ public sealed class FuzzHarness : IDisposable
             !(id is Packets.Client_Autosaving or Packets.Client_Desynced && !unauth))
             found.Add(V("join-point-started", $"A join point started (issuer {wd.JoinPointIssuerId})."));
 
+        // The attacker's own join point may end: it left, uploaded, asked to rejoin, or reported a desync. A desync ends
+        // it only as PlayerManager.OnStandaloneDesync does (standaloneDesyncCheck = Report, the issuer's first report),
+        // which logs its abort line in the same input.
         if (joinPointBefore && !wd.CreatingJoinPoint &&
-            !(issuerBefore == attackerId && (attackerLeft || id is Packets.Client_WorldDataUpload or Packets.Client_RequestRejoin)))
+            !(issuerBefore == attackerId && (attackerLeft || id is Packets.Client_WorldDataUpload or
+                Packets.Client_RequestRejoin || id == Packets.Client_Desynced && !unauth && issuerDesyncAbortLogged)))
             found.Add(V("join-point-ended", $"The join point issued to player {issuerBefore} ended."));
 
         // The command log. Commands added: at most MaxCmdsPerDatagram, none for an unauthenticated connection. Removed:

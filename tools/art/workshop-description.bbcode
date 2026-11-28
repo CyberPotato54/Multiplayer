@@ -46,7 +46,8 @@ If you enjoy multiplayer RimWorld, please support the people who built it:
 [*]A slow player no longer holds the clock for everyone. The chat names them, and their game catches up.
 [*]Before you quit, a list shows the caravans, pods and open dialogs that keep going while you're away.
 [*]The server list and the connect screen show your build and the server's. A refusal names both builds and offers [i]Update now[/i] when Steam has the newer one. After the update, the game rejoins the server by itself.
-[*]Saved server passwords are encrypted on Windows.
+[*]Passwords never cross the network. The game proves your password with a challenge and a proof. Once settings.toml holds passwordVerifier, the server keeps only verifiers.
+[*]A saved login holds a key that works for one server only. The key is encrypted on Windows.
 [/list]
 
 [h2]Bug fixes[/h2]
@@ -68,7 +69,7 @@ DLC fixes include Biotech growth moments, ransom demands that name the same colo
 The server limits connection floods and password guessing, and refuses malformed commands. A hosted game ignores commands that only the server may send. A server can no longer make your game write files outside its config folder. Each build passes thousands of automated tests and two-client in-game test runs before release.
 
 [h2]Host your own server[/h2]
-The server is open source. The code is at [url=https://github.com/CyberPotato54/Multiplayer]github.com/CyberPotato54/Multiplayer[/url], and the Docker image of this build is [b]ghcr.io/cyberpotato54/multiplayer:0.1.0[/b]. See docs/hosting.md in the repository for the setup. The image tag must match the build of the mod your players run.
+The server is open source. The code is at [url=https://github.com/CyberPotato54/Multiplayer]github.com/CyberPotato54/Multiplayer[/url], and the Docker image of this build is [b]ghcr.io/cyberpotato54/multiplayer:0.1.1[/b]. See docs/hosting.md in the repository for the setup. The image tag must match the build of the mod your players run.
 
 [h2]Requirements[/h2]
 [list]
@@ -78,7 +79,7 @@ The server is open source. The code is at [url=https://github.com/CyberPotato54/
 [*]Place it right below Core and the expansions, after Harmony and Prepatcher.
 [*][b]Replaces the original Multiplayer mod. Keep only one of them active.[/b] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=1629973374]Multiplayer Compatibility[/url] still works with it. Mods that list the original Multiplayer as a dependency load with this one.
 [*]Every player needs the same build, and the server tells you if yours differs. Steam keeps this item up to date.
-[*]This update (protocol 5709) replaces the first upload, build 0.1.0+135baeb (protocol 5708). The two can't play together, so the server and every player update at the same time.
+[*]This update, version 0.1.1 (protocol 5710), replaces version 0.1.0 (protocol 5709). The two can't play together, so the server and every player update at the same time.
 [/list]
 
 [h2]Known limits[/h2]

@@ -8,7 +8,7 @@ public class OpsSettingsTest
     private static readonly string[] DefaultKinds =
     {
         "server.*", "player.joined", "player.left", "joinpoint.failed", "desync.*", "shutdown.*", "rollback.*",
-        "note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size"
+        "note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size", "mods.planned"
     };
 
     [TearDown]
@@ -182,6 +182,14 @@ public class OpsSettingsTest
         Assert.That(ops.WebhookUrl!.ToString(), Is.EqualTo("<redacted>"));
         Assert.That(ops.WebhookHost, Is.EqualTo("example.com"));
     }
+
+    [Test]
+    public void DefaultEvents_HoldModsPlanned() =>
+        Assert.That(OpsSettings.Default.WantsEvent("mods.planned"), Is.True);
+
+    [Test]
+    public void DefaultEvents_MatchServerReady() =>
+        Assert.That(OpsSettings.Default.WantsEvent("server.ready"), Is.True);
 
     [Test]
     public void WantsEvent()

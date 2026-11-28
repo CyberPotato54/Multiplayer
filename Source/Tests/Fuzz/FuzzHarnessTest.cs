@@ -41,7 +41,7 @@ public class FuzzHarnessTest
             _ => ConnectionStateEnum.ServerJoining
         };
         Assert.That(harness.Attacker.conn.State, Is.EqualTo(expected));
-        Assert.That(harness.Attacker.Username, state is FuzzState.Fresh or FuzzState.AwaitUsername or FuzzState.BootstrapFresh
+        Assert.That(harness.Attacker.Username, harness.Unauthenticated
             ? Is.Null
             : Is.EqualTo(FuzzHarness.AttackerName));
         Assert.That(harness.Alice.conn.State, Is.EqualTo(ConnectionStateEnum.ServerPlaying));

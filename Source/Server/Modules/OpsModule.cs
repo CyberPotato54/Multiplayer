@@ -1,4 +1,5 @@
 using Multiplayer.Common;
+using Multiplayer.Server.Accounts;
 using Multiplayer.Server.Ops;
 
 namespace Multiplayer.Server.Modules;
@@ -41,6 +42,14 @@ public static class OpsModule
     /// <summary>Runs a command line client mode (for example a control or health call) and returns true when it did.</summary>
     public static bool TryRunClient(string[] args)
     {
+        if (ServerPasswordCommand.Handles(args))
+        {
+            Environment.ExitCode = ServerPasswordCommand.Run(args,
+                Console.IsInputRedirected ? Console.In : new TerminalLineReader(Console.Error), Console.Out,
+                Console.Error, NativePbkdf2Hasher.Instance);
+            return true;
+        }
+
         if (!ControlClient.Handles(args)) return false;
         Environment.ExitCode = ControlClient.Run(args,
             ControlListener.ResolvePath(ServerDataDir.Value, Environment.GetEnvironmentVariable(ControlListener.EnvVar)),

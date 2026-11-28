@@ -18,7 +18,8 @@ public sealed class OpsSettings
     public static readonly IReadOnlyList<string> DefaultWebhookEvents = Array.AsReadOnly(new[]
     {
         "server.*", "player.joined", "player.left", "joinpoint.failed", "desync.*", "shutdown.*", "rollback.*",
-        "note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size"
+        "note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size",
+        "mods.planned"
     });
 
     public static readonly OpsSettings Default = new();

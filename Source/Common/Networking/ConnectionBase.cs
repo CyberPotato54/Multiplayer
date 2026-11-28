@@ -296,7 +296,8 @@ namespace Multiplayer.Common
             fragments.Clear();
         }
 
-        private void ExecuteMessageHandler(PacketHandlerInfo handler, Packets packet, ByteReader data)
+        // Internal for the test that pins the login packets' failure text.
+        internal void ExecuteMessageHandler(PacketHandlerInfo handler, Packets packet, ByteReader data)
         {
             var pos = data.Position;
             try
@@ -308,12 +309,28 @@ namespace Multiplayer.Common
                 // Don't assume the actual packet's data is at index 0. Packets store extra metadata at the start
                 // of the same ByteReader. We do not care about that metadata here.
                 var packetLen = data.Length - pos;
+                // The login packets carry nonces, proofs, verifiers and seals, and the bootstrap settings the server
+                // password's verifier: their failure names the id and length.
+                if (ShowsNoBytes(packet))
+                    throw new PacketReadException($"Exception handling packet {packet} in state {State} ({packetLen} bytes)", e);
                 var bytesToShow = Math.Min(128, packetLen);
                 var bytes = data.GetBuffer().SubArray(pos, bytesToShow);
                 var bytesStr = bytes.ToHexString();
                 throw new PacketReadException($"Exception handling packet {packet} in state {State} (first {bytesToShow}/{packetLen} bytes: {bytesStr})", e);
             }
         }
+
+        /// <summary>The login packets, whose bytes no log line shows (packets 55 to 58).</summary>
+        public static bool IsLoginPacket(Packets packet) =>
+            packet is Packets.Client_LoginStart or Packets.Server_LoginChallenge or Packets.Client_LoginProof
+                or Packets.Server_LoginResult;
+
+        /// <summary>
+        /// The packets whose bytes no failure line shows: the login packets and Client_BootstrapSettings, which carries
+        /// the server password's verifier.
+        /// </summary>
+        public static bool ShowsNoBytes(Packets packet) =>
+            IsLoginPacket(packet) || packet == Packets.Client_BootstrapSettings;
 
         public void Close(MpDisconnectReason reason, byte[]? data = null)
         {

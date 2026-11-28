@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
@@ -21,9 +22,13 @@ public static class RunCommand
 
     private static readonly string[] SoloSettingOptions = { "factions", "hold", "autosave" };
 
+    private static bool IsKnownCulture(string name) =>
+        name.Length > 0 && CultureInfo.GetCultures(CultureTypes.AllCultures)
+            .Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+
     private static string Usage() =>
         "usage: mp-harness run <scenario> [--ticks N] [--speed 1|2|3] [--mode Log|Report] [--seed <name>] " +
-        "[--build <sha>] [--exclusive] [--modset <name>] [--server-autosave M] " +
+        "[--build <sha>] [--exclusive] [--modset <name>] [--server-autosave M] [--culture-b <name>] " +
         "[--sample K] [--no-digest] [--checkpoints K] [--windowed|--mixed] [--password] [--out-seed <name>] [--force] " +
         "[--devmode a|b|ab] [--debugmode] [--save-seed <name>] [--root <dir>]\n" +
         "solo scenarios: [--cycles C] [--stretch S] [--gap G] [--restart-every R] [--kill-every K] [--idle-gap M@g] " +
@@ -189,6 +194,12 @@ public static class RunCommand
         var serverAutosave = args.IntOption("server-autosave", 0);
         if (serverAutosaveSet && serverAutosave is < 1 or > ServerAutosave.MaxMinutes)
             return UsageError(output, $"--server-autosave needs 1 to {ServerAutosave.MaxMinutes} minutes");
+        // The culture of instance B (-mpculture), for the rig's culture rows.
+        var cultureB = args.Option("culture-b");
+        if (cultureB != null && (hosted || scenario == ReplayTwice.Name))
+            return UsageError(output, "--culture-b applies to rig scenarios");
+        if (cultureB != null && !IsKnownCulture(cultureB))
+            return UsageError(output, "--culture-b needs a culture name such as de-DE");
         if (devMode != null && devMode is not ("a" or "b" or "ab"))
             return UsageError(output, "--devmode needs a, b or ab");
         var economy = ExchangeScenarios.Names.Contains(scenario);
@@ -230,9 +241,10 @@ public static class RunCommand
             foreach (var option in new[] { "checkpoints", "mode" })
                 if (args.Option(option) != null)
                     return UsageError(output, $"--{option} does not apply to hosted");
-        if (VisitScenarios.ModeRefusal(scenario,
-                args.Flag("windowed") || args.Flag("mixed") ? LaunchMode.Windowed : LaunchMode.Batch,
-                args.Flag("windowed") ? LaunchMode.Windowed : LaunchMode.Batch) is { } modeRefusal)
+        var launchA = args.Flag("windowed") || args.Flag("mixed") ? LaunchMode.Windowed : LaunchMode.Batch;
+        var launchB = args.Flag("windowed") ? LaunchMode.Windowed : LaunchMode.Batch;
+        if ((VisitScenarios.ModeRefusal(scenario, launchA, launchB)
+                ?? DlcScenarios.ModeRefusal(scenario, launchA, launchB)) is { } modeRefusal)
             return UsageError(output, modeRefusal);
         if (economy || visit || WorldNewsScenarios.Names.Contains(scenario) || DlcScenarios.Names.Contains(scenario))
         {
@@ -328,7 +340,7 @@ public static class RunCommand
         request = request with
         {
             Build = args.Option("build"), Exclusive = args.Flag("exclusive"), ModSet = modSetName, Create = create,
-            ServerAutosaveMinutes = serverAutosave
+            ServerAutosaveMinutes = serverAutosave, CultureB = cultureB
         };
 
         if (inspect != null)

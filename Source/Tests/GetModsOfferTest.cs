@@ -34,13 +34,20 @@ public class GetModsOfferTest
         Assert.That(GetModsOffer.ForJoinWindow(false, 0, true, 0), Is.EqualTo(GetModsMode.TodaysSubscribe));
     }
 
+    // Arguments: steamRunning, plannedVerified, plannedMissingWithId.
     [Test]
     public void ForRefusal_OnlyAVerifiedPlannedListWithSomethingToGet()
     {
-        Assert.That(GetModsOffer.ForRefusal(true, 1), Is.EqualTo(GetModsMode.DownloadOnly));
-        Assert.That(GetModsOffer.ForRefusal(false, 1), Is.EqualTo(GetModsMode.None));
-        Assert.That(GetModsOffer.ForRefusal(true, 0), Is.EqualTo(GetModsMode.None));
+        Assert.That(GetModsOffer.ForRefusal(true, true, 1), Is.EqualTo(GetModsMode.DownloadOnly));
+        Assert.That(GetModsOffer.ForRefusal(true, false, 1), Is.EqualTo(GetModsMode.None));
+        Assert.That(GetModsOffer.ForRefusal(true, true, 0), Is.EqualTo(GetModsMode.None));
     }
+
+    // Without Steam the downloads cannot start, so the refusal window offers no button, as the clean join offers
+    // nothing (v0.1.1 backlog, plan M parked finding).
+    [Test]
+    public void ForRefusal_NotWithoutSteam() =>
+        Assert.That(GetModsOffer.ForRefusal(false, true, 1), Is.EqualTo(GetModsMode.None));
 
     [Test]
     public void ForCleanJoin_OncePerGameStart()

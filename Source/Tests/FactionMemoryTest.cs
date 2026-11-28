@@ -657,7 +657,7 @@ public class FactionMemoryTest
     {
         WritePlayers();
         server.standaloneSettings = SettingsFile.Read("[identity]\naccounts = true").Tables;
-        var registry = new AccountRegistry(server, dir.Path, Pbkdf2Hasher.Instance);
+        var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
         Assert.That(registry.LoadAtStart(), Is.Null);
         server.accounts = registry;
         return registry;
@@ -665,7 +665,7 @@ public class FactionMemoryTest
 
     private AccountRegistry LoadedRegistry()
     {
-        var registry = new AccountRegistry(server, dir.Path, Pbkdf2Hasher.Instance);
+        var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
         Assert.That(registry.LoadAtStart(), Is.Null);
         return registry;
     }

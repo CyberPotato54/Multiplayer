@@ -36,10 +36,15 @@ public static class ModSetVerb
                 return ExitCodes.Refused;
             }
 
-            var workshop = args.Option("workshop") ?? ModSetStore.DefaultWorkshop;
+            var workshop = args.Option("workshop") ?? DefaultWorkshop(layout);
             foreach (var line in ModSetStore.Import(layout, name, workshop))
                 output.WriteLine(line);
             return ExitCodes.Pass;
+        }
+        catch (HarnessConfigException e)
+        {
+            output.WriteLine($"harness.toml: {e.Message}");
+            return ExitCodes.Error;
         }
         catch (ModSetException e)
         {
@@ -52,6 +57,10 @@ public static class ModSetVerb
             return ExitCodes.Error;
         }
     }
+
+    /// The Workshop folder of the library that holds harness.toml's steamGame (its default when the file is missing).
+    public static string DefaultWorkshop(RunLayout layout) =>
+        ModSetStore.WorkshopFor((HarnessConfig.Load(layout.ConfigPath) ?? HarnessConfig.Parse("")).SteamGame);
 
     private static int UsageError(TextWriter output, string message)
     {

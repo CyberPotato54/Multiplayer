@@ -6,13 +6,6 @@ namespace Tests;
 [TestFixture]
 public class SettingsReloadTest
 {
-    private sealed class FastHasher : ICredentialHasher
-    {
-        public string Create(string password) => PasswordHash.Create(password, 50000);
-        public bool Verify(string password, string hash) => Pbkdf2Hasher.Instance.Verify(password, hash);
-        public void Spend(int iterations) => Pbkdf2Hasher.Instance.Spend(iterations);
-    }
-
     private const string AccountsOn = "[identity]\naccounts = true\n";
     private const string FirstSentence = "Accounts are off: every name is open to anyone with the server password.";
     private const string L141 =
@@ -58,9 +51,9 @@ public class SettingsReloadTest
 
     private static readonly List<Account> Base =
     [
-        new Account("alice", "Alice", PasswordHash.Create("alice-password-0000", 50000), "2026-11-01",
+        new Account("alice", "Alice", TestLogin.Verifier("alice-password-0000").Format(), "2026-11-01",
             Created: "2026-11-01"),
-        new Account("dylan", "Dylan", PasswordHash.Create("dylan-password-0000", 50000), "2026-11-20", Admin: true,
+        new Account("dylan", "Dylan", TestLogin.Verifier("dylan-password-0000").Format(), "2026-11-20", Admin: true,
             Created: "2026-11-01"),
     ];
 
@@ -73,6 +66,7 @@ public class SettingsReloadTest
         File.WriteAllText(settingsPath, settingsText);
         WritePlayers(TwoAccounts());
         server = TestServers.Standalone(dir.Path);
+        server.loginSecret = LoginSecret.CreateRandom();
         var read = SettingsFile.Read(settingsText);
         Assert.That(read.Problem, Is.Null);
         server.settings = read.Flat;
@@ -80,12 +74,12 @@ public class SettingsReloadTest
         events = new EventRecorder(server);
         if (loadAccounts)
         {
-            var registry = new AccountRegistry(server, dir.Path, new FastHasher());
+            var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
             Assert.That(registry.LoadAtStart(), Is.Null);
             server.accounts = registry;
         }
 
-        server.settingsReloader = new SettingsReloader(server, dir.Path, new FastHasher());
+        server.settingsReloader = new SettingsReloader(server, dir.Path, TestLogin.Hasher);
         info.Clear();
         error.Clear();
     }
@@ -142,7 +136,7 @@ public class SettingsReloadTest
     {
         var packet = new Multiplayer.Common.Networking.Packet.ClientInitDataPacket
         {
-            rwVersion = "1.6.4633",
+            rwVersion = GameLine.Name + ".4633",
             debugOnlySyncCmds = [1],
             hostOnlySyncCmds = [2],
             modCtorRoundMode = RoundModeEnum.ToNearest,
@@ -194,7 +188,7 @@ public class SettingsReloadTest
         {
             Assert.That(server.modPin.Pinned, Is.True);
             Assert.That(server.InitData?.ModsHash, Is.EqualTo(ModPin.HashOf(packet)));
-            Assert.That(info, Has.Some.StartsWith("Mods: loaded the pinned mod reference (RimWorld 1.6.4633, 1 def types, pinned by dylan"));
+            Assert.That(info, Has.Some.StartsWith($"Mods: loaded the pinned mod reference (RimWorld {GameLine.Name}.4633, 1 def types, pinned by dylan"));
             Assert.That(File.ReadAllBytes(server.modPin.FilePath), Is.EqualTo(file), "modpin.bin after the admin joined");
         });
     }
@@ -298,7 +292,7 @@ public class SettingsReloadTest
             Assert.That(server.modPin.Pinned, Is.False, "pinned");
             Assert.That(server.modPin.SuppliedBy, Is.EqualTo("alice"));
             Assert.That(server.InitData?.ModsHash, Is.EqualTo(ModPin.HashOf(late)), "the reference in memory");
-            Assert.That(info, Does.Contain($"Mods: alice supplied the mod reference (RimWorld 1.6.4633, 1 def types, hash " +
+            Assert.That(info, Does.Contain($"Mods: alice supplied the mod reference (RimWorld {GameLine.Name}.4633, 1 def types, hash " +
                                            $"{ModPin.HashOf(late)[..8]}). It is not pinned, because alice is neither a verified " +
                                            "admin nor the armed account's verified login."));
             Assert.That(info, Has.None.EndsWith("It is pinned."));
@@ -362,6 +356,116 @@ public class SettingsReloadTest
         Assert.That(server.settings.maxPlayers, Is.Not.EqualTo(4));
         Assert.That(error, Does.Contain(
             "Reload by console failed: settings.toml, password: still the example's placeholder. Nothing was changed."));
+    }
+
+    private static string VerifierText(string password) =>
+        ScramVerifier.Create(Pbkdf2Hasher.Instance, password, ScramVerifier.NewSalt(), 50000).Format();
+
+    [Test]
+    public void Reload_WithBothKeys_FailsAndChangesNothing()
+    {
+        Write(Text($"hasPassword = true\npassword = \"own-password\"\npasswordVerifier = \"{VerifierText("other password")}\"\nmaxPlayers = 4",
+            AccountsOn));
+        Reload();
+
+        Assert.That(server.settings.maxPlayers, Is.Not.EqualTo(4));
+        Assert.That(server.settings.passwordVerifier, Is.Empty);
+        Assert.That(server.serverVerifier, Is.Null);
+        Assert.That(error, Does.Contain(
+            "Reload by console failed: settings.toml, passwordVerifier: password and passwordVerifier are both set. Nothing was changed."));
+    }
+
+    [Test]
+    public void Reload_WithABrokenVerifier_FailsAndChangesNothing()
+    {
+        Write(Text("hasPassword = true\npasswordVerifier = \"scram-sha256$bad\"\nmaxPlayers = 4", AccountsOn));
+        Reload();
+
+        Assert.That(server.settings.maxPlayers, Is.Not.EqualTo(4));
+        Assert.That(error, Does.Contain(
+            "Reload by console failed: settings.toml, passwordVerifier: verifier does not parse. Nothing was changed."));
+    }
+
+    [Test]
+    public void Reload_ToAVerifier_SetsServerVerifier()
+    {
+        var text = VerifierText("correct horse battery");
+        Write(Text($"hasPassword = true\npasswordVerifier = \"{text}\"", AccountsOn));
+        Reload();
+
+        Assert.That(server.settings.passwordVerifier, Is.EqualTo(text));
+        Assert.That(server.serverVerifier!.Format(), Is.EqualTo(text));
+        Assert.That(info, Has.None.Contains(ServerPasswordSetting.PlainTextLine));
+    }
+
+    [Test]
+    public void Reload_FromPlainToVerifier_ReplacesTheVerifier()
+    {
+        Write(Text("hasPassword = true\npassword = \"correct horse battery\"", AccountsOn));
+        Reload();
+        var plain = server.serverVerifier;
+        Assert.That(plain, Is.Not.Null);
+        Assert.That(plain!.Salt, Is.EqualTo(server.loginSecret!.PlainPasswordSalt()));
+
+        var text = VerifierText("another phrase here");
+        Write(Text($"hasPassword = true\npasswordVerifier = \"{text}\"", AccountsOn));
+        Reload();
+
+        Assert.That(server.serverVerifier!.Format(), Is.EqualTo(text));
+        Assert.That(server.settings.password, Is.Empty);
+    }
+
+    [Test]
+    public void Reload_WithPasswordOff_ClearsTheVerifier()
+    {
+        Write(Text($"hasPassword = true\npasswordVerifier = \"{VerifierText("correct horse battery")}\"", AccountsOn));
+        Reload();
+        Assert.That(server.serverVerifier, Is.Not.Null);
+
+        Write(Text("hasPassword = false", AccountsOn));
+        Reload();
+
+        Assert.That(server.serverVerifier, Is.Null);
+    }
+
+    [Test]
+    public void PasswordVerifier_IsALiveKey() =>
+        Assert.That(SettingsReloader.LiveKeys, Does.Contain("passwordVerifier"));
+
+    [Test]
+    public void Reload_ThatChangesThePlainPassword_LogsTheStartLines()
+    {
+        Write(Text("hasPassword = true\npassword = \"short-pw\"", AccountsOn));
+        Reload();
+
+        string[] lines = [ServerPasswordSetting.PlainTextLine, ServerPasswordSetting.WeakLine];
+        Assert.That(info, Does.Contain(lines[0]));
+        Assert.That(info, Does.Contain(lines[1]));
+        Assert.That(console.Messages, Does.Contain(lines[0]));
+        Assert.That(console.Messages, Does.Contain(lines[1]));
+
+        info.Clear();
+        console.Messages.Clear();
+        Write(Text("hasPassword = true\npassword = \"short-pw\"\nmaxPlayers = 3", AccountsOn));
+        Reload();
+
+        Assert.That(info, Has.None.Contains(ServerPasswordSetting.PlainTextLine));
+        Assert.That(console.Messages, Has.None.Contains(ServerPasswordSetting.PlainTextLine));
+    }
+
+    // Fix wave item 1: a reload that leaves hasPassword on with neither key, with accounts off, says that every login
+    // is refused. With accounts on the pair means no server password and gives no note.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Reload_HasPasswordWithoutAKey_NotesTheRefusalOnlyWithAccountsOff(bool accounts)
+    {
+        Write(Text("hasPassword = true", accounts ? AccountsOn : "[identity]\naccounts = false\n"));
+        Reload();
+
+        var expected = accounts ? 0 : 1;
+        Assert.That(error.Count(l => l == ServerPasswordSetting.NoKeyLine), Is.EqualTo(expected));
+        Assert.That(console.Messages.Count(m => m == ServerPasswordSetting.NoKeyLine), Is.EqualTo(expected));
+        Assert.That(server.serverVerifier, Is.Null);
     }
 
     [Test]
@@ -775,12 +879,32 @@ public class SettingsReloadTest
         Assert.That(info, Does.Contain("Reload by signal: settings.toml and players.toml applied, 2 accounts."));
     }
 
+    // Review fix 3: the server loads its login secret at start. A reload without one fails and changes nothing; it
+    // makes no secret of its own.
+    [Test]
+    public void Reload_WithoutALoginSecret_FailsAndChangesNothing()
+    {
+        server.loginSecret = null;
+        var before = server.settings.maxPlayers;
+        var accounts = server.accounts;
+        Write(Text($"maxPlayers = {before + 3}", AccountsOn));
+
+        var result = server.settingsReloader!.Reload("console");
+
+        Assert.That(result.Ok, Is.False);
+        Assert.That(result.Reply, Is.EqualTo("Reload failed: the server has no login secret. Nothing was changed."));
+        Assert.That(error, Does.Contain("Reload by console failed: the server has no login secret. Nothing was changed."));
+        Assert.That(server.loginSecret, Is.Null);
+        Assert.That(server.settings.maxPlayers, Is.EqualTo(before));
+        Assert.That(server.accounts, Is.SameAs(accounts));
+    }
+
     [Test]
     public void MissingSettingsFileAtConstruction_CopiesTheServerSettings()
     {
         File.Delete(settingsPath);
         SettingsReloader? reloader = null;
-        Assert.DoesNotThrow(() => reloader = new SettingsReloader(server, dir.Path, new FastHasher()));
+        Assert.DoesNotThrow(() => reloader = new SettingsReloader(server, dir.Path, TestLogin.Hasher));
         Assert.That(reloader!.AtStart.maxPlayers, Is.EqualTo(server.settings.maxPlayers));
 
         var result = reloader.Reload("console");

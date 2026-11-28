@@ -6,6 +6,7 @@ using HarmonyLib;
 using Multiplayer.API;
 using Multiplayer.Client.Factions;
 using Multiplayer.Client.Patches;
+using Multiplayer.Client.Persistent;
 using Multiplayer.Common;
 using MultiplayerLoader;
 using RimWorld;
@@ -367,7 +368,9 @@ namespace Multiplayer.Client
 
             // Growth moment for a child
             CloseDialogsForExpiredLetters.RegisterDefaultLetterChoice(AccessTools.Method(typeof(SyncDelegates), nameof(PickRandomTraitAndPassions)), typeof(ChoiceLetter_GrowthMoment));
-            LetterChoice(SyncMethod.Register(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.MakeChoices)))
+            // Only the child's own faction makes the choices (v0.1.1)
+            LetterChoice(SyncMethod.Register(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.MakeChoices)),
+                    refuse: GrowthMomentSession.RefusesLetterCommand)
                 .TransformArgument(1, TraitSerializer);
 
             // Creep joiner
@@ -383,9 +386,11 @@ namespace Multiplayer.Client
         // option answers it (LetterAnswers holds the rule). Both read only the world comp's saved answered set. In a game
         // without multifaction both pass through, so the double answer within one colony stays as on dev. The expiry
         // default choice calls the method directly, outside Handle, and is unreachable in MP (DontAutoOpenLettersOnTimeout).
-        private static SyncMethod LetterChoice(SyncMethod sync, System.Func<Letter, bool> answers = null)
+        // A refuse predicate also cancels the command, before the mark, so a refused command leaves the letter open.
+        private static SyncMethod LetterChoice(SyncMethod sync, System.Func<Letter, bool> answers = null,
+            System.Func<object, bool> refuse = null)
         {
-            sync.CancelIf((target, _) => LetterAnswers.IsAnswered(target));
+            sync.CancelIf((target, _) => LetterAnswers.IsAnswered(target) || refuse != null && refuse(target));
             sync.SetPreInvoke((target, _) => LetterAnswers.MarkAnswered(target, answers));
             return sync;
         }

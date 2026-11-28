@@ -37,7 +37,13 @@ namespace Multiplayer.Client.Comp
             if (Multiplayer.Client == null) return;
             if (!Multiplayer.GameComp.asyncTime) return;
 
-            MultiplayerAsyncQuest.CacheQuest(__result);
+            var questMap = MultiplayerAsyncQuest.CacheQuest(__result);
+
+            // Generation stamped the quest from the clock in force: the world clock in the world tick, another map's
+            // clock in that map's tick. The quest ticks and expires on its own map's clock, so its stamps move there.
+            // Every PC generates the quest at the same tick or command with the same clocks.
+            if (questMap != null && Multiplayer.MapContext != questMap.map)
+                MultiplayerAsyncQuest.RebaseStamps(__result, questMap.mapTicks - Find.TickManager.TicksGame);
         }
     }
 
@@ -99,6 +105,32 @@ namespace Multiplayer.Client.Comp
         static void Postfix(AsyncTimeComp __state) => __state?.PostContext();
     }
 
+    /// <summary>
+    /// An offer's expiry by the clock of the map its quest is cached to. Vanilla reads the clock in force, so State,
+    /// Historical, the Quests tab and the Accept command judged a colony's offer by the world clock, while the cleanup
+    /// runs in the map's tick on the map's clock. Inside that tick mapTicks equals TicksGame, so the cleanup reads the
+    /// same value as before. The prefix reads synced state only and opens no context, so the interface may call it.
+    /// A quest without a cached map keeps vanilla's getter. So does an ended quest: Quest.End's postfix drops it from
+    /// the cache on the running PCs while a joiner's Game.FinalizeInit caches it again, and State checks the expiry
+    /// before ended, so a map-clock answer there would differ between them.
+    /// </summary>
+    [HarmonyPatch(typeof(Quest), nameof(Quest.TicksUntilExpiry), MethodType.Getter)]
+    static class QuestExpiryOnMapClock
+    {
+        static bool Prefix(Quest __instance, ref int __result)
+        {
+            if (Multiplayer.Client == null) return true;
+            if (__instance.ended) return true;
+            if (__instance.acceptanceExpireTick == -1) return true;
+
+            var questMap = MultiplayerAsyncQuest.TryGetCachedQuestMap(__instance);
+            if (questMap == null) return true;
+
+            __result = MultiplayerAsyncQuest.UntilExpiry(__instance.acceptanceExpireTick, questMap.mapTicks);
+            return false;
+        }
+    }
+
     [HarmonyPatch(typeof(Quest), nameof(Quest.Accept))]
     static class SetContextForAccept
     {
@@ -136,6 +168,11 @@ namespace Multiplayer.Client.Comp
         //Probably should move this to a class so its not a Dictionary of Lists
         private static readonly Dictionary<AsyncTimeComp, List<Quest>> mapQuestsCache = new Dictionary<AsyncTimeComp, List<Quest>>();
         private static readonly List<Quest> worldQuestsCache = new List<Quest>();
+
+        // The map whose list holds each map-cached quest, for TryGetCachedQuestMap without a scan or an allocation.
+        // Derived from the lists and changed only next to them (CacheQuest, TryRemoveCachedQuest, TryRemoveCachedMap,
+        // Reset). Only looked up, never enumerated, so its order decides nothing.
+        private static readonly Dictionary<Quest, AsyncTimeComp> questMaps = new Dictionary<Quest, AsyncTimeComp>();
 
         //List of quest parts that have mapParent as field
         internal static readonly List<Type> questPartsToCheck = new List<Type>()
@@ -182,6 +219,8 @@ namespace Multiplayer.Client.Comp
             if (mapQuestsCache.TryGetValue(mapAsyncTimeComp, out var quests))
             {
                 worldQuestsCache.AddRange(quests);
+                foreach (var quest in quests)
+                    questMaps.Remove(quest);
                 return mapQuestsCache.Remove(mapAsyncTimeComp);
             }
 
@@ -200,6 +239,7 @@ namespace Multiplayer.Client.Comp
             var removed = worldQuestsCache.RemoveAll(q => q == quest) > 0;
             foreach (var quests in mapQuestsCache.Values)
                 removed |= quests.RemoveAll(q => q == quest) > 0;
+            if (quest != null) questMaps.Remove(quest);
             return removed;
         }
 
@@ -211,8 +251,33 @@ namespace Multiplayer.Client.Comp
         public static AsyncTimeComp TryGetCachedQuestMap(Quest quest)
         {
             if (!Multiplayer.GameComp.asyncTime || quest == null) return null;
-            return mapQuestsCache.FirstOrDefault(x => x.Value.Contains(quest)).Key;
+            return questMaps.TryGetValue(quest, out var questMap) ? questMap : null;
         }
+
+        /// <summary>
+        /// Vanilla's Quest.TicksUntilExpiry on a given clock: -1 without an expiry, else the ticks left, at least 0.
+        /// </summary>
+        /// <param name="expireTick">The quest's acceptanceExpireTick</param>
+        /// <param name="ticks">The clock to judge it by</param>
+        public static int UntilExpiry(int expireTick, int ticks) =>
+            expireTick == -1 ? -1 : Math.Max(expireTick - ticks, 0);
+
+        /// <summary>
+        /// Moves the tick stamps generation sets (appearanceTick from Quest.MakeRaw, acceptanceExpireTick from QuestGen
+        /// and QuestNode_SetTicksUntilAcceptanceExpiry, acceptanceTick from SetInitiallyAccepted for an auto-accepted
+        /// quest) by the offset between the quest's map clock and the generation clock. An unset stamp (-1) stays unset.
+        /// </summary>
+        /// <param name="quest">The quest QuestGen.Generate returned</param>
+        /// <param name="offset">The quest's map ticks minus the generation clock</param>
+        public static void RebaseStamps(Quest quest, int offset)
+        {
+            if (offset == 0) return;
+            quest.appearanceTick = Rebase(quest.appearanceTick, offset);
+            quest.acceptanceTick = Rebase(quest.acceptanceTick, offset);
+            quest.acceptanceExpireTick = Rebase(quest.acceptanceExpireTick, offset);
+        }
+
+        private static int Rebase(int stamp, int offset) => stamp < 0 ? stamp : stamp + offset;
 
         /// <summary>
         /// The map context a quest patch opens for the quest's map: null when the quest has no map, or when that map's
@@ -253,6 +318,12 @@ namespace Multiplayer.Client.Comp
                 quests.Add(quest);
             }
 
+            // The quest now has its one entry, in this list.
+            if (mapAsyncTimeComp != null)
+                questMaps[quest] = mapAsyncTimeComp;
+            else
+                questMaps.Remove(quest);
+
             if (MpVersion.IsDebug)
             {
                 if (mapAsyncTimeComp != null)
@@ -271,6 +342,7 @@ namespace Multiplayer.Client.Comp
         {
             mapQuestsCache.Clear();
             worldQuestsCache.Clear();
+            questMaps.Clear();
         }
 
         /// <summary>

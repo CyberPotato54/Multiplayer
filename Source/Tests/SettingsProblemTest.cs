@@ -24,6 +24,8 @@ public class SettingsProblemTest
         (SettingsProblemKind.MissingTable, "missing table"),
         (SettingsProblemKind.Unreadable, "unreadable"),
         (SettingsProblemKind.PlaceholderPassword, "still the example's placeholder"),
+        (SettingsProblemKind.VerifierDoesNotParse, "verifier does not parse"),
+        (SettingsProblemKind.PasswordAndVerifier, "password and passwordVerifier are both set"),
     ];
 
     [Test]
@@ -51,8 +53,8 @@ public class SettingsProblemTest
     [Test]
     public void EachKind_RendersItsPhrase()
     {
-        Assert.That(Phrases, Has.Length.EqualTo(17));
-        Assert.That(Enum.GetValues<SettingsProblemKind>(), Has.Length.EqualTo(17));
+        Assert.That(Phrases, Has.Length.EqualTo(19));
+        Assert.That(Enum.GetValues<SettingsProblemKind>(), Has.Length.EqualTo(19));
         foreach (var (kind, phrase) in Phrases)
             Assert.That(new SettingsProblem("f", null, null, null, kind).Render(), Is.EqualTo("f: " + phrase));
     }

@@ -16,14 +16,6 @@ public class AccountJoinTest
     private const string BobPhrase = "bob has a phrase";
     private const int Iterations = 50000;
 
-    // 50,000 iterations keep each hash fast; the registry reads the count from the hash.
-    private sealed class FastHasher : ICredentialHasher
-    {
-        public string Create(string password) => PasswordHash.Create(password, Iterations);
-        public bool Verify(string password, string hash) => Pbkdf2Hasher.Instance.Verify(password, hash);
-        public void Spend(int iterations) => Pbkdf2Hasher.Instance.Spend(iterations);
-    }
-
     private readonly List<Action> teardown = new();
     private TempDataDir dir = null!;
     private ConcurrentQueue<string> info = null!;
@@ -92,6 +84,7 @@ public class AccountJoinTest
             running = true,
             IsStandaloneServer = standalone
         };
+        if (hasPassword) TestServers.SetServerPassword(server, ServerPassword);
         server.worldData.savedGame = Array.Empty<byte>();
         server.StartInitData().SetResult(new ServerInitData(
             ClientInitDataPacket.ModData.ListBinder.Serialize([]), false, "1.0.0", [], [],
@@ -112,7 +105,8 @@ public class AccountJoinTest
                 new Account("alice", "Alice", aliceHash, "2026-11-01", Created: "2026-11-01"),
                 new Account("bob", "Bob", Created: "2026-11-01"),
             ]));
-            var registry = new AccountRegistry(server, dir.Path, new FastHasher());
+            var registry = new AccountRegistry(server, dir.Path, TestServers.TestSecret);
+            registry.Logins.NewIterations = TestLogin.Iterations;
             Assert.That(registry.LoadAtStart(), Is.Null);
             server.accounts = registry;
         }
@@ -132,8 +126,11 @@ public class AccountJoinTest
         });
     }
 
-    private LoginNetListener Connect(string name, string? password, bool stop = false) =>
-        LoginTestClient.Connect(port, new LoginClientOptions(name, password, stop), teardown);
+    private LoginNetListener Connect(string name, string? password, bool stop = false,
+        LoginIntent intent = LoginIntent.Login, string? newPassword = null, string? deviceKey = null,
+        SavedKey? saved = null) =>
+        LoginTestClient.Connect(port,
+            new LoginClientOptions(name, password, stop, intent, newPassword, deviceKey, saved), teardown);
 
     private static void WaitFor(Func<bool> condition, string what)
     {
@@ -160,8 +157,6 @@ public class AccountJoinTest
         WaitFor(() => client.State?.GotWorldData == true, "the world data");
         Assert.That(client.Disconnected, Is.False);
     }
-
-    private static string KeyForm(string key, string password) => LoginField.BuildKey(key, password);
 
     [Test]
     public void AccountsOn_ProtocolOkAsksForAPassword()
@@ -237,7 +232,8 @@ public class AccountJoinTest
         var first = Connect("Alice", AlicePassword, stop: true);
         WaitFor(() => first.State is { UsernameOk: true }, "the first username ok");
 
-        var second = Connect("Alice", LoginField.BuildChange(AlicePassword, "alice has a phrase", null));
+        var second = Connect("Alice", AlicePassword, intent: LoginIntent.ChangePassword,
+            newPassword: "alice has a phrase");
 
         var refusal = WaitRefusal(first);
         Assert.That(refusal.Reason, Is.EqualTo(MpDisconnectReason.GenericKeyed));
@@ -271,8 +267,9 @@ public class AccountJoinTest
     public void FirstLogin_SetForm_StoresThePasswordAndJoins()
     {
         StartServer();
-        var first = Connect("Bob", LoginField.BuildSet(ServerPassword, BobPhrase, null));
+        var first = Connect("Bob", ServerPassword, intent: LoginIntent.SetPassword, newPassword: BobPhrase);
         WaitJoined(first);
+        Assert.That(first.State!.Proved, Is.True);
         Assert.That(LogHas("Bob set a password."), Is.True);
         Assert.That(LogHas("Login: Bob (verified)."), Is.True);
 
@@ -288,7 +285,8 @@ public class AccountJoinTest
     public void ChangeForm_ChangesThePassword()
     {
         StartServer();
-        var first = Connect("Alice", LoginField.BuildChange(AlicePassword, "alice has a phrase", null));
+        var first = Connect("Alice", AlicePassword, intent: LoginIntent.ChangePassword,
+            newPassword: "alice has a phrase");
         WaitJoined(first);
         Assert.That(LogHas("Alice changed the password."), Is.True);
 
@@ -301,7 +299,7 @@ public class AccountJoinTest
     {
         StartServer();
         var before = File.ReadAllText(PlayersPath);
-        var client = Connect("bob", LoginField.BuildSet("wrong", BobPhrase, null));
+        var client = Connect("bob", "wrong", intent: LoginIntent.SetPassword, newPassword: BobPhrase);
 
         Assert.That(WaitRefusal(client).Reason, Is.EqualTo(MpDisconnectReason.BadGamePassword));
         Assert.That(File.ReadAllText(PlayersPath), Is.EqualTo(before));
@@ -317,7 +315,8 @@ public class AccountJoinTest
         var start = policy.OnProtocolOk("host", "bob", true, true, false);
         Assert.That(start.Send, Is.EqualTo(LoginSend.Saved));
 
-        var client = Connect("bob", start.Field);
+        var client = Connect("bob", start.Secrets!.Password, deviceKey: start.Secrets.DeviceKey,
+            saved: start.Secrets.Saved);
 
         var refusal = WaitRefusal(client);
         Assert.That(refusal.Reason, Is.EqualTo(MpDisconnectReason.BadGamePassword));
@@ -326,12 +325,68 @@ public class AccountJoinTest
     }
 
     [Test]
-    public void AccountsOff_KeepsTheOldRefusalOrder()
+    public void ASavedLogin_LogsInWithTheKey_AfterATypedLogin()
     {
+        // The typed login saves the proved key and no text. The next connect proves with the key alone.
+        StartServer();
+        var path = Path.Combine(dir.Path, SavedLoginStore.FileName);
+        var policy = new ClientLoginPolicy(new SavedLoginStore(path));
+        Assert.That(policy.OnProtocolOk("host", "alice", true, true, false, LoginMode.Accounts).Send,
+            Is.EqualTo(LoginSend.Window));
+        var typed = policy.BuildPlain(AlicePassword);
+        policy.OnSent(LoginForm.Plain, AlicePassword, true);
+
+        var first = Connect("alice", typed.Password, deviceKey: typed.DeviceKey);
+        WaitJoined(first);
+        Assert.That(first.State!.KeyToSave, Is.Not.Null);
+        policy.OnAccepted(first.State.KeyToSave);
+        Assert.That(File.ReadAllText(path), Does.Not.Contain(AlicePassword));
+
+        var start = policy.OnProtocolOk("host", "alice", true, true, false, LoginMode.Accounts);
+        Assert.That(start.Send, Is.EqualTo(LoginSend.Saved));
+        Assert.That(start.Secrets!.Password, Is.Null);
+        Assert.That(start.Secrets.Saved, Is.Not.Null);
+        Assert.That(start.Secrets.DeviceKey, Is.EqualTo(typed.DeviceKey));
+
+        var second = Connect("alice", null, deviceKey: start.Secrets.DeviceKey, saved: start.Secrets.Saved);
+        WaitJoined(second);
+        Assert.That(second.State!.Proved, Is.True);
+    }
+
+    [Test]
+    public void AVersionTwoSavedText_LogsInOnce_AndIsReplacedByTheKey()
+    {
+        // Review Focus 5: a password v0.1.0 saved logs in without typing, and the key replaces it at that acceptance.
+        StartServer();
+        var path = Path.Combine(dir.Path, SavedLoginStore.FileName);
+        File.WriteAllText(path, "<savedLogins version=\"2\"><login server=\"host\" user=\"alice\" saved=\"2026-11-01\" " +
+                                "password=\"plain1:" + AlicePassword + "\" accounts=\"1\" /></savedLogins>");
+        var policy = new ClientLoginPolicy(new SavedLoginStore(path));
+
+        var start = policy.OnProtocolOk("host", "alice", true, true, false, LoginMode.Accounts);
+        Assert.That(start.Send, Is.EqualTo(LoginSend.Saved));
+        Assert.That(start.Secrets!.Password, Is.EqualTo(AlicePassword));
+        var first = Connect("alice", start.Secrets.Password, deviceKey: start.Secrets.DeviceKey);
+        WaitJoined(first);
+        policy.OnAccepted(first.State!.KeyToSave);
+
+        Assert.That(File.ReadAllText(path), Does.Not.Contain(AlicePassword).And.Contain("loginKey="));
+        var next = policy.OnProtocolOk("host", "alice", true, true, false, LoginMode.Accounts);
+        Assert.That(next.Secrets!.Password, Is.Null);
+        var second = Connect("alice", null, deviceKey: next.Secrets.DeviceKey, saved: next.Secrets.Saved);
+        WaitJoined(second);
+    }
+
+    [Test]
+    public void AccountsOff_ChecksTheNameBeforeThePassword()
+    {
+        // Fix round 1 of task 5: the name checks come before the challenge, so a bad name with a wrong password gets
+        // the name's refusal. The answer depends on the name alone and tells nothing about the password.
         StartServer(accounts: false);
         var client = Connect("ab", "wrong");
 
-        Assert.That(WaitRefusal(client).Reason, Is.EqualTo(MpDisconnectReason.BadGamePassword));
+        Assert.That(WaitRefusal(client).Reason, Is.EqualTo(MpDisconnectReason.UsernameLength));
+        Assert.That(client.State!.Received, Does.Not.Contain(Packets.Server_LoginChallenge));
     }
 
     [Test]
@@ -339,9 +394,9 @@ public class AccountJoinTest
     {
         StartServer();
         var key = DeviceKey.Create();
-        var first = Connect("alice", KeyForm(key, AlicePassword));
+        var first = Connect("alice", AlicePassword, deviceKey: key);
         WaitJoined(first);
-        var second = Connect("alice", KeyForm(key, AlicePassword));
+        var second = Connect("alice", AlicePassword, deviceKey: key);
         WaitJoined(second);
 
         var refusal = WaitRefusal(first);
@@ -353,10 +408,10 @@ public class AccountJoinTest
     }
 
     [Test]
-    public void KeyForm_WithAccountsOff_OnAStandaloneServer_IsReadAsItsPassword()
+    public void DeviceKey_WithAccountsOff_OnAStandaloneServer_Joins()
     {
         StartServer(accounts: false);
-        var client = Connect("carol", KeyForm(DeviceKey.Create(), ServerPassword));
+        var client = Connect("carol", ServerPassword, deviceKey: DeviceKey.Create());
 
         WaitJoined(client);
     }
@@ -365,8 +420,10 @@ public class AccountJoinTest
     public void Hosted_ProtocolOkAndRefusalsUnchanged()
     {
         StartServer(accounts: false, standalone: false);
-        var wrong = Connect("ab", "wrong");
+        var wrong = Connect("dave", "wrong");
         Assert.That(WaitRefusal(wrong).Reason, Is.EqualTo(MpDisconnectReason.BadGamePassword));
+        var badName = Connect("ab", "wrong");
+        Assert.That(WaitRefusal(badName).Reason, Is.EqualTo(MpDisconnectReason.UsernameLength));
 
         var probe = Connect("Bob", ServerPassword, stop: true);
         WaitFor(() => probe.State is { UsernameOk: true }, "the username ok");
@@ -378,21 +435,23 @@ public class AccountJoinTest
     }
 
     [Test]
-    public void Hosted_KeyForm_IsAWrongPassword()
+    public void Hosted_ADeviceKey_IsNotSealed_AndTheLoginJoins()
     {
+        // A hosted game keeps no devices: the game leaves the seal out, as today's game sends it the plain field.
         StartServer(accounts: false, standalone: false);
-        var client = Connect("carol", KeyForm(DeviceKey.Create(), ServerPassword));
+        var client = Connect("carol", ServerPassword, deviceKey: DeviceKey.Create());
 
-        Assert.That(WaitRefusal(client).Reason, Is.EqualTo(MpDisconnectReason.BadGamePassword));
+        WaitJoined(client);
     }
 
     [Test]
-    public void Hosted_SetForm_IsAWrongPassword()
+    public void Hosted_SetIntent_IsAWrongPassword()
     {
         StartServer(accounts: false, standalone: false);
-        var client = Connect("carol", LoginField.BuildSet(ServerPassword, BobPhrase, null));
+        var client = Connect("carol", ServerPassword, intent: LoginIntent.SetPassword, newPassword: BobPhrase);
 
         Assert.That(WaitRefusal(client).Reason, Is.EqualTo(MpDisconnectReason.BadGamePassword));
+        Assert.That(client.State!.Received, Does.Not.Contain(Packets.Server_LoginChallenge));
     }
 
     [Test]
@@ -483,9 +542,10 @@ public class AccountJoinTest
     public void AccountsOff_SetForm_IsT14_WhateverItHolds()
     {
         StartServer(accounts: false);
-        var right = Connect("carol", LoginField.BuildSet(ServerPassword, BobPhrase, null));
-        var wrong = Connect("dave", LoginField.BuildSet("wrong", BobPhrase, null));
-        var withKey = Connect("erin", LoginField.BuildSet(ServerPassword, BobPhrase, DeviceKey.Create()));
+        var right = Connect("carol", ServerPassword, intent: LoginIntent.SetPassword, newPassword: BobPhrase);
+        var wrong = Connect("dave", "wrong", intent: LoginIntent.SetPassword, newPassword: BobPhrase);
+        var withKey = Connect("erin", ServerPassword, intent: LoginIntent.SetPassword, newPassword: BobPhrase,
+            deviceKey: DeviceKey.Create());
 
         var refusal = WaitRefusal(right);
         Assert.That(refusal.Reason, Is.EqualTo(MpDisconnectReason.GenericKeyed));
@@ -494,6 +554,7 @@ public class AccountJoinTest
         Assert.That(WaitRefusal(withKey), Is.EqualTo(refusal));
         Assert.That(wrong.RefusalBytes, Is.EqualTo(right.RefusalBytes));
         Assert.That(withKey.RefusalBytes, Is.EqualTo(right.RefusalBytes));
+        Assert.That(right.State!.Received, Does.Not.Contain(Packets.Server_LoginChallenge));
         Assert.That(server.OffThreadCalls, Is.Zero);
     }
 
@@ -501,8 +562,8 @@ public class AccountJoinTest
     public void AccountsOff_ChangeForm_IsT14()
     {
         StartServer(accounts: false);
-        var client = Connect("carol", LoginField.BuildChange(ServerPassword, BobPhrase, null));
-        var wrong = Connect("dave", LoginField.BuildChange("wrong", BobPhrase, null));
+        var client = Connect("carol", ServerPassword, intent: LoginIntent.ChangePassword, newPassword: BobPhrase);
+        var wrong = Connect("dave", "wrong", intent: LoginIntent.ChangePassword, newPassword: BobPhrase);
 
         var refusal = WaitRefusal(client);
         Assert.That(refusal.Reason, Is.EqualTo(MpDisconnectReason.GenericKeyed));
@@ -516,7 +577,7 @@ public class AccountJoinTest
     {
         StartServer(accounts: false);
         var plain = Connect("carol", "wrong");
-        var key = Connect("dave", KeyForm(DeviceKey.Create(), "wrong"));
+        var key = Connect("dave", "wrong", deviceKey: DeviceKey.Create());
         var notUnderstood = Connect("erin", "set\nonly-one-more-line");
         var empty = Connect("frank", "");
 
@@ -536,7 +597,7 @@ public class AccountJoinTest
     {
         StartServer(accounts: false);
         for (var i = 0; i < 8; i++)
-            WaitRefusal(Connect("carol" + i, LoginField.BuildSet("wrong", BobPhrase, null)));
+            WaitRefusal(Connect("carol" + i, "wrong", intent: LoginIntent.SetPassword, newPassword: BobPhrase));
 
         var right = Connect("zed", ServerPassword, stop: true);
         WaitFor(() => right.State is { UsernameOk: true }, "a right login after eight T14 refusals");

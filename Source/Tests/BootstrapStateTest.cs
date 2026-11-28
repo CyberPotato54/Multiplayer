@@ -85,6 +85,39 @@ public class BootstrapStateTest
     }
 
     [Test]
+    public void HandleSettings_WithAPasswordAndNoVerifier_WritesNothingAndLogsNoPassword()
+    {
+        var state = StartAsConfigurator();
+
+        state.HandleSettings(new ClientBootstrapSettingsPacket(new ServerSettings
+        {
+            hasPassword = true, password = "made-up phrase 1"
+        }));
+
+        Assert.That(File.Exists(settingsPath), Is.False);
+        Assert.That(File.Exists(settingsPath + ".tmp"), Is.False);
+        Assert.That(logs, Does.Contain("Bootstrap: refused a settings.toml upload: the server password must arrive as a verifier"));
+        Assert.That(logs, Has.None.Contains("made-up phrase 1"));
+        Assert.That(conn.SentPackets, Does.Not.Contain(Packets.Server_Bootstrap));
+    }
+
+    [Test]
+    public void HandleSettings_WithAVerifier_WritesIt()
+    {
+        var state = StartAsConfigurator();
+        var verifier = TestLogin.Verifier("made-up phrase 1").Format();
+
+        state.HandleSettings(new ClientBootstrapSettingsPacket(new ServerSettings
+        {
+            hasPassword = true, passwordVerifier = verifier
+        }));
+
+        Assert.That(File.ReadAllText(settingsPath), Does.Contain("passwordVerifier = \"" + verifier + "\""));
+        Assert.That(logs, Has.None.Contains(verifier));
+        Assert.That(conn.SentPackets, Does.Contain(Packets.Server_Bootstrap));
+    }
+
+    [Test]
     public void HandleSettings_WithValidSettings_WritesThemAndAsksForTheSave()
     {
         var state = StartAsConfigurator();

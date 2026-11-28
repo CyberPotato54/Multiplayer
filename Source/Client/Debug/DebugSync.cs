@@ -166,6 +166,9 @@ namespace Multiplayer.Client
         // From Dialog_Debug.GetNode
         private static DebugActionNode RecreateGraphAndGetNode(string path)
         {
+            // Every PC builds the path's children inside the command, so a child getter's test run draws the same map
+            // random numbers on every PC (the HOLD3 desync, Q-report 9.1).
+            Multiplayer.game.rootDebugActionNode = null;
             TrySetupNodeGraph();
 
             DebugActionNode curNode = Multiplayer.game.rootDebugActionNode;

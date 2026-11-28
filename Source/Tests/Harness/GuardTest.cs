@@ -84,18 +84,30 @@ public class GuardTest
     [Test]
     public void Refuses_WhenABusyProcessRuns()
     {
-        processes.Processes.Add(new ProcessInfo(7, "artemis", @"C:\x\artemis.exe", DateTime.UtcNow));
-        Check(Request(), Config()).Should().Equal("a busy process runs: artemis (pid 7)");
+        processes.Processes.Add(new ProcessInfo(7, "renderjob", @"C:\x\renderjob.exe", DateTime.UtcNow));
+        Check(Request(), Config("busyProcesses = [\"renderjob\"]")).Should()
+            .Equal("a busy process runs: renderjob (pid 7)");
+    }
+
+    // The default list is empty, so a harness.toml without the key names no busy process and reads only the game.
+    [Test]
+    public void Allows_AnyProcessWithTheDefaultBusyList()
+    {
+        processes.Processes.Add(new ProcessInfo(7, "renderjob", @"C:\x\renderjob.exe", DateTime.UtcNow));
+
+        Check(Request(), Config()).Should().BeEmpty();
+
+        processes.Reads.Should().Equal("named:RimWorldWin64");
     }
 
     [Test]
     public void Refuses_WhenAnotherRigsGameRuns()
     {
-        processes.Processes.Add(new ProcessInfo(8, "RimWorldWin64", @"T:\rwmp-probe\RimWorld\RimWorldWin64.exe",
+        processes.Processes.Add(new ProcessInfo(8, "RimWorldWin64", @"X:\other-rig\RimWorld\RimWorldWin64.exe",
             DateTime.UtcNow));
         processes.Processes.Add(new ProcessInfo(9, "rimworldwin64", null, DateTime.UtcNow));
         Check(Request(), Config()).Should().Equal(
-            @"another rig's game runs: T:\rwmp-probe\RimWorld\RimWorldWin64.exe (pid 8)",
+            @"another rig's game runs: X:\other-rig\RimWorld\RimWorldWin64.exe (pid 8)",
             "another rig's game runs: unreadable image (pid 9)");
     }
 
@@ -115,10 +127,10 @@ public class GuardTest
         Guard.FindForeignGame(layout, Config(), processes, null).Should().Be($"the owner's game runs: {own}");
 
         processes.Processes.Clear();
-        processes.Processes.Add(new ProcessInfo(9, "RimWorldWin64", @"T:\rwmp-probe\RimWorld\RimWorldWin64.exe",
+        processes.Processes.Add(new ProcessInfo(9, "RimWorldWin64", @"X:\other-rig\RimWorld\RimWorldWin64.exe",
             DateTime.UtcNow));
         Guard.FindForeignGame(layout, Config(), processes, null)
-            .Should().Be(@"another rig's game runs: T:\rwmp-probe\RimWorld\RimWorldWin64.exe (pid 9)");
+            .Should().Be(@"another rig's game runs: X:\other-rig\RimWorld\RimWorldWin64.exe (pid 9)");
 
         processes.Processes.Clear();
         Guard.FindForeignGame(layout, Config(), processes, null).Should().BeNull();
@@ -221,34 +233,35 @@ public class GuardTest
     [Test]
     public void Check_ReadsBusyProcessesAndGamesByName()
     {
-        processes.Processes.Add(new ProcessInfo(7, "artemis", @"C:\x\artemis.exe", DateTime.UtcNow));
+        processes.Processes.Add(new ProcessInfo(7, "renderjob", @"C:\x\renderjob.exe", DateTime.UtcNow));
         processes.Processes.Add(new ProcessInfo(8, "notepad", @"C:\x\notepad.exe", DateTime.UtcNow));
 
-        Check(Request(), Config()).Should().Equal("a busy process runs: artemis (pid 7)");
+        Check(Request(), Config("busyProcesses = [\"renderjob\"]")).Should()
+            .Equal("a busy process runs: renderjob (pid 7)");
 
-        processes.Reads.Should().Equal("named:artemis", "named:RimWorldWin64");
+        processes.Reads.Should().Equal("named:renderjob", "named:RimWorldWin64");
     }
 
     [Test]
     public void Check_ReadsAConfiguredBusyNameWithExeThroughNamed()
     {
-        processes.Processes.Add(new ProcessInfo(7, "Artemis", @"C:\x\artemis.exe", DateTime.UtcNow));
+        processes.Processes.Add(new ProcessInfo(7, "Renderjob", @"C:\x\renderjob.exe", DateTime.UtcNow));
 
-        Check(Request(), Config("busyProcesses = [\"artemis.exe\", \"other\"]")).Should()
-            .Equal("a busy process runs: Artemis (pid 7)");
+        Check(Request(), Config("busyProcesses = [\"renderjob.exe\", \"other\"]")).Should()
+            .Equal("a busy process runs: Renderjob (pid 7)");
 
-        processes.Reads.Should().Equal("named:artemis.exe", "named:other", "named:RimWorldWin64");
+        processes.Reads.Should().Equal("named:renderjob.exe", "named:other", "named:RimWorldWin64");
     }
 
     [Test]
     public void FindForeignGame_ReadsOnlyTheGameNameAndFindsAForeignGame()
     {
-        processes.Processes.Add(new ProcessInfo(7, "artemis", @"C:\x\artemis.exe", DateTime.UtcNow));
-        processes.Processes.Add(new ProcessInfo(9, "RimWorldWin64", @"T:\rwmp-probe\RimWorld\RimWorldWin64.exe",
+        processes.Processes.Add(new ProcessInfo(7, "renderjob", @"C:\x\renderjob.exe", DateTime.UtcNow));
+        processes.Processes.Add(new ProcessInfo(9, "RimWorldWin64", @"X:\other-rig\RimWorld\RimWorldWin64.exe",
             DateTime.UtcNow));
 
         Guard.FindForeignGame(layout, Config(), processes, null)
-            .Should().Be(@"another rig's game runs: T:\rwmp-probe\RimWorld\RimWorldWin64.exe (pid 9)");
+            .Should().Be(@"another rig's game runs: X:\other-rig\RimWorld\RimWorldWin64.exe (pid 9)");
 
         processes.Reads.Should().Equal("named:RimWorldWin64");
     }
@@ -356,10 +369,10 @@ public class GuardTest
     [Test]
     public void Check_NamesABusyProcessOnceWhenTheConfigListsItTwice()
     {
-        processes.Processes.Add(new ProcessInfo(7, "artemis", @"C:\x\artemis.exe", DateTime.UtcNow));
+        processes.Processes.Add(new ProcessInfo(7, "renderjob", @"C:\x\renderjob.exe", DateTime.UtcNow));
 
-        Check(Request(), Config("busyProcesses = [\"artemis\", \"Artemis.exe\"]")).Should()
-            .Equal("a busy process runs: artemis (pid 7)");
+        Check(Request(), Config("busyProcesses = [\"renderjob\", \"Renderjob.exe\"]")).Should()
+            .Equal("a busy process runs: renderjob (pid 7)");
     }
 
     [Test]

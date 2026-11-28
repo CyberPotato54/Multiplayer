@@ -278,3 +278,6 @@ PersonalDefinitions.targets
 !Source/Client/Debug/
 
 /Source/mpdb
+
+# The local harness settings of one PC (docs/harness.md, "Local settings").
+/tools/harness/local.conf

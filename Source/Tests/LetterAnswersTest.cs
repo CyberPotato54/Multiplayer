@@ -739,8 +739,13 @@ public class LetterAnswersTest
 
             var rest = guard!.ArgumentList.Arguments.Skip(1).Select(a => a.ToString()).ToList();
             var isCreep = registration.ArgumentList.Arguments[0].ToString() == "typeof(ChoiceLetter_AcceptCreepJoiner)";
+            var isGrowth = registration.ArgumentList.Arguments[0].ToString() == "typeof(ChoiceLetter_GrowthMoment)";
             var ordinal = registration.ArgumentList.Arguments.Last().ToString();
-            if (!isCreep)
+            if (isGrowth)
+                // v0.1.1: only the child's own faction makes the growth moment choices (GrowthMomentSessionTest)
+                Assert.That(rest, Is.EqualTo(new[] { "refuse: GrowthMomentSession.RefusesLetterCommand" }),
+                    registration.ToString());
+            else if (!isCreep)
                 Assert.That(rest, Is.Empty, registration.ToString());
             else
                 Assert.That(rest, Is.EqualTo(new[] { ordinal == "1" ? "LetterAnswers.LeavesOpen" : "LetterAnswers.WhilePawnSpawned" }),
@@ -749,7 +754,8 @@ public class LetterAnswersTest
 
         var letterChoice = ClientSource.Method(SyncDelegatesFile, "SyncDelegates", "LetterChoice");
         var body = Squash(letterChoice.ToString());
-        Assert.That(body, Does.Contain("sync.CancelIf((target,_)=>LetterAnswers.IsAnswered(target));"));
+        Assert.That(body,
+            Does.Contain("sync.CancelIf((target,_)=>LetterAnswers.IsAnswered(target)||refuse!=null&&refuse(target));"));
         Assert.That(body, Does.Contain("sync.SetPreInvoke((target,_)=>LetterAnswers.MarkAnswered(target,answers));"));
         Assert.That(body, Does.Contain("returnsync;"));
     }

@@ -201,7 +201,8 @@ public class GetModsWiringTest
     }
 
     // The server waits for an answer to every planned list before it decides the join, so the joining state answers
-    // each one, with no copies unless the server asked. The server alone decides who may supply ids.
+    // each one, with no copies unless the server asked. The server alone decides who may supply ids. A list that comes
+    // before the server proved the password makes the game leave (LoginWiringTest).
     [Test]
     public void ThePlannedList_IsAnsweredEveryTime_WithCopiesOnlyWhenAsked()
     {
@@ -211,9 +212,10 @@ public class GetModsWiringTest
         Assert.That(handler.Modifiers.ToString(), Is.EqualTo("public"));
         Assert.That(Squash(handler.ParameterList.ToString()), Is.EqualTo("(ServerPlannedModListPacketpacket)"));
 
-        // Two top-level statements, so the answer goes out on every path.
+        // After the login check, two top-level statements, so the answer goes out on every path that goes on.
         Assert.That(handler.Body!.Statements.Select(s => Squash(s.ToString())), Is.EqualTo(new[]
         {
+            Squash("if (!login.MayGoOn) { LeaveNotProved(); return; }"),
             Squash("planned = packet;"),
             Squash("connection.SendFragmented(new ClientPlannedModIdsPacket { copies = packet.askIds ? PlannedModReport.Copies(packet.mods, InstalledCopies()) : [] }.Serialize());")
         }));
@@ -244,7 +246,8 @@ public class GetModsWiringTest
         Assert.That(block!.Statements.Select(s => Squash(s.ToString())), Is.EqualTo(new[]
         {
             Squash("joining.OnLoginRefused(bytes, ref info);"),
-            Squash("joining.OfferGetMods(ref info);")
+            Squash("joining.OfferGetMods(ref info);"),
+            Squash("joining.OfferKeepTrying(ref info);")
         }));
         var statements = disconnected.Body!.Statements.Select(s => Squash(s.ToString())).ToList();
         Assert.That(statements.Last(), Is.EqualTo(Squash("conn.OnDisconnect(info);")));
@@ -263,7 +266,7 @@ public class GetModsWiringTest
         Assert.That(text, Does.Contain(Squash(
                 "var items = GetModsOffer.Missing(GetModsOffer.ItemsOf(list.mods), JoinData.IsModInstalledCached);"))
             .And.Contain(Squash(
-                "if (GetModsOffer.ForRefusal(list.verified, GetModsOffer.WithWorkshopId(items)) != GetModsMode.DownloadOnly) return;"))
+                "if (GetModsOffer.ForRefusal(SteamManager.Initialized, list.verified, GetModsOffer.WithWorkshopId(items)) != GetModsMode.DownloadOnly) return;"))
             .And.Contain(Squash("AppendLine(ref info, GetModsTexts.RefusalLine);"))
             .And.Contain(Squash("info.specialButtonTranslated = GetModsTexts.Button;"))
             .And.Contain(Squash(
@@ -306,7 +309,7 @@ public class GetModsWiringTest
         var freeze = complete.Body.Statements.OfType<LocalFunctionStatementSyntax>()
             .Single(f => f.Identifier.Text == "OfferFreezeOrJoin");
         Assert.That(Squash(freeze.Body!.ToString()), Is.EqualTo(Squash(
-            "{ if (ModSyncOffer.ShouldOffer(remoteInfo, bootstrapState is { Enabled: true })) ModSyncOffer.Show(remoteInfo, connector, StartDownloading); else StartDownloading(); }")));
+            "{ if (ModSyncOffer.ShouldOffer(remoteInfo, ProvedBootstrap is { Enabled: true })) ModSyncOffer.Show(remoteInfo, connector, StartDownloading); else StartDownloading(); }")));
 
         var offer = (IfStatementSyntax)((BlockSyntax)clean.Statement).Statements
             .Single(s => s is IfStatementSyntax i && i.Condition.ToString().Contains("GetModsOffer.ForCleanJoin"));

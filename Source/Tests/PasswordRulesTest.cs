@@ -8,6 +8,26 @@ public class PasswordRulesTest
     private const string Name = "Bobsledrider";
     private const string ServerPassword = "invite-password-123";
 
+    [TestCase("elevenchars", PasswordCheck.TooShort)]
+    [TestCase("twelve chars", PasswordCheck.Ok)]
+    [TestCase("abcdefghijk\u0001xy", PasswordCheck.ControlCharacter)]
+    [TestCase("aaaaaaaaaaaa", PasswordCheck.Common)]
+    public void CheckServerPassword_AppliesTheRulesInOrder(string password, PasswordCheck expected) =>
+        Assert.That(PasswordRules.CheckServerPassword(password), Is.EqualTo(expected));
+
+    [Test]
+    public void CheckServerPassword_AllowsAtMost127Characters()
+    {
+        var at127 = new string('k', 120) + "abcdefg";
+        Assert.That(at127, Has.Length.EqualTo(127));
+        Assert.That(PasswordRules.CheckServerPassword(at127), Is.EqualTo(PasswordCheck.Ok));
+        Assert.That(PasswordRules.CheckServerPassword(at127 + "h"), Is.EqualTo(PasswordCheck.TooLong));
+    }
+
+    [Test]
+    public void CheckServerPassword_RefusesNull() =>
+        Assert.That(PasswordRules.CheckServerPassword(null), Is.EqualTo(PasswordCheck.TooShort));
+
     [Test]
     public void Check_AcceptsGoodPasswords()
     {

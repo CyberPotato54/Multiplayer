@@ -18,7 +18,22 @@ namespace Multiplayer.Client
     [PacketHandlerClass(inheritHandlers: false)]
     public class ClientJoiningState(ConnectionBase connection, string username) : ClientBaseState(connection)
     {
-        private BootstrapServerState? bootstrapState;
+        // Server_Bootstrap comes right after Server_ProtocolOk, before the challenge, so it is kept aside here and read
+        // only through ProvedBootstrap, once the server proved the password.
+        private BootstrapServerState? pendingBootstrap;
+
+        private BootstrapServerState? ProvedBootstrap => login.MayGoOn ? pendingBootstrap : null;
+
+        // The login of this connection: the exchange, its step, and whether the server must prove the password before
+        // the join goes on.
+        private readonly ClientLoginSteps login = new();
+
+        // Every packet passes the login's filter: until the server proved the password, any packet outside the
+        // allow-list (ClientLoginSteps.ArrivesBeforeProof) makes the game leave instead of running its handler.
+        public override PacketHandlerInfo GetPacketHandler(Packets id)
+        {
+            return login.Filter(id, base.GetPacketHandler(id), LeaveNotProved);
+        }
 
         // The server's planned mod list, which it sends after the login and before its join decision. Null when the
         // server sent none.
@@ -32,8 +47,10 @@ namespace Multiplayer.Client
         public new void HandleDisconnected(ServerDisconnectPacket packet) => base.HandleDisconnected(packet);
 
         [TypedPacketHandler]
-        public void HandleBootstrap(ServerBootstrapPacket packet) =>
-            bootstrapState = BootstrapServerState.FromPacket(packet);
+        public void HandleBootstrap(ServerBootstrapPacket packet)
+        {
+            pendingBootstrap = BootstrapServerState.FromPacket(packet);
+        }
 
         public override void StartState()
         {
@@ -44,6 +61,13 @@ namespace Multiplayer.Client
         [TypedPacketHandler]
         public void HandleProtocolOk(ServerProtocolOkPacket packet)
         {
+            // One Server_ProtocolOk per connection: a second one would open a second login.
+            if (!login.OnProtocolOk(packet.hasPassword))
+            {
+                LeaveNotProved();
+                return;
+            }
+
             Multiplayer.session.isStandaloneServer = packet.isStandaloneServer;
             Multiplayer.session.autosaveInterval = packet.autosaveInterval;
             Multiplayer.session.autosaveUnit = packet.autosaveUnit;
@@ -63,7 +87,7 @@ namespace Multiplayer.Client
                     break;
                 case LoginSend.Saved:
                 case LoginSend.Retry:
-                    connection.Send(new ClientUsernamePacket(username, start.Field));
+                    BeginLogin(username, LoginIntent.Login, packet.loginMode, start.Secrets!);
                     break;
                 default:
                     if (packet.isStandaloneServer)
@@ -93,9 +117,96 @@ namespace Multiplayer.Client
             }
         }
 
+        /// <summary>
+        /// Sends the exchange's start. One login per connection: a second start is not sent, because the server closes
+        /// the connection on it.
+        /// </summary>
+        public void BeginLogin(ClientLoginExchange exchange)
+        {
+            if (login.Begin(exchange) is { } start)
+                connection.Send(start);
+        }
+
+        /// <summary>Builds the exchange and sends its start. Secrets the exchange refuses make the game leave.</summary>
+        public void BeginLogin(string name, LoginIntent intent, LoginMode mode, LoginSecrets secrets)
+        {
+            var exchange = ClientLoginSteps.NewExchange(name, intent, mode, secrets);
+            if (exchange == null)
+            {
+                LeaveNotProved();
+                return;
+            }
+
+            BeginLogin(exchange);
+        }
+
+        // The proof runs PBKDF2 (about 0.7 s per derivation on RimWorld's Mono), so it is computed on a worker and
+        // sent from the main thread. A challenge without a start, a second challenge, a bad challenge and any exception
+        // make the game leave.
+        [TypedPacketHandler]
+        public void HandleLoginChallenge(ServerLoginChallengePacket packet)
+        {
+            var exchange = login.TakeChallenge();
+            if (exchange == null)
+            {
+                LeaveNotProved();
+                return;
+            }
+
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                var proof = ClientLoginSteps.Answer(exchange, packet);
+                OnMainThread.Enqueue(() => OnProofReady(exchange, proof));
+            });
+        }
+
+        private void OnProofReady(ClientLoginExchange exchange, ClientLoginProofPacket? proof)
+        {
+            // The answer of a connection that ended or of an exchange this state no longer holds is dropped.
+            if (!alive || connection.StateObj != this || Multiplayer.Client != connection) return;
+            if (!login.OnAnswered(exchange)) return;
+
+            if (proof == null)
+            {
+                LeaveNotProved();
+                return;
+            }
+
+            connection.Send(proof.Value);
+        }
+
+        [TypedPacketHandler]
+        public void HandleLoginResult(ServerLoginResultPacket packet)
+        {
+            if (!login.OnResult(packet))
+                LeaveNotProved();
+        }
+
+        // Leaves with the "did not prove" line and saves nothing. No secret goes to the log.
+        private void LeaveNotProved()
+        {
+            if (login.Abandoned) return;
+            // Drops the exchange and its secrets and closes the login for good; every later join packet leaves too.
+            login.Abandon();
+            pendingBootstrap = null;
+            SavedLogins.PendingName = null;
+            SavedLogins.Policy.OnNotProved();
+            ConnectionStatusListeners.TryNotifyAll_Disconnected(new SessionDisconnectInfo
+            {
+                titleTranslated = ClientLoginPolicy.ServerNotProvedLine
+            });
+            Multiplayer.StopMultiplayer();
+        }
+
         [TypedPacketHandler]
         public void HandleInitDataRequest(ServerInitDataRequestPacket packet)
         {
+            if (!login.MayGoOn)
+            {
+                LeaveNotProved();
+                return;
+            }
+
             OnLoginAccepted();
             connection.SendFragmented(CreateInitDataPacket(packet.includeConfigs).Serialize());
         }
@@ -106,6 +217,12 @@ namespace Multiplayer.Client
         [TypedPacketHandler]
         public void HandlePlannedModList(ServerPlannedModListPacket packet)
         {
+            if (!login.MayGoOn)
+            {
+                LeaveNotProved();
+                return;
+            }
+
             planned = packet;
             connection.SendFragmented(new ClientPlannedModIdsPacket { copies = packet.askIds ? PlannedModReport.Copies(packet.mods, InstalledCopies()) : [] }.Serialize());
         }
@@ -123,23 +240,39 @@ namespace Multiplayer.Client
             }
         }
 
-        // Called after OnLoginRefused. When the refusal set no button and the verified planned list names mods with a
-        // Workshop id that are not installed, adds a line and the Get the server's mods button, which only downloads.
+        // Called after OnLoginRefused. When the refusal set no button, Steam is running and the verified planned list
+        // names mods with a Workshop id that are not installed, adds a line and the Get the server's mods button, which
+        // only downloads.
         public void OfferGetMods(ref SessionDisconnectInfo info)
         {
             if (info.specialButtonTranslated != null || planned is not { } list) return;
 
             var items = GetModsOffer.Missing(GetModsOffer.ItemsOf(list.mods), JoinData.IsModInstalledCached);
-            if (GetModsOffer.ForRefusal(list.verified, GetModsOffer.WithWorkshopId(items)) != GetModsMode.DownloadOnly) return;
+            if (GetModsOffer.ForRefusal(SteamManager.Initialized, list.verified, GetModsOffer.WithWorkshopId(items)) != GetModsMode.DownloadOnly) return;
 
             AppendLine(ref info, GetModsTexts.RefusalLine);
             info.specialButtonTranslated = GetModsTexts.Button;
             info.specialButtonAction = () => Find.WindowStack.Add(new GetModsWindow(items, syncAfter: false, remote: null, connector: null));
         }
 
-        private static void OnLoginAccepted()
+        // Called after OfferGetMods. A standalone server that proved the password (or asked for none) and refused with
+        // one of the two texts of a server that waits for an admin makes the join eligible for Keep trying, when the
+        // next connect logs in by itself. PinWaitRetrier reads the flag in MultiplayerSession.Disconnected.
+        public void OfferKeepTrying(ref SessionDisconnectInfo info)
         {
-            SavedLogins.Policy.OnAccepted();
+            if (!login.MayGoOn) return;
+            if (Multiplayer.session is not { isStandaloneServer: true } session) return;
+            if (!PinWaitSequence.IsPinWait(info.reason, info.keyedText)) return;
+
+            info.pinWaitEligible = SavedLogins.Policy.LogsInUnattended(session.connector.GetConnectionString(),
+                Multiplayer.username, login.NeedsProof);
+        }
+
+        // Saves the proved exchange's key and drops the exchange, so the typed password leaves memory at the first
+        // accepted login. A second call (Server_InitDataRequest, then Server_UsernameOk) saves nothing.
+        private void OnLoginAccepted()
+        {
+            SavedLogins.Policy.OnAccepted(login.TakeKeyToSave());
             SavedLogins.ApplyPendingName();
         }
 
@@ -155,7 +288,15 @@ namespace Multiplayer.Client
 
             var connector = session.connector;
             var policy = SavedLogins.Policy;
-            var outcome = policy.OnRefused(refusal.Value.Reason, refusal.Value.Text);
+            // The key of a proved login goes along: a refusal by a server that waits for an admin saves it with Remember
+            // on, so Keep trying logs in with it. The exchange and its secrets are dropped here either way.
+            var proved = login.MayGoOn && login.NeedsProof;
+            var outcome = policy.OnRefused(refusal.Value.Reason, refusal.Value.Text, login.TakeKeyToSave());
+
+            // A proved login that waits for an admin was accepted, so a name changed in the login window is the
+            // player's name now, and Keep trying sends it.
+            if (proved && PinWaitSequence.IsPinWait(refusal.Value.Reason, refusal.Value.Text))
+                SavedLogins.ApplyName(renamedTo);
 
             // A T12 that arrives after OnAccepted and before this state ends gets the in-game Set up path.
             if (outcome == RefusalOutcome.ShowAsUsual && refusal.Value.Reason == MpDisconnectReason.GenericKeyed &&
@@ -272,6 +413,12 @@ namespace Multiplayer.Client
         [PacketHandler(Packets.Server_UsernameOk)]
         public void HandleUsernameOk(ByteReader data)
         {
+            if (!login.MayGoOn)
+            {
+                LeaveNotProved();
+                return;
+            }
+
             OnLoginAccepted();
             connection.SendFragmented(new ClientJoinDataPacket
             {
@@ -286,6 +433,12 @@ namespace Multiplayer.Client
         [TypedPacketHandler]
         public void HandleJoinData(ServerJoinDataPacket packet)
         {
+            if (!login.MayGoOn)
+            {
+                LeaveNotProved();
+                return;
+            }
+
             Multiplayer.session.gameName = packet.gameName;
             Multiplayer.session.playerId = packet.playerId;
 
@@ -322,12 +475,22 @@ namespace Multiplayer.Client
             remoteInfo.serverHoldsList = ModSyncGate.ServerHoldsTheList(Multiplayer.session.isStandaloneServer, verdict);
             // The connecting window shows both builds from now on. VersionTexts cleans the server's text.
             Multiplayer.session.buildsLine = VersionTexts.ServerAndYou(remoteInfo.remoteMpVersion, MpVersion.Version);
+            Multiplayer.session.serverBuild = serverBuild;
 
             // Delay showing the window for better UX
             OnMainThread.Schedule(Complete, 0.3f);
 
             void Complete()
             {
+                // The RimWorld line comes first: games of two lines cannot play together, whatever else differs.
+                var tripwire = GameLineTexts.Tripwire(remoteInfo.remoteRwVersion, VersionControl.CurrentVersionString);
+                if (tripwire != null)
+                {
+                    Multiplayer.StopMultiplayerAndClearAllWindows();
+                    Find.WindowStack.Add(new Dialog_MessageBox(tripwire, title: GameLineTexts.TripwireTitle));
+                    return;
+                }
+
                 if (JoinData.CompareToLocal(remoteInfo) && !defDiff && verdict == BuildVerdict.Same)
                 {
                     // The verified planned list's missing mods download in the background while the join goes on.
@@ -378,7 +541,7 @@ namespace Multiplayer.Client
 
                 void OfferFreezeOrJoin()
                 {
-                    if (ModSyncOffer.ShouldOffer(remoteInfo, bootstrapState is { Enabled: true }))
+                    if (ModSyncOffer.ShouldOffer(remoteInfo, ProvedBootstrap is { Enabled: true }))
                         ModSyncOffer.Show(remoteInfo, connector, StartDownloading);
                     else
                         StartDownloading();
@@ -386,7 +549,14 @@ namespace Multiplayer.Client
 
                 void StartDownloading()
                 {
-                    if (bootstrapState is { Enabled: true } state)
+                    // Checked again: the windows call this later, and it sends Client_WorldRequest or changes the state.
+                    if (!login.MayGoOn)
+                    {
+                        LeaveNotProved();
+                        return;
+                    }
+
+                    if (ProvedBootstrap is { Enabled: true } state)
                     {
                         var connectingWindows = Find.WindowStack.Windows
                             .OfType<BaseConnectingWindow>()

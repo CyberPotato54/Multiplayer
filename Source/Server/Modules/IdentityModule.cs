@@ -14,13 +14,21 @@ public static class IdentityModule
     public static void AfterLoad(ServerHost host)
     {
         var server = host.Server;
+        server.loginSecret = LoginSecret.LoadOrCreate(host.DataDir);
+        if (ServerPasswordSetting.Check(server.settings) is { } passwordProblem)
+            throw new ServerStartException($"settings.toml is invalid: {passwordProblem.Render()}. The server does not start with a bad settings file.");
+        server.serverVerifier = ServerPasswordSetting.Resolve(server.settings, server.loginSecret, NativePbkdf2Hasher.Instance);
+        foreach (var line in ServerPasswordSetting.StartLines(server.settings)) ServerLog.Log(line);
         var identity = server.standaloneSettings.Identity;
+        if (!identity.Accounts && ServerPasswordSetting.HasNoKey(server.settings))
+            ServerLog.Error(ServerPasswordSetting.NoKeyLine);
         if (identity.CheckAgainst(server.settings) is { } settingsProblem)
             throw new ServerStartException($"settings.toml is invalid: {settingsProblem.Render()}. The server does not start with a bad settings file.");
 
         if (identity.Accounts)
         {
-            var registry = new AccountRegistry(server, host.DataDir, NativePbkdf2Hasher.Instance);
+            // LoadAtStart converts the old password hashes before the listener opens.
+            var registry = new AccountRegistry(server, host.DataDir, server.loginSecret);
             if (registry.LoadAtStart() is { } problem)
                 throw new ServerStartException($"players.toml is invalid: {problem.Render()}. The server does not start with a bad account file.");
             server.accounts = registry;

@@ -23,9 +23,12 @@ public class PlannedListJoiningState(ConnectionBase connection) : TestJoiningSta
     // What the client does with the planned list: "ids" answers it, "none" never answers, "joinData" sends
     // Client_JoinData instead.
     public static volatile string Reply = "ids";
+    // True after a Server_LoginResult whose signature checked.
+    public static volatile bool LoginProved;
 
     public static void Reset()
     {
+        LoginProved = false;
         Protocol = MpVersion.Protocol;
         Reached = null;
         ReceivedIds = null;
@@ -43,9 +46,10 @@ public class PlannedListJoiningState(ConnectionBase connection) : TestJoiningSta
     protected override async Task RunState()
     {
         connection.Send(new ClientProtocolPacket(Protocol));
-        await TypedPacket<ServerProtocolOkPacket>();
+        var ok = await TypedPacket<ServerProtocolOkPacket>();
 
-        connection.Send(new ClientUsernamePacket(Name ?? connection.username!, Password));
+        if (!await LogIn(new LoginClientOptions(Name ?? connection.username!, Password), ok)) return;
+        LoginProved = Proved;
 
         var planned = await TypedPacket<ServerPlannedModListPacket>();
         AskIds = planned.askIds;

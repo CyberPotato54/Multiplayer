@@ -185,7 +185,6 @@ public class PacketTest
         };
 
         yield return new ClientUsernamePacket("username");
-        yield return new ClientUsernamePacket("username", "password");
 
         yield return new ClientJoinDataPacket
         {
@@ -288,6 +287,9 @@ public class PacketTest
         yield return new ClientDesyncedPacket(1234, 4567);
         yield return new ClientDesyncedPacket(0, 0);
         yield return new ClientDesyncedPacket(100, 0);
+
+        foreach (var login in LoginPacketTest.LoginPackets())
+            yield return login;
     }
 
     private static readonly List<Type> UnstablePackets = [
@@ -374,6 +376,41 @@ public class PacketTest
         back.mods.Should().HaveCount(ServerPlannedModListPacket.MaxMods);
     }
 
+    // The reader refuses a package id over 64 bytes and a name over 256 bytes in UTF-8, as the writer does, in both
+    // planned list packets. At the limit both round-trip.
+    [Test]
+    public void PlannedModPackets_RefuseAPackageIdOrANameOverItsLimit()
+    {
+        var idAtLimit = "a." + new string('b', PlannedModData.MaxPackageIdBytes - 2);
+        var nameAtLimit = new string('n', PlannedModListFile.MaxNameBytes);
+
+        AssertRefusedByWriterAndReader(new ServerPlannedModListPacket
+            { mods = [new PlannedModData { packageId = idAtLimit + "c", name = "n", workshopId = 1 }] });
+        AssertRefusedByWriterAndReader(new ServerPlannedModListPacket
+            { mods = [new PlannedModData { packageId = "a.b", name = nameAtLimit + "n", workshopId = 1 }] });
+        AssertRefusedByWriterAndReader(new ClientPlannedModIdsPacket
+        {
+            copies = [new ReportedModCopy { packageId = idAtLimit + "c", name = "n", workshopId = 1, active = true }]
+        });
+        AssertRefusedByWriterAndReader(new ClientPlannedModIdsPacket
+        {
+            copies = [new ReportedModCopy { packageId = "a.b", name = nameAtLimit + "n", workshopId = 1, active = true }]
+        });
+
+        var listBinder = RuntimeBinderOf(typeof(ServerPlannedModListPacket));
+        var list = (ServerPlannedModListPacket)listBinder.Deserialize(listBinder.Serialize(new ServerPlannedModListPacket
+            { mods = [new PlannedModData { packageId = idAtLimit, name = nameAtLimit, workshopId = 1 }] }));
+        list.mods.Single().packageId.Should().Be(idAtLimit);
+        list.mods.Single().name.Should().Be(nameAtLimit);
+
+        var idsBinder = RuntimeBinderOf(typeof(ClientPlannedModIdsPacket));
+        var ids = (ClientPlannedModIdsPacket)idsBinder.Deserialize(idsBinder.Serialize(new ClientPlannedModIdsPacket
+        {
+            copies = [new ReportedModCopy { packageId = idAtLimit, name = nameAtLimit, workshopId = 1, active = true }]
+        }));
+        ids.copies.Single().name.Should().Be(nameAtLimit);
+    }
+
     [Test]
     public void PlannedModIds_Refuses2001Copies()
     {
@@ -444,8 +481,8 @@ public class PacketTest
         }
     }
 
-    private static Binder<IPacket> RuntimeBinderOf(IPacket p) => RuntimeBinderOf(p.GetType());
-    private static Binder<IPacket> RuntimeBinderOf(Type type) => (PacketBuffer buf, ref IPacket? packet) =>
+    internal static Binder<IPacket> RuntimeBinderOf(IPacket p) => RuntimeBinderOf(p.GetType());
+    internal static Binder<IPacket> RuntimeBinderOf(Type type) => (PacketBuffer buf, ref IPacket? packet) =>
     {
         // Normally packets are structs, so they can't be null, but here we are using them dynamically, so we need to
         // initialize them.

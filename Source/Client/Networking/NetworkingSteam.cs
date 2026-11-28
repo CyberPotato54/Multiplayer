@@ -36,6 +36,15 @@ namespace Multiplayer.Client.Networking
                 sendChannel
             );
             if (sent) return;
+            // raw[0] is the reliability byte and raw[1] the packet header. A login packet carries a nonce, proofs or a
+            // sealed verifier, and the bootstrap settings the server password's verifier, so their failure names the
+            // id and the length only.
+            if (raw.Length > 1 && ConnectionBase.ShowsNoBytes((Packets)(raw[1] & 0x3F)))
+            {
+                ServerLog.Error($"Failed to send packet {(Packets)(raw[1] & 0x3F)} (len: {raw.Length})");
+                return;
+            }
+
             var hex = raw.SubArray(0, Math.Min(raw.Length, 128)).ToHexString();
             ServerLog.Error($"Failed to send packet (len: {raw.Length}): {hex}");
         }

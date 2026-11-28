@@ -375,16 +375,17 @@ public class PlannedModReportsTest
 
         LoadPlanned("ludeon.rimworld", "example.alpha");
 
-        list.OnPinned([Mod("Ludeon.RimWorld"), Mod("example.alpha")]);
-        Assert.That(logs, Is.EqualTo(new[]
-            { "Mods: the pinned list matches the planned list in modlist-planned.xml." }));
-
-        logs.Clear();
+        // Before any pin matched the planned list, another list logs nothing. After a match, another list logs that
+        // the planned list is no longer offered (PlannedModListTest.ADifferentRePin_...).
         list.OnPinned([Mod("example.alpha"), Mod("ludeon.rimworld")]);
         Assert.That(logs, Is.Empty, "another order");
 
         list.OnPinned([Mod("ludeon.rimworld"), Mod("example.alpha"), Mod("example.beta")]);
         Assert.That(logs, Is.Empty, "another length");
+
+        list.OnPinned([Mod("Ludeon.RimWorld"), Mod("example.alpha")]);
+        Assert.That(logs, Is.EqualTo(new[]
+            { "Mods: the pinned list matches the planned list in modlist-planned.xml." }));
     }
 
     // R1: a failed or oversize ids read never lets a later write wipe the learned ids.
