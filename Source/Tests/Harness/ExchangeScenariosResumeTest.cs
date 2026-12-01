@@ -112,7 +112,7 @@ public partial class ExchangeScenariosTest
     // one watcher per seed map; the seed-b run carries the all form, which also covers the map it makes.
     private static readonly string[] ResumingScenarios =
     [
-        "stock-read", "pods-usable", "econ-seed-c", "leave-split", "quit-window-spike"
+        "stock-read", "pods-usable", "econ-seed-c", "leave-split", "quit-window-spike", "split-owner"
     ];
 
     [Test]

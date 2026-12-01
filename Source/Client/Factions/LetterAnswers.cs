@@ -119,6 +119,9 @@ public static class LetterAnswers
         return SetOrNull()?.Contains(letter.ID) != true;
     }
 
+    /// <summary>Whether the letter is one of the held choice types. The colonist bar badge (Q3) lists these.</summary>
+    public static bool IsChoiceLetter(Letter letter) => IsHeldType(letter);
+
     private static bool IsHeldType(Letter letter)
     {
         foreach (var type in HeldTypes)

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using FluentAssertions;
 using Multiplayer.Common;
@@ -290,6 +291,9 @@ public class PacketTest
 
         foreach (var login in LoginPacketTest.LoginPackets())
             yield return login;
+
+        foreach (var page in PagePacketsTest.PagePackets())
+            yield return page;
     }
 
     private static readonly List<Type> UnstablePackets = [
@@ -454,6 +458,145 @@ public class PacketTest
         }
     }
 
+    // The packets that carry a deflate stream in their last field. The snapshot shows the bytes before that field and
+    // the inflated content of the field, so it does not depend on the platform's compressor (R8).
+    private static readonly List<Type> ScrubbedPackets = [typeof(ClientInitDataPacket)];
+
+    // rawMods is the packet's last field (BindRemaining): a 4-byte length, then that many deflate bytes.
+    internal static string DescribeScrubbed(ClientInitDataPacket packet, byte[] serialized)
+    {
+        var raw = packet.rawMods;
+        var cut = serialized.Length - raw.Length;
+        if (cut < 0 || !serialized.AsSpan(cut).SequenceEqual(raw))
+            throw new InvalidOperationException("rawMods is not the tail of the serialized packet");
+        if (raw.Length < 4)
+            throw new InvalidOperationException("rawMods holds no length prefix");
+        var length = BitConverter.ToInt32(raw, 0);
+        // The stated length must account for every byte after the prefix: a field that does not end the packet, or a
+        // length that stops short, would otherwise hide bytes from the snapshot.
+        if (length < 0 || raw.Length != 4 + length)
+            throw new InvalidOperationException("rawMods states " + length + " deflate bytes but holds " + (raw.Length - 4));
+        using var input = new MemoryStream(raw, 4, length);
+        using var inflate = new DeflateStream(input, CompressionMode.Decompress);
+        using var output = new MemoryStream();
+        inflate.CopyTo(output);
+        // DeflateStream ends quietly at a truncated stream (it does not throw), so the inflated bytes must also parse as
+        // the mod list the field claims to hold: a stream cut short leaves a list that does not parse to its end
+        try
+        {
+            _ = packet.Mods;
+        }
+        catch (Exception e)
+        {
+            throw new InvalidOperationException("rawMods does not hold a whole mod list: " + e.Message, e);
+        }
+        return BitConverter.ToString(serialized, 0, cut) + " | rawMods inflated: " + BitConverter.ToString(output.ToArray());
+    }
+
+    private static ClientInitDataPacket SampleInit() => RoundtripPackets().OfType<ClientInitDataPacket>().First();
+
+    // The same inflated content as the packet's rawMods, stored with no compression (same length-prefix scheme).
+    private static byte[] StoredRawMods(byte[] raw)
+    {
+        using var input = new MemoryStream(raw, 4, BitConverter.ToInt32(raw, 0));
+        using var inflate = new DeflateStream(input, CompressionMode.Decompress);
+        using var inflated = new MemoryStream();
+        inflate.CopyTo(inflated);
+        using var stored = new MemoryStream();
+        using (var deflate = new DeflateStream(stored, CompressionLevel.NoCompression, true))
+            deflate.Write(inflated.ToArray(), 0, (int)inflated.Length);
+        var bytes = stored.ToArray();
+        return BitConverter.GetBytes(bytes.Length).Concat(bytes).ToArray();
+    }
+
+    [Test]
+    public void ClientInitData_SnapshotText_DoesNotDependOnTheDeflateBytes()
+    {
+        var first = SampleInit();
+        var second = first;
+        second.rawMods = StoredRawMods(first.rawMods);
+        second.rawMods.Should().NotEqual(first.rawMods);
+
+        var binder = RuntimeBinderOf(typeof(ClientInitDataPacket));
+        DescribeScrubbed(second, binder.Serialize(second)).Should()
+            .Be(DescribeScrubbed(first, binder.Serialize(first)));
+    }
+
+    [Test]
+    public void ClientInitData_SnapshotText_ShowsTheInflatedModList()
+    {
+        var packet = SampleInit();
+        using var input = new MemoryStream(packet.rawMods, 4, BitConverter.ToInt32(packet.rawMods, 0));
+        using var inflate = new DeflateStream(input, CompressionMode.Decompress);
+        using var inflated = new MemoryStream();
+        inflate.CopyTo(inflated);
+
+        var text = DescribeScrubbed(packet, RuntimeBinderOf(typeof(ClientInitDataPacket)).Serialize(packet));
+        text.Should().Contain("rawMods inflated: ");
+        text.Should().EndWith("rawMods inflated: " + BitConverter.ToString(inflated.ToArray()));
+        text.Should().NotContain("bytes)");
+    }
+
+    [Test]
+    public void ClientInitData_ScrubRefusesARawModsThatIsNotTheTail()
+    {
+        var packet = SampleInit();
+        var serialized = RuntimeBinderOf(typeof(ClientInitDataPacket)).Serialize(packet);
+        serialized[^1] ^= 0xFF;
+        var act = () => DescribeScrubbed(packet, serialized);
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    // The sample packet with its rawMods changed, serialized with the new field at the tail.
+    private static (ClientInitDataPacket Packet, byte[] Serialized) WithRawMods(Func<byte[], byte[]> change)
+    {
+        var packet = SampleInit();
+        var serialized = RuntimeBinderOf(typeof(ClientInitDataPacket)).Serialize(packet);
+        var cut = serialized.Length - packet.rawMods.Length;
+        packet.rawMods = change(packet.rawMods);
+        return (packet, serialized.Take(cut).Concat(packet.rawMods).ToArray());
+    }
+
+    [Test]
+    public void ClientInitData_ScrubRefusesALengthThatDoesNotAccountForTheRestOfTheBytes()
+    {
+        // one stray byte after the stream: the stated length stops short of the end of the field
+        var (extra, extraBytes) = WithRawMods(raw => raw.Concat(new byte[] { 0x7F }).ToArray());
+        var tooShort = () => DescribeScrubbed(extra, extraBytes);
+        tooShort.Should().Throw<InvalidOperationException>().WithMessage("rawMods states * deflate bytes but holds *");
+
+        // the length claims more than the field holds
+        var (long_, longBytes) = WithRawMods(raw => BitConverter.GetBytes(raw.Length).Concat(raw.Skip(4)).ToArray());
+        var tooLong = () => DescribeScrubbed(long_, longBytes);
+        tooLong.Should().Throw<InvalidOperationException>();
+
+        var (negative, negativeBytes) = WithRawMods(raw => BitConverter.GetBytes(-1).Concat(raw.Skip(4)).ToArray());
+        var refused = () => DescribeScrubbed(negative, negativeBytes);
+        refused.Should().Throw<InvalidOperationException>();
+    }
+
+    [Test]
+    public void ClientInitData_ScrubRefusesACorruptedDeflateStream()
+    {
+        // a first byte of 0xFF is a final block of the reserved type, which no inflater accepts
+        var (corrupt, corruptBytes) = WithRawMods(raw => { var copy = (byte[])raw.Clone(); copy[4] = 0xFF; return copy; });
+        var act = () => DescribeScrubbed(corrupt, corruptBytes);
+        act.Should().Throw<Exception>();
+    }
+
+    [Test]
+    public void ClientInitData_ScrubRefusesATruncatedDeflateStream()
+    {
+        // half of the stream, with a length prefix that matches what is left
+        var (cut, cutBytes) = WithRawMods(raw =>
+        {
+            var kept = raw.Skip(4).Take((raw.Length - 4) / 2).ToArray();
+            return BitConverter.GetBytes(kept.Length).Concat(kept).ToArray();
+        });
+        var act = () => DescribeScrubbed(cut, cutBytes);
+        act.Should().Throw<Exception>();
+    }
+
     [Test]
     public async Task SnapshotBinaryRepresentation()
     {
@@ -462,7 +605,8 @@ public class PacketTest
         {
             var binder = RuntimeBinderOf(packetsOfType.Key);
             var text = new StringBuilder();
-            var stable = !UnstablePackets.Contains(packetsOfType.Key);
+            var scrubbed = ScrubbedPackets.Contains(packetsOfType.Key);
+            var stable = !UnstablePackets.Contains(packetsOfType.Key) || scrubbed;
             if (!stable)
                 text.Append("This packet is not byte-stable while serialized, meaning it can be serialized" +
                             " differently due to various factors, but it does deserialize into the same object\n\n");
@@ -470,6 +614,11 @@ public class PacketTest
             foreach (var packet in packetsOfType)
             {
                 var serialized = binder.Serialize(packet);
+                if (packet is ClientInitDataPacket init && scrubbed)
+                {
+                    text.AppendLine(DescribeScrubbed(init, serialized));
+                    continue;
+                }
                 text.Append(BitConverter.ToString(serialized));
                 if (serialized.Length > 32)
                     text.Append($" ({serialized.Length} bytes)");

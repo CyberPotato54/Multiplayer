@@ -35,4 +35,26 @@ public class GetModsTextsTest
     public void TheReasons_FitAfterFailed() =>
         Assert.That(GetModsTexts.RowFailed(GetModsTexts.SteamResult("k_EResultDiskFull")),
             Is.EqualTo("failed: " + GetModsTexts.ResultDiskFull));
+
+    [Test]
+    public void MergedOffer_NamesTheCount_AndEveryButton() =>
+        Assert.That(GetModsTexts.MergedOffer(3), Does.Contain("3 of them are not installed")
+            .And.Contain("Download and freeze does both")
+            .And.Contain("Freeze only skips the download")
+            .And.Contain("Not now joins as it is"));
+
+    [Test]
+    public void TheMergedTexts_HaveNoEmDash() =>
+        Assert.That(new[]
+        {
+            GetModsTexts.MergedTitle, GetModsTexts.MergedOffer(3), GetModsTexts.MergedDownloadAndFreeze,
+            GetModsTexts.MergedFreezeOnly, GetModsTexts.MergedNotNow
+        }, Has.None.Contain("—"));
+
+    [Test]
+    public void TheMergedButtons_AreThreeDifferentWords() =>
+        Assert.That(new[]
+        {
+            GetModsTexts.MergedDownloadAndFreeze, GetModsTexts.MergedFreezeOnly, GetModsTexts.MergedNotNow
+        }, Is.Unique);
 }

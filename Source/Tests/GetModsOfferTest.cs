@@ -86,6 +86,54 @@ public class GetModsOfferTest
     }
 
     [Test]
+    public void MissingRechecked_NothingMissing_ReadsNothingAgain()
+    {
+        var rereads = 0;
+        var missing = GetModsOffer.MissingRechecked([Item("a.a"), Item("b.b", 0)], id => id == "a.a" || id == "b.b",
+            () => { rereads++; return true; });
+        Assert.That(missing, Is.Empty);
+        Assert.That(rereads, Is.EqualTo(0));
+    }
+
+    [Test]
+    public void MissingRechecked_OnlyAnIdlessModMissing_ReadsNothingAgain()
+    {
+        var rereads = 0;
+        var missing = GetModsOffer.MissingRechecked([Item("a.a"), Item("b.b", 0)], id => id == "a.a",
+            () => { rereads++; return true; });
+        Assert.That(missing.Select(m => m.PackageId), Is.EqualTo(new[] { "b.b" }));
+        Assert.That(rereads, Is.EqualTo(0));
+    }
+
+    [Test]
+    public void MissingRechecked_AWorkshopModMissing_ReadsOnceAndRecomputesFromTheFreshReads()
+    {
+        var rereads = 0;
+        var fresh = false;
+        var missing = GetModsOffer.MissingRechecked([Item("a.a"), Item("b.b")], id => id == "a.a" || (fresh && id == "b.b"),
+            () => { rereads++; fresh = true; return true; });
+        Assert.That(rereads, Is.EqualTo(1));
+        Assert.That(missing, Is.Empty);
+    }
+
+    [Test]
+    public void MissingRechecked_AModStillMissingAfterTheRead_StaysMissing()
+    {
+        var rereads = 0;
+        var missing = GetModsOffer.MissingRechecked([Item("a.a"), Item("b.b")], id => id == "a.a",
+            () => { rereads++; return true; });
+        Assert.That(rereads, Is.EqualTo(1));
+        Assert.That(missing.Select(m => m.PackageId), Is.EqualTo(new[] { "b.b" }));
+    }
+
+    [Test]
+    public void MissingRechecked_AReadThatFails_KeepsTheFirstAnswer()
+    {
+        var missing = GetModsOffer.MissingRechecked([Item("a.a"), Item("b.b")], id => id == "a.a", () => false);
+        Assert.That(missing.Select(m => m.PackageId), Is.EqualTo(new[] { "b.b" }));
+    }
+
+    [Test]
     public void WithWorkshopId_CountsItemsWithAnId()
     {
         Assert.That(GetModsOffer.WithWorkshopId([Item("a.a"), Item("b.b", 0), Item("c.c", 7)]), Is.EqualTo(2));

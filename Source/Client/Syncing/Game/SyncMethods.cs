@@ -6,6 +6,8 @@ using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
 using Multiplayer.Client.Comp;
+using Multiplayer.Client.Factions;
+using Multiplayer.Client.Persistent;
 using Multiplayer.Client.Util;
 using RimWorld;
 using RimWorld.Planet;
@@ -240,6 +242,11 @@ namespace Multiplayer.Client
 
             // The admin switch of the visit link. SyncMethodAttribute has no hostOnly field, so it is registered here.
             SyncMethod.Register(typeof(MultiplayerGameComp), nameof(MultiplayerGameComp.SetVisitLink)).SetHostOnly();
+
+            // Only the child's own faction adds a growth moment session by command. The cancel runs only for a
+            // command, so the letter stack's direct call in the simulation stays unchecked.
+            SyncMethod.Register(typeof(GrowthMomentSession), nameof(GrowthMomentSession.TryAddSession))
+                .CancelIf(GrowthMomentSession.RefusesAddSessionCommand);
 
             SyncMethod.Register(typeof(IdeoDevelopmentUtility), nameof(IdeoDevelopmentUtility.ApplyChangesToIdeo))
                 .ExposeParameter(1);
@@ -520,6 +527,16 @@ namespace Multiplayer.Client
                     if (x is not Building_Crate crate) return;
                     crate.GetMultiSelectFloatMenuOptions(SyncUtil.prevSelected.OfType<Pawn>()).ExecuteEnumerable();
                 });
+
+            // The quest hand-off (G5): the owning colony gives an open offer to another colony. It has no map argument,
+            // so it travels as a world command with the sender's faction, which the method checks (SessionIssuer).
+            SyncMethod.Register(typeof(QuestHandOff), nameof(QuestHandOff.Give)).CancelIfAnyArgNull();
+
+            // "My pawns" (F3): the three commands that write the claim table. The name is the payload's, cleaned by one pure
+            // function; each command checks that the sender's faction owns the pawn (SessionIssuer).
+            SyncMethod.Register(typeof(PawnClaims), nameof(PawnClaims.Claim)).CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(PawnClaims), nameof(PawnClaims.Release)).CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(PawnClaims), nameof(PawnClaims.TakeOver)).CancelIfAnyArgNull();
 
             // Double ExecuteWhenFinished ensures it'll load after MP Compat late patches,
             // so it will have registered all its sync workers already.

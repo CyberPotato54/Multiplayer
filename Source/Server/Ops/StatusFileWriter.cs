@@ -155,6 +155,7 @@ public sealed class StatusFileWriter
             w.WriteNumber("protocol", s.Server.Protocol);
             w.WriteString("state", s.Server.State);
             Time(w, "startedUtc", s.Server.StartedUtc);
+            w.WriteString("preset", s.Server.Preset);
             w.WriteEndObject();
 
             w.WriteStartObject("clock");
@@ -198,6 +199,9 @@ public sealed class StatusFileWriter
             w.WriteStartObject("desync");
             w.WriteString("mode", s.Desync.Mode);
             Text(w, "reference", s.Desync.Reference);
+            w.WriteBoolean("heal", s.Desync.Heal);
+            w.WriteNumber("healed", s.Desync.Healed);
+            w.WriteString("stormUntil", s.Desync.StormUntil);
             w.WriteEndObject();
 
             w.WriteStartObject("net");
@@ -223,6 +227,8 @@ public sealed class StatusFileWriter
             w.WriteNumber("dropped", s.Webhook.Dropped);
             w.WriteString("lastResult", s.Webhook.LastResult);
             Time(w, "lastUtc", s.Webhook.LastUtc);
+            // Only while the Discord status message is on: its last result, ok or the failure class. Never a url or an id.
+            if (s.Webhook.StatusMessage != null) w.WriteString("statusMessage", s.Webhook.StatusMessage);
             w.WriteEndObject();
 
             w.WriteStartObject("events");

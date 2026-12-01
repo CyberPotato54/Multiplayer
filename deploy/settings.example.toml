@@ -21,6 +21,9 @@ pauseOnJoin = false
 # Greyed-out actions that are not safe in multiplayer yet stay greyed out while this is false. Keep it false on a
 # world people play; see "Allowing unsafe actions for tests" in docs/hosting-unraid.md.
 allowUnsafeActions = false
+# A play style fills in the keys of this file that you leave out: "coop" (one shared clock) or "dropin" (every player has a colony on its own clock). A key you write always wins.
+# preset = "dropin"
+# A 0.1.1 server ignores this line and uses its defaults for the keys the preset supplied: write them out before going back.
 
 # The safe setup: personal accounts, and each colony belongs to its players. Without accounts a name is only typed, and
 # with factions "Off" or "Remember" a player can enter any colony. A new server has no admin yet, so set
@@ -52,6 +55,22 @@ reassertSeconds = 300
 maxMapsPerFaction = 8
 mapSpeed = "Everyone"
 
+# Desync healing (needs standaloneDesyncCheck = "Log"). A player whose game differs from the reference is told in the
+# chat and reloaded from a join point that the reference makes. heal = false turns it off; a reload applies it.
+# healsPerHour is the most reloads one account gets in an hour; after that the player is told and left as it is.
+# The heal-storm breaker stops healing for the whole server when games keep drifting: stormHeals (0 to 20, default 4)
+# reload requests of all accounts together inside stormMinutes (5 to 240, default 30) trip it, and so does a reloaded
+# game that differs again within 10 minutes, twice. It stays stopped for stormPauseMinutes (5 to 720, default 60) or
+# until "heal resume". stormHeals = 0 turns the breaker off. stormMinutes is also the time an auto-heal keep stays where
+# it is, so that the known good generation from before a storm does not move onto a newer one. A reload applies all three.
+# A 0.1.1 server refuses a file that has a [desync] table: delete it before going back.
+[desync]
+heal = true
+healsPerHour = 3
+stormHeals = 4
+stormMinutes = 30
+stormPauseMinutes = 60
+
 # The server's autosave: a join point every autosaveMinutes of the shared clock. Switch it on in a restart, in one
 # edit with autosaveInterval = 0 above; see "The server's autosave" in docs/hosting-unraid.md.
 [history]
@@ -75,7 +94,10 @@ maxTotalMiB = 128
 [webhook]
 url = ""
 format = "discord"
-events = ["server.*", "player.joined", "player.left", "joinpoint.failed", "desync.*", "shutdown.*", "rollback.*", "note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size", "mods.planned"]
+# Without an events line the server sends its default kinds, so a new default kind reaches this server too. To add
+# kinds, write them here; eventsRemove drops whole entries of the list. See "Notifications" in docs/hosting-unraid.md.
+# eventsAdd = ["map.*"]
+# A 0.1.1 server refuses a file that has eventsAdd or eventsRemove: delete them before going back.
 
 # The shutdown command forces a join point this many seconds before the stop. 0 turns that off.
 [shutdown]
@@ -85,3 +107,20 @@ joinPointLeadSeconds = 30
 # gets Update now instead. At most 120 characters of printable ASCII. No secret, no private address.
 [onboarding]
 buildHint = ""
+# The address friends use to reach this server, for the Copy invite button of the chat window: a host name or an IP, with
+# a port when it is not the one in directAddress. Never detected. Empty means no invite line. No secret.
+# A host name, an IPv4 address or an IPv6 address in square brackets, with an optional port; a name whose last part is a
+# number is refused.
+# A 0.1.1 server refuses a file that has publicAddress: delete it before going back.
+publicAddress = ""
+
+# What a stranger at the port learns before logging in (statusReveal: "counts" is the state, the build and how many players are
+# in; "state" is the state and the build; "off" gives no answer), an optional Discord status message that the server edits in
+# place (statusMessage = true needs a discord webhook url above), and when the weekly chronicle is written (chronicleDay is
+# mon to sun, chronicleHourUtc is 0 to 23, always UTC). See "Social and Discord" in docs/hosting-unraid.md.
+# A 0.1.1 server refuses a file that has a [social] table: delete it before going back.
+[social]
+statusReveal = "counts"
+statusMessage = false
+chronicleDay = "sun"
+chronicleHourUtc = 18

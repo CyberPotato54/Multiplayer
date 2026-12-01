@@ -49,10 +49,14 @@ public static class Worlds
     // TryStartJoinPointCreation(true, issuer), one Cmd at gameTimer, then the issuer's upload through
     // HandleWorldDataUpload. D13: asserts that the tick it got equals the fixture's tick.
     public static void JoinPoint(MultiplayerServer server, ServerPlayer issuer, byte[] world,
+        params (int Id, byte[] Data)[] maps) => JoinPointLabelled(server, issuer, "", world, maps);
+
+    // JoinPoint for a named checkpoint: the label travels through TryStartJoinPointCreation.
+    public static void JoinPointLabelled(MultiplayerServer server, ServerPlayer issuer, string label, byte[] world,
         params (int Id, byte[] Data)[] maps)
     {
         var tick = server.gameTimer;
-        if (!server.worldData.TryStartJoinPointCreation(true, issuer))
+        if (!server.worldData.TryStartJoinPointCreation(true, issuer, label: label))
             throw new InvalidOperationException("the join point did not start");
         if (server.gameTimer != tick)
             throw new InvalidOperationException($"Join point moved from tick {tick} to {server.gameTimer}");

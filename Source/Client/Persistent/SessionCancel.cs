@@ -1,4 +1,5 @@
 #nullable enable
+using Multiplayer.Common.Social;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -86,7 +87,7 @@ public static class SessionCancel
         if (RowFor(s).Entry != SessionCancelEntry.Cancel) return;
 
         var owner = OwnerOf(s);
-        var text = SessionCancelRules.ConfirmText(label, owner?.Name, owner == Multiplayer.RealPlayerFaction);
+        var text = SessionCancelRules.ConfirmText(label, PlayerText.Show(owner?.Name), owner == Multiplayer.RealPlayerFaction);
         Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(text, () => Send(s), true));
     }
 

@@ -15,6 +15,7 @@ using Multiplayer.Client.Persistent;
 using Multiplayer.Common;
 using Multiplayer.Common.Multifaction;
 using Multiplayer.Common.Networking.Packet;
+using Multiplayer.Common.Presence;
 using Multiplayer.Harness.Shared;
 using System;
 using MP = Multiplayer.Client.Multiplayer;
@@ -27,9 +28,28 @@ namespace Multiplayer.Harness.Driver
     /// appear in method bodies of this class and nowhere else (the loading rule: RimWorld calls GetTypes() on a mod
     /// assembly before MultiplayerLoader has loaded Multiplayer.dll). That covers compiler-made fields as well, so no
     /// lambda in this class takes or captures a mod type.</summary>
-    internal static class Mp
+    internal static partial class Mp
     {
         public static string Version() => MpVersion.Version;
+
+        /// <summary>The synced TryLaunch with the plain land action, as the world targeter calls it. The note window of a
+        /// gift would open for a friend's map, so the call goes through its proceeding flag, as a window button does.</summary>
+        public static void LaunchPods(CompLaunchable launchable, PlanetTile destTile, MapParent destination, IntVec3 cell,
+            int? forgedSender = null, string note = null)
+        {
+            Dialog_GiftNote.proceeding = true;
+            try
+            {
+                TransportersArrivalAction action = note == null
+                    ? new TransportersArrivalAction_LandInSpecificCell(destination, cell)
+                    : new TransportersArrivalAction_LandWithNote(destination, cell, Rot4.North, false, forgedSender ?? -1, note);
+                launchable.TryLaunch(destTile, action);
+            }
+            finally
+            {
+                Dialog_GiftNote.proceeding = false;
+            }
+        }
 
         public static string ClientState()
         {
@@ -480,6 +500,10 @@ namespace Multiplayer.Harness.Driver
             var comp = map.AsyncTime();
             return comp == null ? -1 : comp.mapTicks;
         }
+
+        /// <summary>The pit gate's collapseTick, a private field that the begin of the collapse set on the gate's map
+        /// clock (PitGate.BeginCollapsing).</summary>
+        public static int PitCollapseTick(PitGate gate) => FieldInt(gate, "collapseTick");
 
         // Per map in ascending uniqueID: its ticks, its desired speed as the TimeSpeed number and the tick rate
         // multiplier of that speed. A map without an async time comp is left out. A foreach loop builds the list: the
@@ -1343,6 +1367,61 @@ namespace Multiplayer.Harness.Driver
             return node.NodePath();
         }
 
+        /// <summary>The first of the child token lists that leads from the debug node `label` to an action, with the labels of
+        /// the children it passes; null with the reason of the last refusal (which names the children of the node it stopped
+        /// at) when none does. Nothing is sent.</summary>
+        public static IReadOnlyList<string> ResolveQuestChildren(string label, IReadOnlyList<IReadOnlyList<string>> candidates,
+            out IReadOnlyList<string> labels, out string refusal)
+        {
+            labels = new string[0];
+            refusal = null;
+            foreach (var candidate in candidates)
+            {
+                LudeonTK.DebugActionNode node = null;
+                foreach (var tab in DebugRoot().children)
+                {
+                    node = FindActionLoose(tab, label);
+                    if (node != null)
+                        break;
+                }
+                if (node == null)
+                    throw new System.InvalidOperationException("devaction: no node " + label);
+
+                var passed = new List<string>();
+                var ok = true;
+                foreach (var token in candidate)
+                {
+                    node.TrySetupChildren();
+                    LudeonTK.DebugActionNode next = null;
+                    foreach (var child in node.children)
+                        if (DebugLabels.ChildMatches(child.label, token))
+                        {
+                            next = child;
+                            break;
+                        }
+                    if (next == null)
+                    {
+                        refusal = "no child '" + token + "' under " + node.NodePath() + "; children: " + ChildLabels(node);
+                        ok = false;
+                        break;
+                    }
+                    passed.Add(next.label);
+                    node = next;
+                }
+                if (!ok)
+                    continue;
+                node.TrySetupChildren();
+                if (node.children.Count > 0)
+                {
+                    refusal = node.NodePath() + " has children, name one: " + ChildLabels(node);
+                    continue;
+                }
+                labels = passed;
+                return candidate;
+            }
+            return null;
+        }
+
         private static LudeonTK.DebugActionNode FindActionLoose(LudeonTK.DebugActionNode node, string normalizedLabel)
         {
             foreach (var child in node.children)
@@ -1497,6 +1576,204 @@ namespace Multiplayer.Harness.Driver
                 return false;
             session.Start();
             return true;
+        }
+
+        // ---- the caravan rows (split-owner, dlc-bio1-return): test-only reads and calls ----
+
+        // The one open session that carries transferables: the world's splitting session, else a forming session on any
+        // map. Typed object so that no mod type stands in a signature.
+        private static object OpenTransferSession()
+        {
+            var split = MP.WorldComp?.sessionManager.GetFirstOfType<CaravanSplittingSession>();
+            if (split != null) return split;
+            foreach (var map in Find.Maps)
+            {
+                var form = map.MpComp()?.sessionManager.GetFirstOfType<CaravanFormingSession>();
+                if (form != null) return form;
+            }
+            return null;
+        }
+
+        private static Transferable TransferableOf(object session, int thingId)
+        {
+            var typed = session as Multiplayer.API.ISessionWithTransferables;
+            return typed?.GetTransferableByThingId(thingId);
+        }
+
+        /// <summary>The count of the transferable that holds the thing in the open session, or none.</summary>
+        public static string TransferCountOf(int thingId)
+        {
+            if (MP.game == null)
+                return "none";
+            var tr = TransferableOf(OpenTransferSession(), thingId);
+            return tr == null ? "none" : tr.CountToTransfer.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>Sets the count inside a watch of SyncFields.SyncTradeableCount, as the dialog's count buttons do, so
+        /// the change goes out as the synced field command and every PC applies it (the session's issuer check runs on
+        /// each). The field buffers its changes, so this PC shows the new value at once, whatever the other PCs do.</summary>
+        public static void SetTransferCount(int thingId, int count)
+        {
+            var session = OpenTransferSession();
+            var tr = TransferableOf(session, thingId);
+            if (tr == null)
+                throw new InvalidOperationException("transfer-count: no open session holds thing " + thingId);
+            SyncFieldUtil.FieldWatchPrefix();
+            try
+            {
+                SyncFields.SyncTradeableCount.Watch(new MpTransferableReference((Multiplayer.API.ISessionWithTransferables)session, tr));
+                tr.CountToTransfer = count;
+            }
+            finally
+            {
+                SyncFieldUtil.FieldWatchPostfix();
+            }
+        }
+
+        /// <summary>Whether the map holds a caravan forming session.</summary>
+        public static bool HasFormingSession(Map map) =>
+            map.MpComp()?.sessionManager.GetFirstOfType<CaravanFormingSession>() != null;
+
+        /// <summary>The call the forming dialog's debug button "Send instantly" makes: the session's synced, debug-only
+        /// DebugTryFormCaravanInstantly, which forms the caravan from the selected pawns and ends the session.</summary>
+        public static void FormInstantly(Map map)
+        {
+            var session = map.MpComp()?.sessionManager.GetFirstOfType<CaravanFormingSession>();
+            if (session == null)
+                throw new InvalidOperationException("form-instant: map " + map.uniqueID + " holds no forming session");
+            session.DebugTryFormCaravanInstantly();
+        }
+
+        /// <summary>The player's Enter click for a caravan standing on the map's own settlement: the option the map
+        /// parent offers the caravan (the mod syncs the action of each option when the list is built, SyncActions).
+        /// DlcChecks.EnterOptionIndex picks it; a wrong word lists the labels.</summary>
+        public static void EnterCaravan(Caravan caravan, Map map)
+        {
+            var options = new List<FloatMenuOption>(map.Parent.GetFloatMenuOptions(caravan));
+            var labels = new List<string>();
+            foreach (var option in options)
+                labels.Add(option.Label ?? "");
+            var at = DlcChecks.EnterOptionIndex(labels, out var refusal);
+            if (at < 0)
+                throw new InvalidOperationException("caravan-enter: " + refusal);
+            if (options[at].Disabled || options[at].action == null)
+                throw new InvalidOperationException("caravan-enter: the option is disabled: " + labels[at]);
+            options[at].action();
+        }
+
+        // ---- the trade row (dlc-trade) ----
+
+        /// <summary>Whether the server lets this player use debug commands: the answer the server gave in InitPlayerData
+        /// (PlayerData.canUseDevMode, from CommandHandler.CanUseDevMode, the server's own debugMode and dev mode scope),
+        /// which is what the server decides a devaction by. MultiplayerGameComp.debugMode is the flag the world was saved
+        /// with and a later change of settings.toml does not touch it.</summary>
+        public static bool DebugModeOn() => MP.game != null && (MP.GameComp.LocalPlayerDataOrNull?.canUseDevMode ?? false);
+
+        /// <summary>The count of open trade sessions of the world, or none without a world.</summary>
+        public static string TradeSessionCount()
+        {
+            if (MP.game == null || MP.WorldComp == null)
+                return "none";
+            return MP.WorldComp.trading.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>The count of spawned pawns on the map that can trade now, or none without the map.</summary>
+        public static string TraderCount(int mapId)
+        {
+            Map map = null;
+            foreach (var m in Find.Maps)
+                if (m.uniqueID == mapId)
+                    map = m;
+            if (map == null)
+                return "none";
+            var count = 0;
+            foreach (var pawn in map.mapPawns.AllPawnsSpawned)
+                if (pawn.CanTradeNow)
+                    count++;
+            return count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>The lowest thing id among the spawned pawns on the map that can trade now, and how many pawns were
+        /// spawned there, so a refusal can say what was seen. -1 when none can trade.</summary>
+        public static int FirstTraderId(Map map, out int spawned)
+        {
+            var ids = new List<int>();
+            spawned = 0;
+            foreach (var pawn in map.mapPawns.AllPawnsSpawned)
+            {
+                spawned++;
+                if (pawn.CanTradeNow)
+                    ids.Add(pawn.thingIDNumber);
+            }
+            return DlcChecks.PickThing(ids, newest: false) ?? -1;
+        }
+
+        /// <summary>The trade window's Cancel button: the synced CancelTradeSession of the world's first trade session,
+        /// which removes the session and gives a quest-carrying trader's quest on every PC (TRADE-1).</summary>
+        public static void CancelTradeSession()
+        {
+            if (MP.game == null || MP.WorldComp == null || MP.WorldComp.trading.Count == 0)
+                throw new InvalidOperationException("trade-cancel: no trade session is open");
+            TradingWindow.CancelTradeSession(MP.WorldComp.trading[0]);
+        }
+
+        /// <summary>The call the splitting dialog's Accept button makes (a synced method).</summary>
+        public static void AcceptSplit()
+        {
+            var session = MP.WorldComp?.sessionManager.GetFirstOfType<CaravanSplittingSession>();
+            if (session == null)
+                throw new InvalidOperationException("split-accept: no splitting session is open");
+            session.AcceptSplitSession();
+        }
+
+        /// <summary>The id of the caravan that holds the pawn, or none.</summary>
+        public static string CaravanOfPawn(Pawn pawn)
+        {
+            if (pawn == null || Find.WorldObjects == null)
+                return "none";
+            foreach (var caravan in Find.WorldObjects.Caravans)
+                if (caravan.PawnsListForReading.Contains(pawn))
+                    return caravan.ID.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return "none";
+        }
+
+        // The presence stream's two readers. Rows is -1 when the reader declined (outside the interface or a thrown read).
+        public static (int Rows, int Colonies) ReadPresence()
+        {
+            var facts = PresenceReader.Read();
+            if (facts == null)
+                return (-1, -1);
+            return (PresenceRows.Build(facts).Count, facts.Colonies.Count);
+        }
+
+        public static int ReadSnapshots() => ColonySnapshotReader.Read().Count;
+
+        public static int PresenceFailures() => PresenceReader.Failures;
+
+        public static (int Count, string Restored, int MapId, string Reason) LastRecall() =>
+            (ViewRecallClient.Restores, ViewRecallClient.LastRestored, ViewRecallClient.LastMapId, ViewRecallClient.LastReason);
+
+#if HARNESS_CONTROL_PRESENCE_ADVANCE
+        // Control build only: adds one tick to the first map from outside the game's tick.
+        public static void AdvanceOneMapTick()
+        {
+            var map = Find.Maps.FirstOrDefault();
+            if (map != null)
+                map.AsyncTime().mapTicks++;
+        }
+#endif
+
+        /// <summary>The count of caravans of the player colonies in the world (an NPC faction's caravan is left out, so
+        /// the count does not move with the world's own traffic); none without a world.</summary>
+        public static string CaravanCount()
+        {
+            if (Find.WorldObjects == null)
+                return "none";
+            var count = 0;
+            foreach (var caravan in Find.WorldObjects.Caravans)
+                if (caravan.Faction != null && caravan.Faction.IsPlayer)
+                    count++;
+            return count.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
     }
 }

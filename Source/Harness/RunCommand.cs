@@ -28,7 +28,7 @@ public static class RunCommand
 
     private static string Usage() =>
         "usage: mp-harness run <scenario> [--ticks N] [--speed 1|2|3] [--mode Log|Report] [--seed <name>] " +
-        "[--build <sha>] [--exclusive] [--modset <name>] [--server-autosave M] [--culture-b <name>] " +
+        "[--build <sha>] [--exclusive] [--modset <name>] [--server-autosave M] [--culture-b <name>] [--desync-table auto|on|off] " +
         "[--sample K] [--no-digest] [--checkpoints K] [--windowed|--mixed] [--password] [--out-seed <name>] [--force] " +
         "[--devmode a|b|ab] [--debugmode] [--save-seed <name>] [--root <dir>]\n" +
         "solo scenarios: [--cycles C] [--stretch S] [--gap G] [--restart-every R] [--kill-every K] [--idle-gap M@g] " +
@@ -181,6 +181,15 @@ public static class RunCommand
         var modeText = args.Option("mode");
         if (modeText != null && !Enum.TryParse(modeText, true, out mode) || mode == StandaloneDesyncCheck.Off)
             return UsageError(output, "--mode needs Log or Report");
+        if (HealCheck.ModeRefusal(scenario, mode) is { } healRefusal)
+            return UsageError(output, healRefusal);
+
+        // Whether the build's server knows the [desync] table: auto scans the build, on and off state the answer.
+        var desyncTableText = args.Option("desync-table");
+        if (desyncTableText != null && (hosted || scenario == ReplayTwice.Name))
+            return UsageError(output, "--desync-table applies to rig scenarios");
+        if (!ServerBuildProbe.TryParseChoice(desyncTableText, out var desyncTable))
+            return UsageError(output, "--desync-table needs auto, on or off");
 
         var devMode = args.Option("devmode");
         if (devMode != null && (hosted || scenario == ReplayTwice.Name))
@@ -258,7 +267,7 @@ public static class RunCommand
         if (hosted && args.Flag("password"))
             return UsageError(output, "--password does not apply to hosted");
 
-        var seed = args.Option("seed") ?? "plain";
+        var seed = args.Option("seed") ?? DlcScenarios.DefaultSeed(scenario) ?? "plain";
         if (!RunLayout.IsPlainName(seed))
             return UsageError(output, $"--seed needs a plain name, got '{seed}'");
 
@@ -340,7 +349,7 @@ public static class RunCommand
         request = request with
         {
             Build = args.Option("build"), Exclusive = args.Flag("exclusive"), ModSet = modSetName, Create = create,
-            ServerAutosaveMinutes = serverAutosave, CultureB = cultureB
+            ServerAutosaveMinutes = serverAutosave, CultureB = cultureB, DesyncTable = desyncTable
         };
 
         if (inspect != null)

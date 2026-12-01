@@ -9,6 +9,8 @@ internal static class ClientSource
 {
     public static string File(string relativePath) => Find("Client", relativePath);
 
+    public static string CommonFile(string relativePath) => Find("Common", relativePath);
+
     public static string LoaderFile(string relativePath) => Find("MultiplayerLoader", relativePath);
 
     private static string Find(string project, string relativePath)

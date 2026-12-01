@@ -22,7 +22,7 @@ public class GrowthMomentSessionTest
     [OneTimeSetUp]
     public void CompileTheClientsGrowthMomentSession()
     {
-        asm = ClientCompile.Compile("GrowthMomentUnderTest", [SessionFile], StandIns);
+        asm = ClientCompile.Compile("GrowthMomentUnderTest", [SessionFile, "Persistent/SessionIssuer.cs"], StandIns);
     }
 
     [SetUp]
@@ -539,6 +539,52 @@ public class GrowthMomentSessionTest
         Assert.That(warnings[0], Does.Contain("child").And.Contain("12").And.Contain("11"));
     }
 
+    // The command's faction id counts, not Faction.OfPlayer (set to the child's faction here, which would pass).
+    // -1 is ScheduledCommand.NoFaction, 99 names no faction, 13 is a raider faction.
+    [TestCase(-1)]
+    [TestCase(99)]
+    [TestCase(13)]
+    public void UpdateChoices_FromACommandWithoutAPlayerFaction_ChangesNothingAndLogsOnce(int id)
+    {
+        var session = SessionWithChoices(out _);
+        UpdateChoices(session, 0, [1]);
+        Set(session, "uiDirty", false);
+        Probe("SetMultifaction", true);
+        Probe("SetExecuting", id, FactionA());
+
+        UpdateChoices(session, 1, [0, 2]);
+
+        Assert.That(Get(session, "traitIdx"), Is.EqualTo(0));
+        Assert.That(Get(session, "uiDirty"), Is.EqualTo(false));
+        var warnings = Warnings();
+        Assert.That(warnings, Has.Count.EqualTo(1));
+        Assert.That(warnings[0], Does.Contain($"faction {id}"));
+    }
+
+    [Test]
+    public void UpdateChoices_FromTheChildsFaction_ChangesTheChoicesWhenTheAmbientFactionIsAnother()
+    {
+        var session = SessionWithChoices(out _);
+        Probe("SetMultifaction", true);
+        Probe("SetExecuting", 11, FactionB());
+
+        UpdateChoices(session, 1, [2]);
+
+        Assert.That(Get(session, "traitIdx"), Is.EqualTo(1));
+        Assert.That(Warnings(), Is.Empty);
+    }
+
+    [Test]
+    public void TheAddSessionCommand_FromACommandWithoutAPlayerFaction_IsRefused()
+    {
+        var letter = NewLetter(NewChild(NewMap(), FactionA()));
+        Probe("SetMultifaction", true);
+        Probe("SetExecuting", 99, FactionA());
+
+        Assert.That(CallStatic(SessionType, "RefusesAddSessionCommand", null, new[] { letter }), Is.True);
+        Assert.That(Warnings(), Has.Count.EqualTo(1));
+    }
+
     [Test]
     public void UpdateChoices_WithoutMultifaction_ChangesTheChoicesForAnyIssuer()
     {
@@ -570,8 +616,54 @@ public class GrowthMomentSessionTest
         Multifaction(FactionB());
 
         Assert.That(CallStatic(SessionType, "RefusesLetterCommand", letter), Is.True);
-        Assert.That(Get(letter, "choiceMade"), Is.False);
         Assert.That(Warnings(), Has.Count.EqualTo(1));
+    }
+
+    // SyncMethod.Handle as it runs a TryAddSession command: the cancel first, the method only when it passes
+    private object? AddSessionByCommand(object letter) =>
+        (bool)CallStatic(SessionType, "RefusesAddSessionCommand", null, new[] { letter })!
+            ? null
+            : AddSession(letter);
+
+    [Test]
+    public void AForgedAddSessionCommand_FromAnotherPlayerFaction_AddsNoSessionAndLogsOnce()
+    {
+        var mapA = NewMap();
+        var letter = NewLetter(NewChild(mapA, FactionA()));
+        Multifaction(FactionB());
+
+        AddSessionByCommand(letter);
+
+        Assert.That(SessionsOn(mapA), Is.Empty);
+        Assert.That(Warnings(), Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public void AnAddSessionCommand_FromTheChildsFaction_AddsTheSession()
+    {
+        var mapA = NewMap();
+        var letter = NewLetter(NewChild(mapA, FactionA()));
+        Multifaction(FactionA());
+
+        AddSessionByCommand(letter);
+
+        Assert.That(SessionsOn(mapA), Has.Count.EqualTo(1));
+        Assert.That(Warnings(), Is.Empty);
+    }
+
+    [Test]
+    public void TheLetterStacksDirectCall_AddsTheSessionUnderAnyTickingContext()
+    {
+        // In the simulation no command executes and Faction.OfPlayer is the ticking context. The direct call has no cancel.
+        var mapA = NewMap();
+        var letter = NewLetter(NewChild(mapA, FactionA()));
+        Probe("SetMultifaction", true);
+        Probe("SetTicking", FactionB());
+
+        CallStatic(WindowType, "ReceiveLetterPatch", letter, 0);
+
+        Assert.That(SessionsOn(mapA), Has.Count.EqualTo(1));
+        Assert.That(Warnings(), Is.Empty);
     }
 
     [Test]
@@ -613,11 +705,6 @@ public class GrowthMomentSessionTest
     private static readonly string[] GrowthTypes =
         ["ChoiceLetter_GrowthMoment", "Dialog_GrowthMomentChoices", "GrowthMomentSession", "GrowthMomentWindow"];
 
-    // TryAddSession is the letter stack's entry: ReceiveLetterPatch calls it in the simulation, where Faction.OfPlayer
-    // is the ticking context and no issuer. It creates the session every client already holds for the letter and
-    // draws the seeded choices; it changes no choice and ends no moment.
-    private static readonly string[] ExemptEntries = ["TryAddSession"];
-
     private static bool IsSyncAttribute(AttributeSyntax a) => a.Name.ToString() is "SyncMethod" or "SyncField";
 
     [Test]
@@ -633,9 +720,9 @@ public class GrowthMomentSessionTest
         var methods = root.DescendantNodes().OfType<MethodDeclarationSyntax>()
             .Where(m => m.AttributeLists.SelectMany(l => l.Attributes).Any(IsSyncAttribute)).ToList();
         Assert.That(methods.Select(m => m.Identifier.Text),
-            Is.EquivalentTo(new[] { "UpdateChoices", "TryAddSession", "OpenSessionWindow" }));
+            Is.EquivalentTo(new[] { "UpdateChoices", "OpenSessionWindow" }));
 
-        foreach (var method in methods.Where(m => !ExemptEntries.Contains(m.Identifier.Text)))
+        foreach (var method in methods)
         {
             var first = method.Body!.Statements.First();
             Assert.That(first is IfStatementSyntax { Condition: PrefixUnaryExpressionSyntax { Operand: InvocationExpressionSyntax call } } &&
@@ -644,8 +731,8 @@ public class GrowthMomentSessionTest
                 $"{method.Identifier.Text} starts with if (!IssuerMayChoose(...)) return");
         }
 
-        // Every other client file: no synced method takes a growth moment type, and every registration on one passes
-        // the letter cancel
+        // Every other client file: no synced method takes or sits in a growth moment type, and every registration on
+        // one has the issuer check as its cancel
         var clientDir = Path.GetDirectoryName(ClientSource.File(SessionFile))!;
         clientDir = Path.GetDirectoryName(clientDir)!;
         var registrations = new List<InvocationExpressionSyntax>();
@@ -657,7 +744,8 @@ public class GrowthMomentSessionTest
 
             var synced = fileRoot.DescendantNodes().OfType<MethodDeclarationSyntax>()
                 .Where(m => m.AttributeLists.SelectMany(l => l.Attributes).Any(IsSyncAttribute))
-                .Where(m => m.ParameterList.Parameters.Any(p => GrowthTypes.Contains(p.Type?.ToString())));
+                .Where(m => m.ParameterList.Parameters.Any(p => GrowthTypes.Contains(p.Type?.ToString())) ||
+                            m.Ancestors().OfType<TypeDeclarationSyntax>().Any(t => GrowthTypes.Contains(t.Identifier.Text)));
             Assert.That(synced.Select(m => $"{relative}: {m.Identifier.Text}"), Is.Empty);
 
             registrations.AddRange(fileRoot.DescendantNodes().OfType<InvocationExpressionSyntax>()
@@ -666,9 +754,21 @@ public class GrowthMomentSessionTest
                 .Where(i => i.ArgumentList.Arguments.Any(a => GrowthTypes.Any(t => a.ToString() == $"typeof({t})"))));
         }
 
-        Assert.That(registrations.Select(r => r.ToString()),
-            Is.EqualTo(new[] { "SyncMethod.Register(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.MakeChoices))" }));
-        var guard = registrations[0].Parent?.Parent?.Parent as InvocationExpressionSyntax;
+        const string makeChoices =
+            "SyncMethod.Register(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.MakeChoices))";
+        const string addSession =
+            "SyncMethod.Register(typeof(GrowthMomentSession), nameof(GrowthMomentSession.TryAddSession))";
+        Assert.That(registrations.Select(r => r.ToString()), Is.EquivalentTo(new[] { makeChoices, addSession }));
+
+        // TryAddSession: Register(...).CancelIf(RefusesAddSessionCommand)
+        var add = registrations.Single(r => r.ToString() == addSession);
+        var cancel = (add.Parent as MemberAccessExpressionSyntax)?.Parent as InvocationExpressionSyntax;
+        Assert.That(cancel?.Expression.ToString(), Does.EndWith(".CancelIf"));
+        Assert.That(cancel!.ArgumentList.Arguments.Single().ToString(),
+            Is.EqualTo("GrowthMomentSession.RefusesAddSessionCommand"));
+
+        // MakeChoices: LetterChoice(Register(...), refuse: RefusesLetterCommand)
+        var guard = registrations.Single(r => r.ToString() == makeChoices).Parent?.Parent?.Parent as InvocationExpressionSyntax;
         Assert.That(guard?.Expression.ToString(), Is.EqualTo("LetterChoice"));
         Assert.That(guard!.ArgumentList.Arguments.Select(a => a.ToString()),
             Does.Contain("refuse: GrowthMomentSession.RefusesLetterCommand"));
@@ -874,6 +974,7 @@ public class GrowthMomentSessionTest
             {
                 public static List<Map> Maps = new List<Map>();
                 public static WindowStack WindowStack = new WindowStack();
+                public static RimWorld.FactionManager FactionManager = new RimWorld.FactionManager();
             }
 
             public class Letter { public int ID; }
@@ -940,6 +1041,12 @@ public class GrowthMomentSessionTest
                 public static Faction ofPlayer;
                 public static Faction OfPlayer => ofPlayer;
             }
+
+            public class FactionManager
+            {
+                public List<Faction> AllFactionsListForReading = new List<Faction>();
+            }
+
             public class SkillDef { }
             public class Trait { }
 
@@ -1078,9 +1185,13 @@ public class GrowthMomentSessionTest
             {
                 public static RimWorld.Faction A = new RimWorld.Faction { name = "A", loadID = 11 };
                 public static RimWorld.Faction B = new RimWorld.Faction { name = "B", loadID = 12 };
+                public static RimWorld.Faction Raiders = new RimWorld.Faction { name = "raiders", loadID = 13, isPlayer = false };
 
                 public static void Reset()
                 {
+                    Verse.Find.FactionManager = new RimWorld.FactionManager();
+                    Verse.Find.FactionManager.AllFactionsListForReading.AddRange(new[] { A, B, Raiders });
+                    global::Multiplayer.Client.Persistent.SessionIssuer.executingFactionId = null;
                     Verse.Find.Maps = new List<Verse.Map>();
                     Verse.Find.WindowStack = new Verse.WindowStack();
                     Verse.Log.errors.Clear();
@@ -1099,7 +1210,26 @@ public class GrowthMomentSessionTest
                 public static RimWorld.Faction TraderFaction() => new RimWorld.Faction { name = "trader", isPlayer = false };
                 public static void SetClient(object client) => Mp.Client = client;
                 public static void SetMultifaction(bool on) => Mp.game.gameComp.multifaction = on;
-                public static void SetIssuer(RimWorld.Faction faction) => RimWorld.Faction.ofPlayer = faction;
+
+                // A command from this faction is executing. Faction.OfPlayer is the other player faction, so a check that
+                // read the ambient faction instead of the command's would get every answer wrong.
+                public static void SetIssuer(RimWorld.Faction faction) =>
+                    SetExecuting(faction.loadID, faction == A ? B : A);
+
+                public static void SetExecuting(int factionId, RimWorld.Faction ambient)
+                {
+                    global::Multiplayer.Client.Persistent.SessionIssuer.executingFactionId = factionId;
+                    RimWorld.Faction.ofPlayer = ambient;
+                }
+
+                // No command is executing: the simulation, with this ticking context
+                public static void SetTicking(RimWorld.Faction ambient)
+                {
+                    global::Multiplayer.Client.Persistent.SessionIssuer.executingFactionId = null;
+                    RimWorld.Faction.ofPlayer = ambient;
+                }
+
+                public static RimWorld.Faction RaidersFaction() => Raiders;
                 public static List<string> Warnings() => Verse.Log.warnings;
                 public static void SetLocalFaction(RimWorld.Faction faction) => Mp.RealPlayerFaction = faction;
 

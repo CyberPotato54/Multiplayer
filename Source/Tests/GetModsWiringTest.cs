@@ -54,7 +54,8 @@ public class GetModsWiringTest
         Assert.That(body, Does.Contain(Squash(
             "GetModsOffer.Missing(remote.remoteMods.Select(m => new GetModsItem(m.packageId, m.name, m.steamId)), JoinData.IsModInstalledCached)")));
         Assert.That(body, Does.Contain(Squash("GetModsOffer.ItemsOf(planned")));
-        Assert.That(body, Does.Contain(Squash("GetModsOffer.DisabledReason(SteamManager.Initialized,")));
+        // The tab asks the shared rule, which is GetModsOffer.DisabledReason (pinned in MismatchCardTest).
+        Assert.That(body, Does.Contain(Squash("MismatchCard.GetDisabledReason(SteamManager.Initialized,")));
     }
 
     [Test]
@@ -264,7 +265,7 @@ public class GetModsWiringTest
 
         var text = Squash(offer.ToString());
         Assert.That(text, Does.Contain(Squash(
-                "var items = GetModsOffer.Missing(GetModsOffer.ItemsOf(list.mods), JoinData.IsModInstalledCached);"))
+                "var items = GetModsOffer.MissingRechecked(GetModsOffer.ItemsOf(list.mods), JoinData.IsModInstalledCached, () => SteamManager.Initialized && list.verified && JoinData.RefreshInstalledMods());"))
             .And.Contain(Squash(
                 "if (GetModsOffer.ForRefusal(SteamManager.Initialized, list.verified, GetModsOffer.WithWorkshopId(items)) != GetModsMode.DownloadOnly) return;"))
             .And.Contain(Squash("AppendLine(ref info, GetModsTexts.RefusalLine);"))
@@ -279,7 +280,7 @@ public class GetModsWiringTest
     }
 
     [Test]
-    public void TheCleanJoin_OffersThePlannedListOnce_BeforeTheFreezeOffer()
+    public void TheCleanJoin_OffersThePlannedListOnce_AndTheMergedBoxHoldsTheFreezeOffer()
     {
         var handler = ClientSource.Method(Joining, "ClientJoiningState", "HandleJoinData");
         var window = handler.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()
@@ -334,6 +335,15 @@ public class GetModsWiringTest
         // The flag is set before the box opens, so the box shows once.
         var statements = ((BlockSyntax)offer.Statement).Statements.Select(s => Squash(s.ToString())).ToList();
         Assert.That(statements[0], Is.EqualTo("offered=true;"));
+
+        // Both offers in one box: the single box is the fallback when the merged box does not show (P3).
+        var merged = ((BlockSyntax)offer.Statement).Statements.OfType<IfStatementSyntax>().First();
+        Assert.That(Squash(merged.Condition.ToString()), Is.EqualTo(Squash(
+            "!CleanJoinOffer.ShowMerged(remoteInfo, connector, plannedItems, plannedWithId, ProvedBootstrap is { Enabled: true }, StartDownloading)")));
+        Assert.That(merged.Statement.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()
+            .Count(o => o.Type.ToString() == "Dialog_MessageBox"), Is.EqualTo(1));
+        Assert.That(statements[1], Does.StartWith("if(!CleanJoinOffer.ShowMerged("));
+
         Assert.That(offer.DescendantNodes().OfType<LiteralExpressionSyntax>()
             .Where(l => l.Token.Value is string), Is.Empty);
     }

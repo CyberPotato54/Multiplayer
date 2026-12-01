@@ -60,6 +60,11 @@ public static class LagTexts
 
     public static string NewMapRefused(int mapId) => R38(mapId);
 
+    // #1004: a dev-mode command was refused. The first line is for a server with dev mode off, the second for one where
+    // only an admin may use it.
+    public const string DevModeDisabled = "Dev mode is off on this server, so that dev action was ignored.";
+    public const string DevModeHostOnly = "Only an admin can use dev mode on this server, so that dev action was ignored.";
+
     public static string L410(string type, string name, string reason) =>
         $"Command policy: dropped {type} from {name}: {reason}.";
 

@@ -16,7 +16,7 @@ public class ServerModulesTest
     [TestCase(ServerPhase.AfterLoad)]
     [TestCase(ServerPhase.Started)]
     [TestCase(ServerPhase.Stopped)]
-    public void Order_IsIdentityHistoryOpsLagNotes_InEveryPhase(ServerPhase phase)
+    public void Order_IsIdentityHistoryOpsLagNotesPagesSocial_InEveryPhase(ServerPhase phase)
     {
         using var dir = new TempDataDir();
         var host = new ServerHost(TestServers.Standalone(), dir.Path, []);
@@ -26,7 +26,8 @@ public class ServerModulesTest
 
         Assert.That(calls, Is.EqualTo(new[]
         {
-            $"identity.{phase}", $"history.{phase}", $"ops.{phase}", $"lag.{phase}", $"notes.{phase}"
+            $"identity.{phase}", $"history.{phase}", $"ops.{phase}", $"lag.{phase}", $"notes.{phase}",
+            $"pages.{phase}", $"social.{phase}"
         }));
     }
 

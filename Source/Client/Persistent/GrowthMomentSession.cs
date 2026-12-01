@@ -68,21 +68,9 @@ public class GrowthMomentSession(Map map) : ExposableSession(null), ITickingSess
     private bool IsLocalPlayersChild => Pawn?.Faction == Multiplayer.RealPlayerFaction;
 
     // v0.1.1: the window is only offered to the child's players, but a modified client can send the synced commands
-    // directly. A command runs under its issuer's faction on every client: AsyncTimeComp and AsyncWorldTimeComp push
-    // cmd.GetFaction(), which the server takes from the sending player, so Faction.OfPlayer is the issuer's faction
-    // here. Every client refuses the same commands. Without multifaction there is one player faction and every
-    // command passes. Each synced entry point that changes the choices or ends the moment calls this first.
-    public static bool IssuerMayChoose(Pawn child)
-    {
-        if (Multiplayer.Client == null || Multiplayer.game?.gameComp is not { multifaction: true }) return true;
-
-        var issuer = Faction.OfPlayer;
-        if (child?.Faction == issuer) return true;
-
-        Log.Warning($"Growth moment: refused a command for {child?.Name?.ToStringShort ?? "no child"} from faction " +
-                    $"{issuer?.loadID.ToString() ?? "none"}, the child's faction is {child?.Faction?.loadID.ToString() ?? "none"}.");
-        return false;
-    }
+    // directly. Only the child's own faction may act (SessionIssuer). Each synced entry point calls this first.
+    public static bool IssuerMayChoose(Pawn child) =>
+        SessionIssuer.Allows(child?.Faction, $"Growth moment for {child?.Name?.ToStringShort ?? "no child"}");
 
     // The cancel of the letter's synced MakeChoices (SyncDelegates.InitChoiceLetters)
     public static bool RefusesLetterCommand(object target) =>
@@ -136,10 +124,12 @@ public class GrowthMomentSession(Map map) : ExposableSession(null), ITickingSess
         Scribe_Collections.Look(ref passionIndexes, "passionIndexes", LookMode.Value);
     }
 
-    // No issuer check: the letter stack calls this in the simulation (ReceiveLetterPatch), where Faction.OfPlayer is
-    // the ticking context. It adds the session every client already adds for the letter and draws the seeded choices.
-    // It changes no choice and ends no moment.
-    [SyncMethod]
+    // The cancel of the synced TryAddSession (SyncMethods.Init registers it). A cancel runs only when the call arrives
+    // as a command, so the letter stack's direct call in the simulation (ReceiveLetterPatch) is never checked.
+    public static bool RefusesAddSessionCommand(object target, object[] args) =>
+        !IssuerMayChoose((args?.Length > 0 ? args[0] as ChoiceLetter_GrowthMoment : null)?.pawn);
+
+    // Synced: SyncMethods.Init registers it with the issuer check as its cancel (RefusesAddSessionCommand).
     public static GrowthMomentSession TryAddSession(ChoiceLetter_GrowthMoment letter)
     {
         if (letter.ArchiveView) return null;

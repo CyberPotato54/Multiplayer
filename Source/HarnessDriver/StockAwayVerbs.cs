@@ -151,13 +151,20 @@ namespace Multiplayer.Harness.Driver
     /// without power. A refresh that hit the region guard keeps the previous goods, so a check that fails on such a
     /// refresh looks again on the next frames (up to GuardRetries) before it is judged. The text names the guard hits
     /// and the state of each settlement.</summary>
-    internal sealed class ExpectStockVerb : Verb
+    internal class ExpectStockVerb : Verb
     {
         internal const int GuardRetries = 5;
 
         private readonly PlanRunner runner;
         private object view = null!;
         private int factionId, minReadout, minGroups, minUnpowered, retries;
+        private int startTimer, frames;
+
+        /// <summary>How many timers a check that does not hold yet may wait before it is judged: 0 for expect-stock,
+        /// which judges at once; wait-stock sets it.</summary>
+        protected int WaitTimers { get; set; }
+
+        public override float LimitSeconds => WaitTimers > 0 ? 400f : base.LimitSeconds;
 
         public ExpectStockVerb(PlanRunner runner)
         {
@@ -174,11 +181,19 @@ namespace Multiplayer.Harness.Driver
             minUnpowered = args.Count > 3 ? VerbArgs.Int("least unpowered", args[3]) : -1;
             view = Mp.NewStockView(factionId);
             retries = 0;
+            startTimer = Mp.Timer();
+            frames = 0;
         }
 
         // The runner polls in the frame of Begin, so the first refresh and the check belong to Poll: a Begin that
         // judged as well would write each check twice.
-        public override bool Poll() => Judge();
+        public override bool Poll()
+        {
+            // While it waits the view is read about twice a second, not on every frame.
+            if (WaitTimers > 0 && Mp.Timer() - startTimer < WaitTimers && frames++ % 30 != 0)
+                return false;
+            return Judge();
+        }
 
         // Refreshes the view once and writes the check, or waits for the next frame after a guard hit that failed it.
         // Returns whether the check is written.
@@ -202,6 +217,10 @@ namespace Multiplayer.Harness.Driver
                 return false;
             }
 
+            // A wait-stock check that does not hold yet looks again until its wait is over.
+            if (!ok && WaitTimers > 0 && Mp.Timer() - startTimer < WaitTimers)
+                return false;
+
             var expected = "expected readout " + Cmp(minReadout) + " and groups " + Cmp(minGroups);
             var found = ", found readout " + c.Readout.ToString(CultureInfo.InvariantCulture) + ", groups " +
                         c.Groups.ToString(CultureInfo.InvariantCulture);
@@ -220,5 +239,22 @@ namespace Multiplayer.Harness.Driver
         }
 
         private static string Cmp(int least) => "at least " + least.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>wait-stock faction minReadout minGroups waitTimers: expect-stock that looks again until the check holds or
+    /// waitTimers timers have passed, then judges. The row stock-paused reads B's colony from A, and B may play tens of
+    /// seconds after A on a slow rig, so A waits for B's stockpile instead of judging at a fixed timer (rig round 1, B7).
+    /// The check is written under the name expect-stock.</summary>
+    internal sealed class WaitStockVerb : ExpectStockVerb
+    {
+        public WaitStockVerb(PlanRunner runner) : base(runner)
+        {
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            WaitTimers = VerbArgs.Int("wait timers", args[3]);
+            base.Begin(new[] { args[0], args[1], args[2] });
+        }
     }
 }

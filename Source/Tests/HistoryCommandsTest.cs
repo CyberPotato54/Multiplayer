@@ -65,7 +65,7 @@ public class HistoryCommandsTest
 
     private GenerationInfo Gen(int seq) => history.List().Single(g => g.Seq == seq);
 
-    private int Announcements() => Chat(dylan).Count(m => m.StartsWith("Server: rolling back to the save of "));
+    private int Announcements() => Chat(dylan).Count(m => m.StartsWith("[Server] rolling back to the save of "));
 
     // ---- saves ----
 
@@ -86,7 +86,7 @@ public class HistoryCommandsTest
         Assert.That(console.Messages[3], Does.StartWith("9  ").And.EndWith("  joinpoint  -  R"));
         Assert.That(console.Messages[10], Does.StartWith("2  "));
         Assert.That(console.Messages[11],
-            Is.EqualTo("Flags: R recent, H hourly, D daily, P restore point, ! issuer differed from the desync reference, M other mods."));
+            Is.EqualTo("Flags: R recent, H hourly, D daily, P restore point, K checkpoint, A auto-kept, ! issuer differed from the desync reference, M other mods."));
 
         console.Messages.Clear();
         Run(console, "saves 2");
@@ -97,7 +97,7 @@ public class HistoryCommandsTest
         Run(console, "saves 3");
         Assert.That(console.Failures[^1], Is.EqualTo("Page 3 is out of range. Last page is 2."));
         Run(console, "saves x");
-        Assert.That(console.Failures[^1], Is.EqualTo("Usage: saves [page]"));
+        Assert.That(console.Failures[^1], Is.EqualTo("Usage: saves [page] | saves export [n|latest|label]"));
     }
 
     // ---- rollback ----
@@ -116,12 +116,90 @@ public class HistoryCommandsTest
         {
             $"Generation 2 ({g.Id}): {HistoryText.Utc(g.CreatedUtc)}, tick 200, {HistoryText.MiB1(g.Bytes)} MiB, issuer {g.Issuer}.",
             "A rollback discards 200 ticks of play and disconnects everyone. The state of now is kept as a new generation.",
+            "Back to the save of 2026-11-14 20:30 UTC, 0 game days and 0 hours of play before now (0 hours of real time).",
+            "Accounts, notes and mail are not rolled back.",
             "To do it, send: rollback 2 confirm",
         }));
         Assert.That(File.Exists(RequestPath), Is.False);
         Assert.That(Worlds.Snapshot(dir.Path).Keys, Is.EquivalentTo(before.Keys));
         Assert.That(server.running, Is.True);
         Assert.That(console.Failures, Is.Empty);
+    }
+
+    [Test]
+    public void Rollback_ToANewerGeneration_Confirm_AnnouncesForward()
+    {
+        ThreeJoinPoints();
+        Generations.Write(dir.Path, 7, Worlds.Now.AddHours(1), kind: "prerestore", tick: 160_400);
+        history.LoadIndex();
+
+        Run(dylan, "rollback 7 confirm");
+
+        var g = Gen(7);
+        Assert.That(Chat(dylan), Does.Contain($"[Server] rolling back to the save of {HistoryText.Utc(g.CreatedUtc)}, asked by dylan. " +
+                                              "The world moves forward 2 game days 16 hours. The server restarts now."));
+        Assert.That(recorder.Events.Single(e => e.Kind == "rollback.requested").Data["lostTicks"], Is.EqualTo("-160000"));
+    }
+
+    [Test]
+    public void Rollback_DashDashPreview_PrintsTheSameLines_AndWritesNoRequest()
+    {
+        ThreeJoinPoints();
+        Run(console, "rollback 2");
+        var plain = console.Messages.ToList();
+        console.Messages.Clear();
+
+        Run(console, "rollback 2 --preview");
+
+        Assert.That(console.Messages, Is.EqualTo(plain));
+        Assert.That(File.Exists(RequestPath), Is.False);
+        Assert.That(server.running, Is.True);
+    }
+
+    private static byte[] GzMap(int mapTicks)
+    {
+        using var raw = new MemoryStream();
+        using (var gz = new System.IO.Compression.GZipStream(raw, System.IO.Compression.CompressionLevel.Optimal, true))
+        {
+            var xml = System.Text.Encoding.UTF8.GetBytes(
+                $"<li><uniqueID>12</uniqueID><mpAsyncTime><mapTicks>{mapTicks}</mapTicks></mpAsyncTime><things/></li>");
+            gz.Write(xml, 0, xml.Length);
+        }
+        return raw.ToArray();
+    }
+
+    // The per-colony lines read the stored map file of the target and the map array in memory, at the real element path.
+    [Test]
+    public void Rollback_Preview_ReadsTheColonyClocksFromRealStoredMapFiles()
+    {
+        ThreeJoinPoints();
+        var files = new Dictionary<string, byte[]> { ["world.dat"] = [1], ["maps/12.dat"] = GzMap(1000), ["maps/13.dat"] = GzMap(5000) };
+        Generations.Write(dir.Path, 8, Worlds.Now.AddHours(1), files: files, tick: 100);
+        history.LoadIndex();
+        server.worldData.mapData[12] = GzMap(61_000);          // a day and 1000 ticks more than the stored one
+        server.worldData.mapData[13] = [1, 2, 3];              // not gzip: cannot be read
+        LagFixtures.Attach(server);
+        var owners = MapOwnership.Load(Path.Combine(dir.Path, "Owners"), () => Worlds.Now, () => 8);
+        owners.Claim(12, 17, "ben", 0);
+        owners.Claim(13, 18, "cid", 0);
+        LagFixtures.AttachOffline(server, owners, true);
+
+        Run(console, "rollback 8");
+
+        Assert.That(console.Messages, Does.Contain("Colony 17 (no members): loses 1 game days 0 hours."));
+        Assert.That(console.Messages, Does.Contain("Colony 18 (no members): cannot be read."));
+        Assert.That(console.Failures, Is.Empty);
+    }
+
+    [Test]
+    public void Rollback_Preview_NamesTheJoinersFromTheJournal()
+    {
+        ThreeJoinPoints();
+        server.joinersSince = _ => (new[] { "alice", "bob" }, true);
+
+        Run(console, "rollback 2");
+
+        Assert.That(console.Messages, Does.Contain("Players who joined since that save: alice and bob."));
     }
 
     [Test]
@@ -138,13 +216,17 @@ public class HistoryCommandsTest
         Assert.That(request.Source, Is.EqualTo("command"));
         Assert.That(info, Does.Contain($"Rollback: dylan asked for generation {g.Id} (tick 200). The server stops now and applies it at the next start."));
         Assert.That(Chat(dylan), Does.Contain("Rollback to generation 2 is requested. The server stops now and applies it at the next start."));
-        var announce = $"Server: rolling back to the save of {HistoryText.Utc(g.CreatedUtc)}, asked by dylan. The server restarts now.";
+        var announce = $"[Server] rolling back to the save of {HistoryText.Utc(g.CreatedUtc)}, asked by dylan. " +
+                       "The world goes back 0 game days 0 hours. The server restarts now.";
         Assert.That(Chat(dylan), Does.Contain(announce));
         Assert.That(Chat(anna), Does.Contain(announce));
         var ev = recorder.Events.Single(e => e.Kind == "rollback.requested");
         Assert.That(ev.Player, Is.EqualTo("dylan"));
         Assert.That(ev.Data["generation"], Is.EqualTo(g.Id));
         Assert.That(ev.Data["tick"], Is.EqualTo("200"));
+        Assert.That(ev.Data["lostTicks"], Is.EqualTo("200"));
+        Assert.That(ev.Text, Is.EqualTo($"Rolling back to the save of {HistoryText.Utc(g.CreatedUtc)}, asked by dylan. " +
+                                        "The world goes back 0 game days 0 hours. The server restarts now."));
         Assert.That(server.running, Is.False);
     }
 
@@ -251,7 +333,8 @@ public class HistoryCommandsTest
         Run(console, "rollback");
         Run(console, "rollback 2 now");
         Run(console, "rollback 2 confirm extra");
-        Assert.That(console.Failures, Is.EqualTo(Enumerable.Repeat("Usage: rollback <id or number> [confirm]", 3)));
+        Run(console, "rollback 2 --preview confirm");
+        Assert.That(console.Failures, Is.EqualTo(Enumerable.Repeat(OwnerSafetyTexts.PreviewUsage, 4)));
     }
 
     [Test]
@@ -354,7 +437,8 @@ public class HistoryCommandsTest
         Run(control, "rollback 2 confirm");
 
         Assert.That(info, Does.Contain($"Rollback: control asked for generation {g.Id} (tick 200). The server stops now and applies it at the next start."));
-        Assert.That(Chat(dylan), Does.Contain($"Server: rolling back to the save of {HistoryText.Utc(g.CreatedUtc)}, asked by control. The server restarts now."));
+        Assert.That(Chat(dylan), Does.Contain($"[Server] rolling back to the save of {HistoryText.Utc(g.CreatedUtc)}, asked by control. " +
+                                     "The world goes back 0 game days 0 hours. The server restarts now."));
         Assert.That(StandaloneHistory.ParseRequest(File.ReadAllBytes(RequestPath), out _)!.RequestedBy, Is.EqualTo("control"));
         Assert.That(recorder.Events.Single(e => e.Kind == "rollback.requested").Player, Is.Null);
     }

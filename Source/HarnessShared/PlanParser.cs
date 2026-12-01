@@ -261,6 +261,9 @@ public static class PlanParser
             case "pit-collapse":
                 RequireIdOrName("pit-collapse", "gate", "a thing id", args[0], lineNo);
                 break;
+            case "pawn-read":
+                RequireIdOrName("pawn-read", "pawn", "a thing id", args[0], lineNo);
+                break;
             case "queue-incident":
                 if (DlcChecks.CheckQueueIncident(args) is { } queueRefusal)
                     throw new PlanException(lineNo, queueRefusal);
@@ -285,6 +288,14 @@ public static class PlanParser
             case "psychic-ritual":
             case "forge-pilot":
             case "forge-activate":
+            case "bind-caravan-pawn":
+            case "transfer-count":
+            case "form-open":
+            case "form-instant":
+            case "caravan-enter":
+            case "set-has-quest":
+            case "bind-trader":
+            case "bind-newborn":
                 if (DlcChecks.CheckDrive(verb, args) is { } driveRefusal)
                     throw new PlanException(lineNo, driveRefusal);
                 break;
@@ -326,6 +337,15 @@ public static class PlanParser
                 RequireCount("expect-stock", "groups", args[2], lineNo);
                 if (args.Length == 4)
                     RequireCount("expect-stock", "unpowered", args[3], lineNo);
+                break;
+            case "wait-stock":
+                RequireIdOrName("wait-stock", "faction", "a faction id", args[0], lineNo);
+                RequireCount("wait-stock", "readout", args[1], lineNo);
+                RequireCount("wait-stock", "groups", args[2], lineNo);
+                RequireNumber("wait-stock", "the wait", args[3], lineNo);
+                break;
+            case "fault-count-later":
+                RequireNumber("fault-count-later", "the distance", args[0], lineNo);
                 break;
             case "resume-paused":
                 CheckResumePaused(args, lineNo);
@@ -418,10 +438,13 @@ public static class PlanParser
         return true;
     }
 
-    private static void RequireCount(string verb, string what, string arg, int lineNo)
+    private static void RequireCount(string verb, string what, string arg, int lineNo) =>
+        RequireNumber(verb, "the least " + what, arg, lineNo);
+
+    private static void RequireNumber(string verb, string phrase, string arg, int lineNo)
     {
         if (!TryNumber(arg, out _))
-            throw new PlanException(lineNo, $"{verb}: the least {what} must be an integer of 0 or more, got '{arg}'");
+            throw new PlanException(lineNo, $"{verb}: {phrase} must be an integer of 0 or more, got '{arg}'");
     }
 
     // One def name: letters, digits and underscores.

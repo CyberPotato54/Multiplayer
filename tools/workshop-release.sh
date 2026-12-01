@@ -21,10 +21,13 @@ set -euo pipefail
 fail() { echo "workshop-release: $1" >&2; exit 1; }
 warn() { echo "workshop-release: warning: $1" >&2; }
 
+# A leftover HarnessControl would mean the package holds a rig control (MSBuild reads the variable as a property).
+[ -z "${HarnessControl:-}" ] || fail "HarnessControl is set (${HarnessControl}): a control build of the rig must never be packaged: unset HarnessControl and build again"
+
 PACKAGE_ID="LordRevan.Multiplayer"
 APP_ID="294100"
 TITLE="Multiplayer (LordRevan)"
-VISIBILITY="1"
+VISIBILITY="0"
 DESCRIPTION="A fork of the Multiplayer mod for one friends' server. It replaces rwmt.Multiplayer; keep only one of them active. Needs Prepatcher. Upstream: https://github.com/rwmt/Multiplayer. By Zetrith, NotFood, Sokyran and the RimWorld Multiplayer Team (MIT license)."
 USAGE="usage: bash tools/workshop-release.sh (--dry-run | --upload) [--create] [--item-file <path>] <package dir> [<out dir>]"
 # Third-party assemblies the mod ships unchanged from NuGet. They hold their own authors' build paths
@@ -358,11 +361,11 @@ fi
 echo "Workshop folder: $out"
 echo "steamcmd command (bash): \"$steamcmd_bin\" +login \"$login\" +workshop_build_item \"$vdf_v\" +quit"
 echo "steamcmd command (PowerShell): & $(ps_quote "$steamcmd_win") +login $(ps_quote "$login") +workshop_build_item $(ps_quote "$vdf_v") +quit"
-echo "Release steps: upload with this command after the owner's ship it, then deploy the same build to the live server at once."
-echo "Every upload sends visibility friends-only and About/Preview.png again."
+echo "Release steps: the server moves first (the live upgrade of the same build), then upload with this command within minutes, after the owner's ship it. tools/release-check.sh prints the order."
+echo "Every upload sends visibility public and About/Preview.png again."
 if [ "$item_id" = "0" ]; then
-  echo "This is the switch release: the server's pin comes from an older build and differs from the new one (its mod list names rwmt.Multiplayer, and its SyncHandlers entry differs when the handlers changed). It has no modpin.build, so the new build does not load it; the file stays until the owner's join replaces it and keeps it as modpin.bin.prev. After the deploy the owner joins first, so the server pins their list on the new build. Friends are refused until then, as \"Updating to a new main\" in docs/hosting-unraid.md says."
-  echo "After the owner's first join, set [onboarding] buildHint to \"Mod moved to Steam Workshop: \" and the item's short link (under 120 characters) and run reload, then post the item link."
+  echo "This is the switch release: the server's pin comes from an older build and differs from the new one (its mod list names rwmt.Multiplayer, and its SyncHandlers entry differs when the handlers changed). It has no modpin.build, so the new build does not load it; the file stays until the owner's join replaces it and keeps it as modpin.bin.prev. After the server upgrade and the upload the owner joins first, so the server pins their list on the new build. Friends are refused until then, as \"Updating to a new main\" in docs/hosting-unraid.md says."
+  echo "One time, for this switch release: after the owner's first join, set [onboarding] buildHint to \"Mod moved to Steam Workshop: \" and the item's short link (under 120 characters) and run reload, then post the item link."
   echo "The first upload creates the item (--upload needs --create). Put its id into About/PublishedFileId.txt for the next release."
 else
   echo "No pin step is needed: the server pins the new build again at the first verified admin join."

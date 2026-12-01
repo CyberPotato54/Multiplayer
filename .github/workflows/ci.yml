@@ -37,6 +37,8 @@ jobs:
         run: dotnet test Source/ -c Release --no-build
       - name: Release files test
         run: bash tools/test/release-files-test.sh
+      - name: Release check test
+        run: bash tools/test/release-check-test.sh
 
   gitleaks:
     name: gitleaks (tree)

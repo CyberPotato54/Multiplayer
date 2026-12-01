@@ -44,6 +44,29 @@ public class SetFactionTest
         Assert.That(guest.FactionId, Is.EqualTo(2));
     }
 
+    [Test]
+    public void Hosted_ANegativeId_IsRefused()
+    {
+        var (_, host, guest, other) = MakeServerWithPlayers();
+        var before = ((RecordingConnection)other.conn).SentPackets.Count(p => p == Packets.Server_SetFaction);
+
+        Send(guest, new ClientSetFactionPacket(guest.id, -1));
+
+        Assert.That(guest.FactionId, Is.EqualTo(0));
+        Assert.That(((RecordingConnection)other.conn).SentPackets.Count(p => p == Packets.Server_SetFaction), Is.EqualTo(before));
+        Assert.That(((RecordingConnection)host.conn).SentPackets, Does.Not.Contain(Packets.Server_SetFaction));
+    }
+
+    [Test]
+    public void Hosted_AnyLargeId_IsStillAllowed()
+    {
+        var (_, _, guest, _) = MakeServerWithPlayers();
+
+        Send(guest, new ClientSetFactionPacket(guest.id, 2_000_000_000));
+
+        Assert.That(guest.FactionId, Is.EqualTo(2_000_000_000));
+    }
+
     private static void Send(ServerPlayer sender, ClientSetFactionPacket packet) =>
         ((ServerPlayingState)sender.conn.StateObj!).HandleSetFaction(packet);
 

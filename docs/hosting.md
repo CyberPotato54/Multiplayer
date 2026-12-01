@@ -14,13 +14,13 @@ You need:
 ## Getting the image
 
 ```bash
-docker pull ghcr.io/cyberpotato54/multiplayer:0.1.1
+docker pull ghcr.io/cyberpotato54/multiplayer:0.1.2
 ```
 
-The image's tag must match the build of the Workshop mod. Image `0.1.1` is the server of the Workshop build of version
-0.1.1, which runs protocol 5710 with the new login. Version 0.1.0 ran protocol 5709, and a client joins only a server of
-its own build. The build string is `0.1.1+` followed by the build id in `deploy/release-build.txt`. The server logs its
-build and protocol at every start, in a line that starts with `Build 0.1.1+`, and the tooltip of the Multiplayer button
+The image's tag must match the build of the Workshop mod. Image `0.1.2` is the server of the Workshop build of version
+0.1.2, which runs protocol 5711. Version 0.1.1 ran protocol 5710, and a client joins only a server of
+its own build. The build string is `0.1.2+` followed by the build id in `deploy/release-build.txt`. The server logs its
+build and protocol at every start, in a line that starts with `Build 0.1.2+`, and the tooltip of the Multiplayer button
 in the game's main menu shows the client's. Use a version tag, never `latest`. When the Workshop mod updates, move to
 the image with the matching tag (see "Updating and rolling back").
 
@@ -31,14 +31,14 @@ Docker pulls the one that matches the machine, and both carry the same build, so
 same on both. To see which one you have:
 
 ```bash
-docker image inspect -f '{{.Os}}/{{.Architecture}}' ghcr.io/cyberpotato54/multiplayer:0.1.1
+docker image inspect -f '{{.Os}}/{{.Architecture}}' ghcr.io/cyberpotato54/multiplayer:0.1.2
 ```
 
 There is no image for 32-bit Arm. To build the image yourself for another machine, pass the platform and the release
 build id, from the repository root:
 
 ```bash
-docker buildx build --platform linux/arm64 --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t multiplayer:0.1.1-arm64 --load -f Source/Server/Dockerfile Source
+docker buildx build --platform linux/arm64 --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t multiplayer:0.1.2-arm64 --load -f Source/Server/Dockerfile Source
 ```
 
 The build needs BuildKit (`docker buildx version` prints a version). The compiler runs on your own machine's
@@ -64,7 +64,7 @@ Turn the password into the line that `settings.toml` holds. The command asks for
 prints a `passwordVerifier = "..."` line:
 
 ```bash
-docker run --rm -it ghcr.io/cyberpotato54/multiplayer:0.1.1 --server-password
+docker run --rm -it ghcr.io/cyberpotato54/multiplayer:0.1.2 --server-password
 ```
 
 Put that line in `settings.toml` in place of the `password` line. The file holds no readable password then. A plain
@@ -87,19 +87,19 @@ server can read it. `docker cp` writes files as root, and the server cannot read
 In bash, from the folder that holds `settings.toml`:
 
 ```bash
-docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.1 -c 'cat > /data/settings.toml && chmod 600 /data/settings.toml' < settings.toml
+docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.2 -c 'cat > /data/settings.toml && chmod 600 /data/settings.toml' < settings.toml
 ```
 
 In PowerShell, from the folder that holds `settings.toml`:
 
 ```powershell
-docker run --rm --user 99:100 -v rimworld-mp-data:/data -v "${PWD}\settings.toml:/in/settings.toml:ro" --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.1 -c "cp /in/settings.toml /data/settings.toml && chmod 600 /data/settings.toml"
+docker run --rm --user 99:100 -v rimworld-mp-data:/data -v "${PWD}\settings.toml:/in/settings.toml:ro" --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.2 -c "cp /in/settings.toml /data/settings.toml && chmod 600 /data/settings.toml"
 ```
 
 Check the result. The file must belong to `99 100` with mode `-rw-------`:
 
 ```bash
-docker run --rm --user 99:100 -v rimworld-mp-data:/data --entrypoint ls ghcr.io/cyberpotato54/multiplayer:0.1.1 -ln /data
+docker run --rm --user 99:100 -v rimworld-mp-data:/data --entrypoint ls ghcr.io/cyberpotato54/multiplayer:0.1.2 -ln /data
 ```
 
 Use the same command to replace `settings.toml` later, while the server runs, then apply it with
@@ -131,7 +131,7 @@ docker run -d --name rimworld-mp \
   --cap-drop ALL --security-opt no-new-privileges=true \
   --memory 1g --memory-swap 1g --pids-limit 128 \
   -p 30502:30502/udp -v rimworld-mp-data:/data \
-  ghcr.io/cyberpotato54/multiplayer:0.1.1
+  ghcr.io/cyberpotato54/multiplayer:0.1.2
 ```
 
 The same in PowerShell:
@@ -144,7 +144,7 @@ docker run -d --name rimworld-mp `
   --cap-drop ALL --security-opt no-new-privileges=true `
   --memory 1g --memory-swap 1g --pids-limit 128 `
   -p 30502:30502/udp -v rimworld-mp-data:/data `
-  ghcr.io/cyberpotato54/multiplayer:0.1.1
+  ghcr.io/cyberpotato54/multiplayer:0.1.2
 ```
 
 | Option | Why |
@@ -287,7 +287,7 @@ from it (see below).
   it in as the server's user, so the server can read it. In bash, from the folder that holds it:
 
   ```bash
-  docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.1 -c 'cat > /data/modlist-planned.xml' < Use_me.xml
+  docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.2 -c 'cat > /data/modlist-planned.xml' < Use_me.xml
   ```
 
   With a bind mount (option B), copy the file into the data folder on the host as `modlist-planned.xml`. The server
@@ -437,7 +437,7 @@ For a named volume, in bash:
 
 ```bash
 docker stop rimworld-mp
-docker run --rm -v rimworld-mp-data:/data:ro --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.1 -czf - -C /data . > rimworld-mp-data-$(date +%Y%m%d).tar.gz
+docker run --rm -v rimworld-mp-data:/data:ro --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.2 -czf - -C /data . > rimworld-mp-data-$(date +%Y%m%d).tar.gz
 docker start rimworld-mp
 ```
 
@@ -445,7 +445,7 @@ In PowerShell, into the current folder:
 
 ```powershell
 docker stop rimworld-mp
-docker run --rm -v rimworld-mp-data:/data:ro -v "${PWD}:/backup" --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.1 -czf /backup/rimworld-mp-data.tar.gz -C /data .
+docker run --rm -v rimworld-mp-data:/data:ro -v "${PWD}:/backup" --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.2 -czf /backup/rimworld-mp-data.tar.gz -C /data .
 docker start rimworld-mp
 ```
 
@@ -459,7 +459,7 @@ To restore, stop the server, then unpack a backup into an empty volume as uid 99
 
 ```bash
 docker volume create rimworld-mp-data-restored
-docker run --rm -i --user 99:100 -v rimworld-mp-data-restored:/data --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.1 -xzf - -C /data < rimworld-mp-data-20261124.tar.gz
+docker run --rm -i --user 99:100 -v rimworld-mp-data-restored:/data --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.2 -xzf - -C /data < rimworld-mp-data-20261124.tar.gz
 ```
 
 and start the container with that volume. With a bind mount, stop the server and copy the folder. The server keeps

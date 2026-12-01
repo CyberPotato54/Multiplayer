@@ -1,9 +1,46 @@
+using System;
 using HarmonyLib;
 using Multiplayer.Client.Factions;
 using RimWorld;
 using Verse;
 
 namespace Multiplayer.Client;
+
+static class FactionlessHaulLists
+{
+    /// <summary>
+    /// Removes an item from every other faction's manager that holds it, in faction id order, each under that faction's
+    /// context. True when at least one removal ran.
+    /// </summary>
+    public static bool RemoveFromOtherLists(HaulDestinationManager current, Func<HaulDestinationManager, bool> holds,
+        Action<HaulDestinationManager> remove)
+    {
+        var map = current.map;
+        var factionData = map.MpComp()?.factionData;
+        if (factionData == null) return false;
+
+        var removed = false;
+        foreach (var data in factionData)
+        {
+            var manager = data.Value.haulDestinationManager;
+            if (manager == current || !holds(manager)) continue;
+
+            map.PushFaction(Find.FactionManager.GetById(data.Key), force: true);
+            try
+            {
+                remove(manager);
+            }
+            finally
+            {
+                map.PopFaction();
+            }
+
+            removed = true;
+        }
+
+        return removed;
+    }
+}
 
 /// <summary>
 /// Multiplayer keeps one HaulDestinationManager per faction on a map (FactionMapData) and swaps it in with the faction
@@ -27,29 +64,30 @@ static class RemoveHaulDestinationFromItsList
         if (haulDestination is not Thing) return true;
         if (__instance.AllHaulDestinationsListForReading.Contains(haulDestination)) return true;
 
-        var map = __instance.map;
-        var factionData = map.MpComp()?.factionData;
-        if (factionData == null) return true;
+        return !FactionlessHaulLists.RemoveFromOtherLists(__instance,
+            manager => manager.AllHaulDestinationsListForReading.Contains(haulDestination),
+            manager => manager.RemoveHaulDestination(haulDestination));
+    }
+}
 
-        var removed = false;
-        foreach (var data in factionData)
-        {
-            var manager = data.Value.haulDestinationManager;
-            if (manager == __instance || !manager.AllHaulDestinationsListForReading.Contains(haulDestination)) continue;
+/// <summary>
+/// The haul source list of a faction's manager has the same split as the destination list: a Thing is registered in the
+/// manager current at its spawn and removed from the one current at its despawn (Thing.SpawnSetup and Thing.DeSpawn).
+/// Only a bookcase or an outfit stand is an IHaulSource, and a faction-less one in a ruin is the case. A removal the
+/// current list does not hold takes the Thing out of every faction's list that holds it. A source that no list holds
+/// keeps vanilla's error.
+/// </summary>
+[HarmonyPatch(typeof(HaulDestinationManager), nameof(HaulDestinationManager.RemoveHaulSource))]
+static class RemoveHaulSourceFromItsList
+{
+    static bool Prefix(HaulDestinationManager __instance, IHaulSource source)
+    {
+        if (Multiplayer.Client == null) return true;
+        if (source is not Thing) return true;
+        if (__instance.AllHaulSourcesListForReading.Contains(source)) return true;
 
-            map.PushFaction(Find.FactionManager.GetById(data.Key), force: true);
-            try
-            {
-                manager.RemoveHaulDestination(haulDestination);
-            }
-            finally
-            {
-                map.PopFaction();
-            }
-
-            removed = true;
-        }
-
-        return !removed;
+        return !FactionlessHaulLists.RemoveFromOtherLists(__instance,
+            manager => manager.AllHaulSourcesListForReading.Contains(source),
+            manager => manager.RemoveHaulSource(source));
     }
 }

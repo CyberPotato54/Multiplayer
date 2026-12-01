@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Multiplayer.Common;
 using Multiplayer.Common.Accounts.Client;
@@ -34,13 +35,25 @@ public class LoginWiringTest
         Assert.That(Statements(Handler(name))[0], Is.EqualTo(Gate), name);
     }
 
+    private static readonly string[] HandlerAttributes = ["TypedPacketHandler", "PacketHandler", "FragmentedPacketHandler"];
+
+    /// <summary>An attribute's own name: the last part of a qualified name, without a trailing Attribute.</summary>
+    private static string AttributeName(AttributeSyntax attribute)
+    {
+        var name = attribute.Name.ToString().Split('.').Last();
+        return name.EndsWith("Attribute", StringComparison.Ordinal) ? name[..^"Attribute".Length] : name;
+    }
+
+    private static bool IsHandler(MethodDeclarationSyntax method) =>
+        method.AttributeLists.SelectMany(a => a.Attributes).Any(a => HandlerAttributes.Contains(AttributeName(a)));
+
     /// <summary>The packet a handler method of the joining state takes, from its attribute or its packet type.</summary>
     private static Packets PacketOf(MethodDeclarationSyntax method)
     {
         var attributes = method.AttributeLists.SelectMany(a => a.Attributes).ToList();
-        var plain = attributes.SingleOrDefault(a => a.Name.ToString() == "PacketHandler");
-        if (plain != null)
-            return Enum.Parse<Packets>(plain.ArgumentList!.Arguments[0].ToString().Replace("Packets.", ""));
+        var named = attributes.SingleOrDefault(a => AttributeName(a) is "PacketHandler" or "FragmentedPacketHandler");
+        if (named != null)
+            return Enum.Parse<Packets>(named.ArgumentList!.Arguments[0].ToString().Split('.').Last());
 
         var typeName = method.ParameterList.Parameters.Single().Type!.ToString();
         var type = typeof(IPacket).Assembly.GetTypes().Single(t => t.Name == typeName);
@@ -51,10 +64,26 @@ public class LoginWiringTest
     private static List<MethodDeclarationSyntax> HandlerMethods() =>
         ClientSource.Root(Joining).DescendantNodes().OfType<MethodDeclarationSyntax>()
             .Where(m => m.Ancestors().OfType<TypeDeclarationSyntax>().First().Identifier.Text == "ClientJoiningState" &&
-                        m.AttributeLists.SelectMany(a => a.Attributes)
-                            .Any(a => a.Name.ToString() is "TypedPacketHandler" or "PacketHandler"
-                                or "FragmentedPacketHandler"))
+                        IsHandler(m))
             .ToList();
+
+    private static MethodDeclarationSyntax Parse(string method) =>
+        CSharpSyntaxTree.ParseText("class C { " + method + " }").GetRoot().DescendantNodes()
+            .OfType<MethodDeclarationSyntax>().Single();
+
+    [TestCase("[FragmentedPacketHandler(Packets.Server_WorldData)] void H(ByteReader r) { }", Packets.Server_WorldData)]
+    [TestCase("[Multiplayer.Common.PacketHandler(Packets.Server_UsernameOk)] void H(ByteReader r) { }", Packets.Server_UsernameOk)]
+    [TestCase("[PacketHandlerAttribute(Packets.Server_Disconnect)] void H(ByteReader r) { }", Packets.Server_Disconnect)]
+    public void PacketOf_ReadsTheFragmentedAndQualifiedForms(string method, Packets expected) =>
+        Assert.That(PacketOf(Parse(method)), Is.EqualTo(expected));
+
+    [TestCase("[Multiplayer.Common.TypedPacketHandler] void H(ServerDisconnectPacket p) { }", true)]
+    [TestCase("[TypedPacketHandlerAttribute] void H(ServerDisconnectPacket p) { }", true)]
+    [TestCase("[FragmentedPacketHandler(Packets.Server_WorldData)] void H(ByteReader r) { }", true)]
+    [TestCase("[Obsolete] void H() { }", false)]
+    [TestCase("void H() { }", false)]
+    public void IsHandler_RecognisesQualifiedAndSuffixedNames(string method, bool expected) =>
+        Assert.That(IsHandler(Parse(method)), Is.EqualTo(expected));
 
     [Test]
     public void EveryHandlerOutsideTheAllowList_IsGated()

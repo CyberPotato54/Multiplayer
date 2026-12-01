@@ -77,8 +77,9 @@ public class KnownErrorsTest
     {
         var list = KnownErrors.Load(Path.Combine(AppContext.BaseDirectory, KnownErrors.FileName));
         // Eight lines on each side before the A190 merge: visit added the Owned first-start line, dev the Camera+ line,
-        // and Q5708 the monolith quest node line and the child shirt texture line.
-        list.Entries.Should().HaveCount(11);
+        // and Q5708 the monolith quest node line and the child shirt texture line; the quest sweep added vanilla's
+        // TradeRequest grammar line.
+        list.Entries.Should().HaveCount(12);
 
         const string atlas = "Could not execute post-long-event action. Exception: System.NullReferenceException: Object reference not set to an instance of an object";
         list.Match(atlas, ErrorScope.Batch).Should().NotBeNull();
@@ -282,4 +283,22 @@ public class KnownErrorsTest
         list.Match(VerseTextError.Replace("You can only call GUI functions", "You can only call other things"),
             ErrorScope.Batch).Should().BeNull();
     }
+
+    // Quest sweep (violent, run 20261130-040917): vanilla's debug action that generates a TradeRequest quest logs
+    // "Grammar unresolvable. Root 'root'" about 5 s later on both PCs; nothing of the harness or the mod touches grammar.
+    private const string GrammarError = "Grammar unresolvable. Root 'root'";
+
+    [Test]
+    public void TheRepositoryList_KnowsVanillasTradeRequestGrammarLine_OnBothInstances_AndNothingLikeIt()
+    {
+        var list = Repository();
+
+        list.Match(GrammarError, ErrorScope.Batch).Should().NotBeNull();
+        list.Match(GrammarError, ErrorScope.Windowed).Should().NotBeNull();
+        list.Match(GrammarError, ErrorScope.Server).Should().BeNull();
+        list.Match(GrammarError.Replace("'root'", "'other'"), ErrorScope.Batch).Should().BeNull();
+        list.Match(GrammarError + " extra", ErrorScope.Batch).Should().BeNull();
+        list.Entries.Single(e => e.Pattern.IsMatch(GrammarError)).OneSidedAllowed.Should().BeFalse();
+    }
 }
+

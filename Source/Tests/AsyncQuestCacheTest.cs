@@ -180,6 +180,137 @@ public class AsyncQuestCacheTest
         Assert.That(TickMap(map), Is.EqualTo(""));
     }
 
+    // ---- A map removed by a path other than the abandon ----
+
+    private void RemoveMap(object map) => CallPatch("RemoveMapCacheOnMapRemoval", "Prefix", CallStatic("Probe.Game", "MapOf", map));
+
+    [Test]
+    public void AMapRemovedByAnyPath_MovesItsQuestsToTheWorldListOnce()
+    {
+        var map = NewHomeMap();
+        var quest = CachedQuestOn(map);
+
+        RemoveMap(map);
+
+        Assert.That(TickWorld(), Is.EqualTo("q"));
+        Assert.That(TickMap(map), Is.EqualTo(""));
+        Assert.That(QuestMapIndex().Count, Is.EqualTo(0));
+        Assert.That(CallStatic(Comp + "MultiplayerAsyncQuest", "TryGetCachedQuestMap", quest), Is.Null);
+    }
+
+    // A map at 200_000 ticks with an offer that has 50_000 left, moved to a world clock of 100_000 (the world behind the
+    // map) or 300_000 (the world ahead): the stamp goes from 250_000 to 150_000 or 350_000, and 50_000 are left.
+    [TestCase(200_000, 100_000)]
+    [TestCase(100_000, 300_000)]
+    public void ARemovedMapsOpenOffer_KeepsItsRemainingTimeOnTheWorldClock(int mapTicks, int worldTicks)
+    {
+        var map = NewHomeMap();
+        var quest = CachedQuestOn(map);
+        SetMapTicks(map, mapTicks);
+        SetWorldTicks(worldTicks);
+        SetTicksGame(worldTicks);
+        SetExpireTick(quest, mapTicks + 50_000);
+        Assert.That(TicksUntilExpiry(quest), Is.EqualTo(50_000), "on the colony's clock");
+
+        RemoveMap(map);
+
+        Assert.That(QuestField(quest, "acceptanceExpireTick"), Is.EqualTo(worldTicks + 50_000));
+        Assert.That(TicksUntilExpiry(quest), Is.EqualTo(50_000), "on the world clock, as for any world quest");
+    }
+
+    [Test]
+    public void ARemovedMapsQuest_KeepsItsUnsetStampsUnset()
+    {
+        var map = NewHomeMap();
+        var quest = CachedQuestOn(map);
+        SetMapTicks(map, 200_000);
+        SetWorldTicks(100_000);
+        SetExpireTick(quest, -1);
+        SetQuestField(quest, "acceptanceTick", -1);
+
+        RemoveMap(map);
+
+        Assert.That(QuestField(quest, "acceptanceExpireTick"), Is.EqualTo(-1));
+        Assert.That(QuestField(quest, "acceptanceTick"), Is.EqualTo(-1));
+    }
+
+    [Test]
+    public void ARemovedMapsLongOverOffer_NeverReadsAsNoExpiry()
+    {
+        var map = NewHomeMap();
+        var quest = CachedQuestOn(map);
+        SetMapTicks(map, 200_000);
+        SetWorldTicks(0);
+        SetExpireTick(quest, 199_999);   // moves to -1 on a world clock of 0
+
+        RemoveMap(map);
+
+        Assert.That(QuestField(quest, "acceptanceExpireTick"), Is.Not.EqualTo(-1));
+        Assert.That(TicksUntilExpiry(quest), Is.EqualTo(0));
+    }
+
+    [Test]
+    public void TheRemovalPrefix_DoesNothingWhileTheGameIsNull()
+    {
+        var map = NewHomeMap();
+        CachedQuestOn(map);
+        CallStatic("Probe.Game", "SetGameNull", true);
+
+        RemoveMap(map);
+
+        CallStatic("Probe.Game", "SetGameNull", false);
+        Assert.That(TickMap(map), Is.EqualTo("q"));
+    }
+
+    [Test]
+    public void AnAbandonFollowedByTheRemoval_LeavesOneEntryInTheWorldList()
+    {
+        var map = NewHomeMap();
+        SetMapTicks(map, 200_000);
+        SetWorldTicks(100_000);
+        var quest = CachedQuestOn(map);
+        SetExpireTick(quest, 250_000);
+
+        CallPatch("RemoveMapCacheOnAbandon", "Prefix", CallStatic("Probe.Game", "ParentOf", map));
+        RemoveMap(map);
+
+        Assert.That(TickWorld(), Is.EqualTo("q"), "one entry, one QuestTick");
+        Assert.That(QuestField(quest, "acceptanceExpireTick"), Is.EqualTo(150_000), "rebased once, not twice");
+    }
+
+    [Test]
+    public void ARemovedMapWithoutAnAsyncTimeComp_ChangesNothing()
+    {
+        var map = NewHomeMap();
+        CachedQuestOn(map);
+
+        CallPatch("RemoveMapCacheOnMapRemoval", "Prefix", CallStatic("Probe.Game", "NewBareMap"));
+
+        Assert.That(TickMap(map), Is.EqualTo("q"));
+    }
+
+    [Test]
+    public void WithoutAsyncTime_AMapRemovalLeavesTheCacheAlone()
+    {
+        var map = NewHomeMap();
+        CachedQuestOn(map);
+        CallStatic("Probe.Game", "SetAsyncTime", false);
+
+        RemoveMap(map);
+
+        CallStatic("Probe.Game", "SetAsyncTime", true);
+        Assert.That(TickMap(map), Is.EqualTo("q"));
+    }
+
+    [Test]
+    public void TheMapRemovalPatch_TargetsMapDeinit()
+    {
+        var attributes = ClientSource.Root(QuestSource).DescendantNodes().OfType<ClassDeclarationSyntax>()
+            .Single(c => c.Identifier.Text == "RemoveMapCacheOnMapRemoval").AttributeLists.ToString();
+
+        Assert.That(Squash(attributes), Does.Contain("typeof(MapDeiniter),nameof(MapDeiniter.Deinit)"));
+    }
+
     // ---- Removal ----
 
     [Test]
@@ -609,8 +740,51 @@ public class AsyncQuestCacheTest
         CallPatch("SetupAsyncTimeLookupForQuests", "Postfix");
         var joiner = (TicksUntilExpiry(quest), StateOf(quest));
 
-        Assert.That(TickMap(map), Is.EqualTo("q"), "the joiner caches the ended quest again");
+        Assert.That(TickMap(map), Is.EqualTo(""), "the joiner leaves the ended quest uncached, as the running PC does");
+        Assert.That(TickWorld(), Is.EqualTo(""));
         Assert.That(joiner, Is.EqualTo(running));
+    }
+
+    [Test]
+    public void ALoad_CachesTheLiveQuestsAndSkipsTheEndedOnes()
+    {
+        var map = NewHomeMap();
+        var live = NewQuest("live");
+        var ended = NewQuest("ended");
+        var endedWorld = NewQuest("endedWorld");
+        PutOn(live, map);
+        PutOn(ended, map);
+        foreach (var quest in new[] { live, ended, endedWorld })
+        {
+            Generate(quest);
+            CallStatic("Probe.Game", "AddToQuestManager", quest);
+        }
+        End(ended);
+        End(endedWorld);
+
+        CallPatch("SetupAsyncTimeLookupForQuests", "Postfix");
+
+        Assert.That(TickMap(map), Is.EqualTo("live"));
+        Assert.That(TickWorld(), Is.EqualTo(""));
+        Assert.That(QuestMapIndex().Count, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void ALoad_StillCachesAQuestWhoseOfferExpired()
+    {
+        // An expired offer is not an ended quest (State reads the expiry, the ended flag stays false): the load keeps
+        // caching it, as a running PC keeps it.
+        var map = NewHomeMap();
+        var quest = NewQuest("expired");
+        PutOn(quest, map);
+        SetMapTicks(map, 200_000);
+        SetTicksGame(100_000);
+        SetExpireTick(quest, 150_000);
+        CallStatic("Probe.Game", "AddToQuestManager", quest);
+
+        CallPatch("SetupAsyncTimeLookupForQuests", "Postfix");
+
+        Assert.That(TickMap(map), Is.EqualTo("expired"));
     }
 
     // The reverse index answers TryGetCachedQuestMap without a scan. It is derived per PC and must give the answer the
@@ -776,6 +950,84 @@ public class AsyncQuestCacheTest
         Assert.That(QuestField(quest, "appearanceTick"), Is.EqualTo(350_000));
         Assert.That(QuestField(quest, "acceptanceTick"), Is.EqualTo(350_000));
         Assert.That(QuestField(quest, "acceptanceExpireTick"), Is.EqualTo(-1), "no expiry stays no expiry");
+    }
+
+    // The mirror of the cases above: a quest that no map holds, generated in a map's tick or command, is stamped from
+    // that map's clock and then ticks and expires on the world clock.
+
+    [TestCase(300_000, 250_000)]   // the map ahead of the world
+    [TestCase(250_000, 300_000)]   // the map behind the world
+    public void AWorldQuestGeneratedInAMapsTick_GetsItsFullWindowOnTheWorldClock(int mapTicks, int worldTicks)
+    {
+        var map = NewHomeMap();
+        SetMapTicks(map, mapTicks);
+        SetTicksGame(mapTicks);        // inside the map's tick the clock in force is the map's
+        SetWorldTicks(worldTicks);
+        SetMapContext(map);
+        var quest = NewQuest("q");
+        SetQuestField(quest, "appearanceTick", mapTicks);
+        SetQuestField(quest, "acceptanceExpireTick", mapTicks + 73_833);
+
+        Generate(quest);
+
+        Assert.That(QuestField(quest, "appearanceTick"), Is.EqualTo(worldTicks));
+        Assert.That(QuestField(quest, "acceptanceExpireTick") - worldTicks, Is.EqualTo(73_833), "the window on the world clock");
+    }
+
+    [Test]
+    public void AnAutoAcceptedWorldQuestGeneratedInAMapsTick_IsAcceptedOnTheWorldClock()
+    {
+        var map = NewHomeMap();
+        SetMapTicks(map, 300_000);
+        SetTicksGame(300_000);
+        SetWorldTicks(250_000);
+        SetMapContext(map);
+        var quest = NewQuest("q");
+        SetQuestField(quest, "appearanceTick", 300_000);
+        SetQuestField(quest, "acceptanceTick", 300_000);
+
+        Generate(quest);
+
+        Assert.That(QuestField(quest, "appearanceTick"), Is.EqualTo(250_000));
+        Assert.That(QuestField(quest, "acceptanceTick"), Is.EqualTo(250_000));
+        Assert.That(QuestField(quest, "acceptanceExpireTick"), Is.EqualTo(-1), "no expiry stays no expiry");
+    }
+
+    [Test]
+    public void AWorldQuestGeneratedInAMapsTick_WhenTheClocksAgree_KeepsItsStamps()
+    {
+        var map = NewHomeMap();
+        SetMapTicks(map, 300_000);
+        SetTicksGame(300_000);
+        SetWorldTicks(300_000);
+        SetMapContext(map);
+        var quest = NewQuest("q");
+        SetQuestField(quest, "appearanceTick", 300_000);
+        SetQuestField(quest, "acceptanceExpireTick", 373_833);
+
+        Generate(quest);
+
+        Assert.That(QuestField(quest, "appearanceTick"), Is.EqualTo(300_000));
+        Assert.That(QuestField(quest, "acceptanceExpireTick"), Is.EqualTo(373_833));
+    }
+
+    [Test]
+    public void WithoutAsyncTime_AWorldQuestGeneratedInAMapsTick_KeepsItsStamps()
+    {
+        var map = NewHomeMap();
+        SetMapTicks(map, 300_000);
+        SetTicksGame(300_000);
+        SetWorldTicks(250_000);
+        SetMapContext(map);
+        CallStatic("Probe.Game", "SetAsyncTime", false);
+        var quest = NewQuest("q");
+        SetQuestField(quest, "appearanceTick", 300_000);
+        SetQuestField(quest, "acceptanceExpireTick", 373_833);
+
+        Generate(quest);
+
+        Assert.That(QuestField(quest, "appearanceTick"), Is.EqualTo(300_000));
+        Assert.That(QuestField(quest, "acceptanceExpireTick"), Is.EqualTo(373_833));
     }
 
     [Test]
@@ -952,6 +1204,7 @@ public class AsyncQuestCacheTest
     }
 
     private void SetTicksGame(int ticks) => CallStatic("Probe.Game", "SetTicksGame", ticks);
+    private void SetWorldTicks(int ticks) => CallStatic("Probe.Game", "SetWorldTicks", ticks);
     private void SetMapTicks(object map, int ticks) => CallStatic("Probe.Game", "SetMapTicks", map, ticks);
     private static void SetExpireTick(object quest, int tick) => SetQuestField(quest, "acceptanceExpireTick", tick);
 
@@ -1029,6 +1282,8 @@ public class AsyncQuestCacheTest
                 public int TicksGame => ticksGameInt;
             }
 
+            public static class MapDeiniter { public static void Deinit(Map map, bool notifyPlayer) { } }
+
             public class Map
             {
                 public bool IsPlayerHome = true;
@@ -1082,6 +1337,7 @@ public class AsyncQuestCacheTest
 
             public class Quest
             {
+                public int id;
                 public string name;
                 public List<QuestPart> parts = new List<QuestPart>();
                 public int appearanceTick = -1;
@@ -1139,6 +1395,25 @@ public class AsyncQuestCacheTest
             public static class MpVersion { public static bool IsDebug => false; }
         }
 
+        // The pure order rule of the hand-off (Common, tested by QuestCacheOrderTest): the cached ids in manager order,
+        // stable, ids the manager lacks last.
+        namespace Multiplayer.Common.Multifaction
+        {
+            public static class QuestCacheOrder
+            {
+                public static List<int> Sorted(IReadOnlyList<int> cachedIds, IReadOnlyList<int> managerOrderIds)
+                {
+                    var cached = new List<int>(cachedIds);
+                    var result = new List<int>();
+                    foreach (var id in managerOrderIds)
+                        if (cached.Contains(id) && !result.Contains(id)) result.Add(id);
+                    foreach (var id in cachedIds)
+                        if (!result.Contains(id)) result.Add(id);
+                    return result;
+                }
+            }
+        }
+
         namespace Multiplayer.Client
         {
             public static class Multiplayer
@@ -1147,9 +1422,13 @@ public class AsyncQuestCacheTest
                 public static bool ShouldSync;
                 public static Verse.Map MapContext;
                 public static GameComp GameComp = new GameComp();
+                public static object game = new object();
+                public static AsyncWorldTimeComp AsyncWorldTime = new AsyncWorldTimeComp();
             }
 
             public class GameComp { public bool asyncTime = true; public bool multifaction; }
+
+            public class AsyncWorldTimeComp { public int worldTicks; }
 
             // PreContext puts the map's clock in TicksGame and PostContext puts the saved clock back (AsyncTimeComp.cs).
             public class AsyncTimeComp
@@ -1201,18 +1480,22 @@ public class AsyncQuestCacheTest
                     savedClocks.Clear();
                     global::Multiplayer.Client.Multiplayer.Client = new object();
                     global::Multiplayer.Client.Multiplayer.ShouldSync = false;
+                    global::Multiplayer.Client.Multiplayer.game = new object();
                     global::Multiplayer.Client.Multiplayer.MapContext = null;
                     global::Multiplayer.Client.Multiplayer.GameComp.multifaction = false;
                     global::Multiplayer.Client.Multiplayer.GameComp.asyncTime = true;
+                    global::Multiplayer.Client.Multiplayer.AsyncWorldTime.worldTicks = 0;
                     Verse.Find.QuestManager.QuestsListForReading.Clear();
                     Verse.Find.TickManager.ticksGameInt = 0;
                 }
 
                 public static void SetClient(bool on) => global::Multiplayer.Client.Multiplayer.Client = on ? new object() : null;
+                public static void SetGameNull(bool on) => global::Multiplayer.Client.Multiplayer.game = on ? null : new object();
                 public static void SetAsyncTime(bool on) => global::Multiplayer.Client.Multiplayer.GameComp.asyncTime = on;
 
                 // The clock in force (Find.TickManager.TicksGame): the world clock outside every map context.
                 public static void SetTicksGame(int ticks) => Verse.Find.TickManager.ticksGameInt = ticks;
+                public static void SetWorldTicks(int ticks) => global::Multiplayer.Client.Multiplayer.AsyncWorldTime.worldTicks = ticks;
                 public static int TicksGame() => Verse.Find.TickManager.ticksGameInt;
                 public static void SetMapTicks(global::Multiplayer.Client.AsyncTimeComp comp, int ticks) => comp.mapTicks = ticks;
 
@@ -1241,6 +1524,9 @@ public class AsyncQuestCacheTest
                     map.asyncTime = new global::Multiplayer.Client.AsyncTimeComp { map = map };
                     return map.asyncTime;
                 }
+
+                public static Verse.Map MapOf(global::Multiplayer.Client.AsyncTimeComp comp) => comp.map;
+                public static Verse.Map NewBareMap() => new Verse.Map();
 
                 public static RimWorld.Planet.MapParent ParentOf(global::Multiplayer.Client.AsyncTimeComp comp) =>
                     comp.map.Parent;

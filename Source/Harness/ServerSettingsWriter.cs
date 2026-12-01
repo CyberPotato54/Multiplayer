@@ -9,10 +9,13 @@ namespace Multiplayer.Harness;
 /// after ExtraToml, which must then hold no [history] table of its own.
 /// AllowUnsafeActions (design 7.2) writes allowUnsafeActions = true for a scenario that tests a guarded action; false
 /// writes nothing, which is the server's default.
+/// DesyncHeal (drift healing) writes the table [desync] with heal after [history]; null writes nothing. A server that does
+/// not know the table stops at start, so the rig sets it only for a build whose server knows it (ServerBuildProbe).
+/// HealsPerHour above 0 adds that key to the table.
 public sealed record ServerSettingsSpec(int Port, bool Multifaction, bool AsyncTime, StandaloneDesyncCheck Mode,
     float AutosaveInterval = 0f, AutosaveUnit AutosaveUnit = AutosaveUnit.Days, string? Password = null,
     bool DebugMode = false, string? ExtraToml = null, string? TimeControl = null, int ServerAutosaveMinutes = 0,
-    bool AllowUnsafeActions = false);
+    bool AllowUnsafeActions = false, bool? DesyncHeal = null, int HealsPerHour = 0);
 
 /// The server\settings.toml of a run (G19): exactly these keys, every other key at its default.
 public static class ServerSettingsWriter
@@ -67,6 +70,16 @@ public static class ServerSettingsWriter
             if (!text.EndsWith('\n')) text += "\n";
             text += "[history]\nautosaveMinutes = " +
                     spec.ServerAutosaveMinutes.ToString(CultureInfo.InvariantCulture) + "\n";
+        }
+
+        if (spec.DesyncHeal is { } heal)
+        {
+            if (extra != null && extra.Split('\n').Any(l => l.Trim() == "[desync]"))
+                throw new ArgumentException("ExtraToml holds a [desync] table, so the heal switch cannot add one", nameof(spec));
+            if (!text.EndsWith('\n')) text += "\n";
+            text += "[desync]\nheal = " + Bool(heal) + "\n";
+            if (spec.HealsPerHour > 0)
+                text += "healsPerHour = " + spec.HealsPerHour.ToString(CultureInfo.InvariantCulture) + "\n";
         }
 
         return text;

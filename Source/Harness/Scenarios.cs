@@ -46,7 +46,7 @@ public sealed record ScenarioPlan(string Name, int EndTick, Plan PlanA, Plan Pla
     string ClientSaveOnQuit = "Never", IReadOnlyDictionary<string, IReadOnlyList<int>>? OwnMaps = null,
     IReadOnlyList<HeldHash>? HeldHashes = null, IReadOnlyList<int>? CheckpointTicks = null,
     IReadOnlyList<LinkExpect>? LinkExpects = null, LinkSeriesExpects? LinkSeries = null,
-    IReadOnlyList<string>? AbsentServerLines = null);
+    IReadOnlyList<string>? AbsentServerLines = null, HealKind Heal = HealKind.None);
 
 /// The scenarios of the first slices (spec section 3.3) as two plans, server settings and rig actions.
 public static class Scenarios
@@ -54,11 +54,12 @@ public static class Scenarios
     public static readonly IReadOnlyList<string> Names =
         new[]
         {
-            "pair-run", "fault-trace", "fault-count", "joinpoint", "autosave", "rejoin", "restart", "fault-state", "aa",
+            "pair-run", "fault-trace", "fault-count", "fault-heal", "fault-heal-twice", "joinpoint", "autosave", "rejoin", "restart", "fault-state", "aa",
             "hook-one-sided",
             "second-colony", "lag-stall", "lag-joinpoint", "held-reload",
             "stock-view", "cable-first-use", "raid-delay",
-            "offline-hold", "hold-refuse-restart", "solo-cycles", "pair-speeds", "pair-churn", "pair-lag", "pair-long"
+            "offline-hold", "hold-refuse-restart", "solo-cycles", "pair-speeds", "pair-churn", "pair-lag", "pair-long",
+            "presence", "presence-rejoin", "presence-restart"
         };
 
     /// The scenarios of the solo sessions plan: they run with the solo settings (SS5) on a seed with async time,
@@ -81,11 +82,16 @@ public static class Scenarios
         ? WorldNewsScenarios.DefaultTicks(scenario)
         : DlcScenarios.Names.Contains(scenario)
         ? DlcScenarios.DefaultTicks(scenario)
+        : GameStateScenarios.Names.Contains(scenario)
+        ? GameStateScenarios.DefaultTicks(scenario)
         : scenario switch
         {
             "second-colony" or "cable-first-use" or "raid-delay" => 9000,
             "held-reload" => 6000,
             "hold-refuse-restart" => 24000,
+            // fault-heal-twice: both faults count from B's join, which can be about 5,000 timers late on a slow rig, and the
+            // second needs room for the cap decision and the compared ticks after it (rig round 1, B4).
+            "fault-heal-twice" => 24000,
             "pair-churn" => 26000,
             "pair-long" => 240000,
             "solo-cycles" => new SoloOptions().Ticks,
@@ -100,13 +106,14 @@ public static class Scenarios
     /// Every scenario a rig run takes: the scenarios of the first slices, the economy scenarios and the visit link's.
     public static IReadOnlyList<string> AllNames =>
         Names.Concat(ExchangeScenarios.Names).Concat(VisitScenarios.Names).Concat(WorldNewsScenarios.Names)
-            .Concat(DlcScenarios.Names).ToList();
+            .Concat(DlcScenarios.Names).Concat(GameStateScenarios.Names).ToList();
 
     /// Scenarios that build with god mode or the debug tools need the server's debug mode (`--debugmode`): three of
     /// the economy scenarios, every visit link scenario and cable-first-use.
     public static bool NeedsDebugMode(string scenario) =>
         ExchangeScenarios.NeedsDebugMode(scenario) || VisitScenarios.NeedsDebugMode(scenario) ||
         WorldNewsScenarios.NeedsDebugMode(scenario) || DlcScenarios.NeedsDebugMode(scenario) ||
+        GameStateScenarios.NeedsDebugMode(scenario) ||
         scenario is "cable-first-use";
 
     /// G66: the planned minutes of a rig scenario. Both instances generate a 250 by 250 map in second-colony while the
@@ -133,6 +140,7 @@ public static class Scenarios
     /// `solo` is the --solo flag of an economy scenario, which then needs the solo scenarios' seed too.
     public static string? Refusal(string scenario, SeedInfo seed, bool solo = false) =>
         VisitScenarios.Refusal(scenario, seed) ?? DlcScenarios.Refusal(scenario, seed) ??
+        GameStateScenarios.Refusal(scenario, seed) ??
         ((SoloNames.Contains(scenario) || WorldNewsScenarios.Names.Contains(scenario)) && !HasSoloSeed(seed)
             ? $"{scenario} needs a seed with async time, multifaction and two colonies"
             : WorldNewsScenarios.Refusal(scenario, seed) is { } worldNews
@@ -151,6 +159,21 @@ public static class Scenarios
 
     // The seed of the solo scenarios: async time, multifaction and two colonies.
     private static bool HasSoloSeed(SeedInfo seed) => seed.Multifaction && HasTwoColonies(seed);
+
+    /// The timer of fault-heal-twice's second fault, on B (the first is at 3,000). The arithmetic, at the rig's pace of about
+    /// 53 ticks a second (18,000 ticks in 340 s) with slack for 30 ticks a second:
+    /// - the first fault is seen at tick 3,030 to 3,090; the heal waits 10 s (DriftHealer.SettleSeconds), makes the join
+    ///   point (a few seconds) and sends the reload; B loads and catches up within about 50 s, so B is playing again by about
+    ///   tick 6,500 at the latest (at 30 ticks a second: tick 5,000);
+    /// - the second detection can only be handled once B has rejoined and compared a window again (Forget clears its
+    ///   state at the rejoin, and a player in the Reloading phase ignores a new difference), so the second fault must
+    ///   come well after tick 6,500: at 11,000 there are 4,500 ticks (about 85 s) of margin, and 4,500 compared ticks for
+    ///   the digest check, which asks for 3,000;
+    /// - the cap decision is taken 10 s after the second detection, before the 60 s spacing of heal runs
+    ///   (DriftHealer.Step checks the limit before Ready), so the cap line and its chat come about 530 ticks after the
+    ///   fault, at tick 11,600 at the latest (11,300 at 30 ticks a second); the run ends at 18,000, which leaves 6,400
+    ///   ticks (about 120 s, 210 s at the slow pace) of slack.
+    public const int SecondFaultTimer = 11000;
 
     /// The tick of fault-state's fault, on B (spec 3.7).
     public const int FaultStateTick = 3000;
@@ -175,7 +198,8 @@ public static class Scenarios
     public static string? FactsRefusal(string scenario, SeedInfo seed, SeedFacts? facts) =>
         (ExchangeScenarios.MissingFact(scenario, facts) ??
          WorldNewsScenarios.MissingFact(scenario, facts) ??
-         DlcScenarios.MissingFact(scenario, facts)) is { } missing
+         DlcScenarios.MissingFact(scenario, facts) ??
+         GameStateScenarios.MissingFact(scenario, facts)) is { } missing
             ? $"seed {seed.Name} has no fact {missing} (the scenario {scenario} reads it): " +
               $"run facts <run folder> {seed.Name}"
             : ExchangeScenarios.BeaconRefusal(scenario, seed, facts)
@@ -232,6 +256,8 @@ public static class Scenarios
             return WorldNewsScenarios.Build(o);
         if (DlcScenarios.Names.Contains(o.Scenario))
             return DlcScenarios.Build(o);
+        if (GameStateScenarios.Names.Contains(o.Scenario))
+            return GameStateScenarios.Build(o);
         if (!Names.Contains(o.Scenario))
             throw new ArgumentException($"unknown scenario '{o.Scenario}'", nameof(o));
         if (o.Scenario == SoloScenarios.Name)
@@ -270,6 +296,21 @@ public static class Scenarios
                 break;
             case "fault-count":
                 bSteps.Add(new Item(3000, Timer(3000, "fault-count")));
+                break;
+            case "fault-heal":
+                // The fault-count fault with the healer on: the server reloads B from a fresh join point (R-HEAL1). The
+                // fault is 3,000 timers after B's first playing frame, not at the absolute timer 3,000: on a slow rig B
+                // plays tens of seconds after A (rig round 1, B1), and an absolute fault then fires at the join.
+                bSteps.Add(new Item(3000, After(3000, "fault-count")));
+                break;
+            case "fault-heal-twice":
+                // R-HEAL3: the same fault again after the heal, with one reload an hour allowed, so the server leaves
+                // the second one as it is. fault-count draws once per call, so the verb runs twice. Both faults count from
+                // B's first playing frame, so a slow join keeps their distance and the second comes after the heal (B4).
+                bSteps.Add(new Item(3000, After(3000, "fault-count")));
+                // The second fault is timed from the first (fault-count-later), not with `timer +=`, which counts from the step
+                // before it: the speed steps between the faults would move it past the end of a run with a slow join.
+                bSteps.Add(new Item(SecondFaultTimer, When(Playing(), "fault-count-later", Num(SecondFaultTimer - 3000))));
                 break;
             case "fault-state":
                 bSteps.Add(new Item(FaultStateTick,
@@ -316,6 +357,7 @@ public static class Scenarios
                 break;
             case "joinpoint":
             case "stock-view":
+            case "presence":
                 for (var k = 1; 1800 * k < n; k++)
                     actions.Add(new ConsoleAt(1800 * k, "joinpoint"));
                 break;
@@ -353,12 +395,14 @@ public static class Scenarios
                 autosaveUnit = AutosaveUnit.Minutes;
                 break;
             case "rejoin":
+            case "presence-rejoin":
                 bSteps.Add(new Item(n / 3, Timer(n / 3, "rejoin")));
                 // The return leaves B's time speed vote reset and the game paused (A61 b), so B sends the speed again.
                 bSteps.AddRange(SpeedStepsAfterReturn(n / 3, o.Speed, seed));
                 endSteps = false;
                 break;
             case "restart":
+            case "presence-restart":
                 foreach (var list in new[] { aSteps, bSteps })
                 {
                     list.Add(new Item(n / 2, Timer(n / 2, "mark", "restart")));
@@ -413,6 +457,12 @@ public static class Scenarios
             b.Add(When(Playing(), "join-faction", Num(JoinFactionId(seed))));
         if (o.Scenario == "stock-view")
             b.Add(When(Playing(), "stock-read", Num(seed.HostFactionId), "1"));
+        if (o.Scenario is "presence" or "presence-rejoin" or "presence-restart")
+        {
+            // The presence stream (rows R-PRES1 to R-PRES3): B reads the Who is on facts and the snapshots, and reports each restore.
+            b.Add(When(Playing(), "presence-read", "1"));
+            b.Add(When(Playing(), "view-recall"));
+        }
         b.AddRange(Sorted(bSteps));
         if (endSteps)
         {
@@ -427,6 +477,13 @@ public static class Scenarios
             if (seed.Multifaction)
                 plan2.Add(When(Playing(), "join-faction", Num(JoinFactionId(seed))));
             plan2.AddRange(SpeedStepPlaying(o.Speed, seed));
+            if (o.Scenario == "presence-rejoin")
+            {
+                // B is a new process here: the presence verbs run again, so the view after the restart is read.
+                plan2.Add(When(Playing(), "presence-read", "1"));
+                plan2.Add(When(Playing(), "view-recall"));
+            }
+
             plan2.AddRange(checkpoints.Select(SaveHash));
             plan2.Add(Timer(n, "mark", "end"));
             plan2.Add(Event("end", "quit"));
@@ -435,9 +492,17 @@ public static class Scenarios
 
         var settings = new ServerSettingsSpec(o.Port, seed.Multifaction, seed.AsyncTime, o.Mode, autosaveInterval,
             autosaveUnit, o.Password ? "harness" : null, o.DebugMode, extraToml);
+        // R-HEAL1: the healer on, with its hourly cap at 3 (the product default). Every other row leaves the switch to the
+        // rig (Rig.WriteRunFiles writes heal = false on a Log row).
+        var heal = o.Scenario switch
+        {
+            "fault-heal" => HealKind.Once, "fault-heal-twice" => HealKind.Twice, _ => HealKind.None
+        };
+        if (heal != HealKind.None)
+            settings = settings with { DesyncHeal = true, HealsPerHour = heal == HealKind.Twice ? 1 : 3 };
         // The marks of a plan count from the seed's start timer (StartShift).
         return StartShift.Apply(o, new ScenarioPlan(o.Scenario, n, MakePlan("a", o, a), MakePlan("b", o, b), settings,
-            actions, timings, output));
+            actions, timings, output, Heal: heal));
     }
 
     /// `--devmode a|b|ab` (Task 16): whether the role's plan starts with the devmode step.
@@ -495,6 +560,11 @@ public static class Scenarios
     internal static PlanStep Timer(int at, string verb, params string[] args) =>
         When(new PlanCondition(ConditionKind.TimerAtLeast, at), verb, args);
 
+    /// A step `timers` after B's (or A's) first playing frame: the baseline is the timer at the first frame the runner asks
+    /// a relative condition while playing (PlanRunner.ConditionHolds), so a slow join moves it with the join.
+    internal static PlanStep After(int timers, string verb, params string[] args) =>
+        When(new PlanCondition(ConditionKind.TimerAfter, timers), verb, args);
+
     internal static PlanStep Tick(int at, string verb, params string[] args) =>
         When(new PlanCondition(ConditionKind.TickEquals, at), verb, args);
 
@@ -540,7 +610,7 @@ public static class Scenarios
     // any map age. The older scenarios resume pauses when the two-colony seed is named, the seed the economy chain's
     // runs share; a run on a seed with one colony accepts the risk of a letter pause and carries no watcher.
     internal static bool CarriesLetterPauses(string scenario, SeedInfo seed) =>
-        scenario is "joinpoint" or "autosave" or "fault-count" or "cable-first-use" && seed.Colonies is { Count: >= 2 };
+        scenario is "joinpoint" or "autosave" or "fault-count" or "fault-heal" or "fault-heal-twice" or "cable-first-use" && seed.Colonies is { Count: >= 2 };
 
     // The speed steps that follow a return (a rejoin, a restart or a reconnect), ordered by the return's threshold.
     internal static IEnumerable<Item> SpeedStepsAfterReturn(int key, int v, SeedInfo seed) =>

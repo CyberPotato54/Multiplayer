@@ -176,7 +176,9 @@ public class QuestOwnersTest
     {
         var prefix = ClientSource.Method(OwnersFile, "StampQuestOwnerOnAccept", "Prefix");
         Assert.That(prefix.ParameterList.Parameters.Select(p => p.ToString()), Is.EqualTo(new[] { "Quest __instance" }));
-        Assert.That(ClientSource.Calls(prefix), Is.EqualTo(new[] { "QuestOwners.StampAtAccept" }));
+        // G5: the prefix first asks whether a handed offer is refused to this colony, then stamps.
+        Assert.That(ClientSource.Calls(prefix),
+            Is.EqualTo(new[] { "QuestHandOff.RefusesAccept", "QuestOwners.StampAtAccept" }));
 
         var stamp = ClientSource.Method(OwnersFile, "QuestOwners", "StampAtAccept");
         var statements = stamp.Body!.Statements.Select(s => Squash(s.ToString())).ToList();

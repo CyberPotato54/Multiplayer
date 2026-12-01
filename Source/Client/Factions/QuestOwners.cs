@@ -191,7 +191,14 @@ static class StampQuestOwnerOnGeneration
 [HarmonyPriority(Priority.First)]
 static class StampQuestOwnerOnAccept
 {
-    static void Prefix(Quest __instance) => QuestOwners.StampAtAccept(__instance);
+    static bool Prefix(Quest __instance)
+    {
+        // A handed offer is refused to every colony but its owner, in the command path only (G5).
+        if (QuestHandOff.RefusesAccept(__instance)) return false;
+
+        QuestOwners.StampAtAccept(__instance);
+        return true;
+    }
 }
 
 [HarmonyPatch(typeof(QuestManager), nameof(QuestManager.Remove))]

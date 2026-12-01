@@ -8,8 +8,8 @@
   Reads <Root>\seeds\<From>\{seed.zip, seed.txt, facts.txt} and writes <Root>\seeds\<Name>\ with the same three files.
   The zip keeps every entry, its order and its time stamp. Only world/000_save changes, in two places:
     1. game/tickManager/ticksGame grows by -WorldShift. gameStartAbsTick and the map saves stay as they are, so the
-       world's date moves forward by the shift and the maps' dates stay. The seed reads as an async game whose world
-       ran on while both maps stood still.
+       world's date moves forward by the shift and the maps' dates stay. The maps keep their saved clocks and tick on
+       from them in the run. A real async game has its maps ahead of the world, so the seed is built for this row.
     2. The Precept_Ritual named -Ritual gets isAnytime False and triggerDaysSinceStartOfYear -Day.
   Why: a festival's opportunity letter needs the world's game tick at or above 60,000 times the PreceptDef's
   skipOpportunityLettersBeforeDay (10 for Festival, the PreceptDef default), so 600,000; dlc-two-colony's world stands

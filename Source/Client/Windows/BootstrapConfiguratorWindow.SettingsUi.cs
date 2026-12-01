@@ -28,6 +28,9 @@ public partial class BootstrapConfiguratorWindow
             entry = entry.Down(24f);
         }
 
+        DrawPresetRow(entry.Height(30f));
+        entry = entry.Down(36f);
+
         using (MpStyle.Set(TextAnchor.MiddleLeft))
         {
             DoTabButton(entry.Width(140f).Height(40f), Tab.Connecting);
@@ -50,6 +53,35 @@ public partial class BootstrapConfiguratorWindow
         settingsUiBuffers.AutosaveBuffer = buffers.AutosaveBuffer;
 
         DrawSettingsButtons(new Rect(0f, inRect.height - 40f, inRect.width, 35f));
+    }
+
+    // The play style: the preset's flat values go into the settings that are uploaded; the server expands the preset's
+    // table keys when it reads settings.toml. Custom changes no value.
+    private void DrawPresetRow(Rect row)
+    {
+        var enabled = !isUploadingToml && !settingsUploaded;
+        var x = row.x;
+        Widgets.Label(new Rect(x, row.y, 90f, row.height), "Play style:");
+        x += 94f;
+        DrawPresetButton(new Rect(x, row.y, 100f, row.height), "Custom", "", enabled, "Keep the values on the tabs as they are.");
+        x += 104f;
+        foreach (var preset in SettingsPresets.All)
+        {
+            DrawPresetButton(new Rect(x, row.y, 150f, row.height), preset.Title, preset.Name, enabled, preset.Summary);
+            x += 154f;
+        }
+    }
+
+    private void DrawPresetButton(Rect rect, string label, string name, bool enabled, string tip)
+    {
+        var chosen = (settings.preset ?? "") == name;
+        var previous = GUI.color;
+        if (chosen) GUI.color = new Color(0.7f, 1f, 0.7f);
+        if (!enabled) GUI.color = new Color(1f, 1f, 1f, 0.5f);
+        var clicked = Widgets.ButtonText(rect, label);
+        GUI.color = previous;
+        TooltipHandler.TipRegion(rect, tip);
+        if (clicked && enabled && !chosen) SettingsPresets.ApplyFlat(settings, name);
     }
 
     private void DoTabButton(Rect rect, Tab tabToDraw)

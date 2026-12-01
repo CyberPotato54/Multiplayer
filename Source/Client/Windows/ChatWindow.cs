@@ -7,6 +7,7 @@ using Multiplayer.Client.Networking;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using Multiplayer.Common.Networking.Packet;
+using Multiplayer.Common.Presence;
 using RimWorld;
 using Steamworks;
 using UnityEngine;
@@ -25,6 +26,9 @@ namespace Multiplayer.Client
         private static readonly Texture2D SelectedMsg = SolidColorMaterials.NewSolidColorTexture(new Color(0.17f, 0.17f, 0.17f, 0.85f));
 
         public bool saveSize = true;
+
+        // The selected tab; not saved. false is the Chat tab, true the Server tab.
+        public static bool serverTab;
 
         private Vector2 chatScroll;
         private Vector2 playerListScroll;
@@ -77,10 +81,11 @@ namespace Multiplayer.Client
             inRect = inRect.ContractedBy(18f);
 
             Multiplayer.session.hasUnread = false;
+            if (serverTab) Multiplayer.session.unreadServer = 0;
 
             Text.Font = GameFont.Small;
 
-            if (Event.current.type == EventType.KeyDown)
+            if (!serverTab && Event.current.type == EventType.KeyDown)
             {
                 if (Event.current.keyCode == KeyCode.Return)
                 {
@@ -95,16 +100,25 @@ namespace Multiplayer.Client
 
             GUI.BeginGroup(new Rect(chat.xMax + 10f, chat.y, infoWidth, inRect.height));
 
+            var copyRoom = Multiplayer.session.isStandaloneServer ? 30f : 0f;
             if (Multiplayer.GameComp.multifaction)
             {
-                DrawInfo(new Rect(0, 0, infoWidth, inRect.height - 30f));
+                DrawInfo(new Rect(0, 0, infoWidth, inRect.height - 60f - copyRoom));
+                if (Widgets.ButtonText(new Rect(0f, inRect.height - 55f, infoWidth, 25f), PresenceTexts.Button))
+                    Find.WindowStack.Add(new PresenceWindow());
                 if (Widgets.ButtonText(new Rect(50f, inRect.height - 25f, infoWidth - 50f, 25f), "Factions"))
                     Find.WindowStack.Add(new FactionsWindow());
             }
             else
             {
-                DrawInfo(new Rect(0, 0, infoWidth, inRect.height));
+                DrawInfo(new Rect(0, 0, infoWidth, inRect.height - copyRoom));
             }
+
+            // Only a standalone server can make an invite line. The reply is copied by InviteCapture.
+            if (copyRoom > 0f &&
+                Widgets.ButtonText(new Rect(0f, inRect.height - 25f - (Multiplayer.GameComp.multifaction ? 60f : 0f),
+                    infoWidth, 25f), InviteTexts.CopyButton))
+                InviteCapture.Request();
 
             GUI.EndGroup();
 
@@ -150,6 +164,12 @@ namespace Multiplayer.Client
                     if (p.simulating)
                         toolTip += "\n(Simulating)";
                     toolTip += $"\nAvg frame time: {p.frameTime:0.00}ms";
+                    if (Multiplayer.GameComp.multifaction)
+                    {
+                        var presence = PresenceWindow.RowOf(p.factionId);
+                        if (presence != null)
+                            toolTip += $"\n\n{presence.Tip}";
+                    }
 
                     TooltipHandler.TipRegion(rect, new TipSignal(toolTip, p.id));
                 },
@@ -267,7 +287,8 @@ namespace Multiplayer.Client
         {
             MpUI.TryUnfocusCurrentNamedControl(this);
 
-            Rect outRect = new Rect(0f, 0f, inRect.width, inRect.height - 30f);
+            const float tabHeight = 32f;
+            Rect outRect = new Rect(0f, tabHeight, inRect.width, inRect.height - 30f - tabHeight);
             Rect viewRect = new Rect(0f, 0f, inRect.width - 16f, messagesHeight + 10f);
 
             float width = viewRect.width;
@@ -275,9 +296,19 @@ namespace Multiplayer.Client
 
             GUI.BeginGroup(inRect);
 
-            GUI.SetNextControlName("chat_input");
-            currentMsg = Widgets.TextField(textField, currentMsg);
-            currentMsg = currentMsg.Substring(0, Math.Min(currentMsg.Length, ServerPlayingState.MaxChatMsgLength));
+            TabDrawer.DrawTabs(new Rect(0f, tabHeight, inRect.width, inRect.height - tabHeight), new List<TabRecord>
+            {
+                new(NoticeTexts.TabChat, () => { serverTab = false; hasBeenFocused = false; }, !serverTab),
+                new(NoticeTexts.ServerTab(Multiplayer.session.unreadServer), () => serverTab = true, serverTab)
+            });
+
+            // The Server tab lists server lines only; a line typed there would land on the other tab.
+            if (!serverTab)
+            {
+                GUI.SetNextControlName("chat_input");
+                currentMsg = Widgets.TextField(textField, currentMsg);
+                currentMsg = currentMsg.Substring(0, Math.Min(currentMsg.Length, ServerPlayingState.MaxChatMsgLength));
+            }
 
             Widgets.BeginScrollView(outRect, ref chatScroll, viewRect);
 
@@ -288,6 +319,8 @@ namespace Multiplayer.Client
 
             foreach (ChatMsg msg in Multiplayer.session.messages)
             {
+                if (!ShowsOnTab(msg)) continue;
+
                 CalculateMessageSize(msg, width, out var height, out var textWidth);
 
                 Rect msgRect = new Rect(20f, yPos, width - 20f, height);
@@ -330,7 +363,8 @@ namespace Multiplayer.Client
 
             Widgets.EndScrollView();
 
-            if (Widgets.ButtonText(new Rect(textField.xMax + 5f, textField.y, 55f, textField.height), "MpChatSend".Translate()))
+            if (!serverTab &&
+                Widgets.ButtonText(new Rect(textField.xMax + 5f, textField.y, 55f, textField.height), "MpChatSend".Translate()))
                 SendMsg();
 
             GUI.EndGroup();
@@ -339,10 +373,15 @@ namespace Multiplayer.Client
             {
                 chatScroll.y = messagesHeight;
 
-                GUI.FocusControl("chat_input");
-                TextEditor editor = (TextEditor)GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl);
-                editor.OnFocus();
-                editor.MoveTextEnd();
+                // The input is not drawn on the Server tab, so there is nothing to focus there.
+                if (!serverTab)
+                {
+                    GUI.FocusControl("chat_input");
+                    TextEditor editor = (TextEditor)GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl);
+                    editor.OnFocus();
+                    editor.MoveTextEnd();
+                }
+
                 hasBeenFocused = true;
             }
         }
@@ -355,6 +394,8 @@ namespace Multiplayer.Client
 
         public void SendMsg()
         {
+            if (serverTab) return;
+
             currentMsg = currentMsg.Trim();
 
             if (currentMsg.NullOrEmpty()) return;
@@ -422,6 +463,15 @@ namespace Multiplayer.Client
             }
 
             return text.ToString();
+        }
+
+        // The Chat tab lists the player lines, the Server tab every other line, in the order they arrived.
+        private static bool ShowsOnTab(ChatMsg msg) => (msg.Kind == ChatLineKind.Player) != serverTab;
+
+        public static void OpenOnServerTab()
+        {
+            serverTab = true;
+            if (Opened == null) OpenChat();
         }
 
         public void OnChatReceived()
@@ -504,6 +554,9 @@ namespace Multiplayer.Client
         public virtual bool RawMessage => false;
         public abstract string Msg { get; }
         public virtual DateTime TimeStamp { get; }
+
+        // What kind of line this is; set when a text line is added to the session. Anything else is a player line.
+        public ChatLineKind Kind = ChatLineKind.Player;
 
         public ChatMsg()
         {

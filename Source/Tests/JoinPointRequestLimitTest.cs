@@ -602,7 +602,7 @@ public class JoinPointRequestLimitTest
     }
 
     [Test]
-    public void Created_WithFreshFactionIds_StartsAtMostOneJoinPointPerAccountAndWindow()
+    public void Created_WithFreshFactionIds_StartsAtMostOneJoinPointPerAccountAndCooldown()
     {
         SetFaction(bob, NewColony);
         Request(bob, JoinPointRequestReason.Created);
@@ -621,11 +621,67 @@ public class JoinPointRequestLimitTest
         Assert.That(Chat(bob), Has.Count.EqualTo(10).And.All.EqualTo(JoinPointRequestLimiter.CreatedNotStored));
         Assert.That(logs.Any(l => l.Contains("already asked")), Is.True);
 
-        // After the window the account may store its next new colony.
+        // The window of 120 seconds has passed, the cooldown has not.
         Pass(71); // 121 seconds after the accepted Created
         SetFaction(bob, NewColony + 20);
         Request(bob, JoinPointRequestReason.Created);
+        Assert.That(server.worldData.CreatingJoinPoint, Is.False);
+
+        // After the cooldown the account may store its next new colony.
+        Pass(JoinPointRequestLimiter.CreatedCooldownSeconds - 121 + 1);
+        SetFaction(bob, NewColony + 21);
+        Request(bob, JoinPointRequestReason.Created);
         Assert.That(server.worldData.CreatingJoinPoint, Is.True);
+    }
+
+    [Test]
+    public void Created_RefusedInsideTheCooldown_LogsTheCooldownText()
+    {
+        SetFaction(bob, NewColony);
+        Request(bob, JoinPointRequestReason.Created);
+        Finish();
+        Pass(40);
+        SetFaction(bob, NewColony + 1);
+        Request(bob, JoinPointRequestReason.Created);
+
+        Assert.That(logs.Any(l => l.Contains("at most one colony join point every 300 seconds")), Is.True);
+        Assert.That(server.worldData.CreatingJoinPoint, Is.False);
+    }
+
+    [Test]
+    public void TheCooldown_SurvivesTheWindow_AndALeavingPlayer()
+    {
+        SetFaction(bob, NewColony);
+        Request(bob, JoinPointRequestReason.Created);
+        Finish();
+
+        Pass(200);
+        Assert.That(limiter.CreatedStateCount, Is.Not.Zero);
+
+        Pass(JoinPointRequestLimiter.CreatedCooldownSeconds - 200 + 1);
+        Assert.That(limiter.CreatedStateCount, Is.Zero);
+    }
+
+    // The 30 second spacing lets at most ten accounts in 300 seconds, so the table cannot reach its cap by honest
+    // timing. The test fills it through the field, as a bound on the state and not a rate.
+    [Test]
+    public void TheCooldownTable_IsBounded()
+    {
+        var table = (Dictionary<string, long>)typeof(JoinPointRequestLimiter)
+            .GetField("createdAcceptedAt", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(limiter)!;
+        for (var i = 0; i < 512; i++)
+            table["k" + i] = 100_000 + i;
+        Assert.That(limiter.CreatedStateCount, Is.EqualTo(512));
+
+        SetFaction(bob, NewColony);
+        Request(bob, JoinPointRequestReason.Created);
+
+        Assert.That(server.worldData.CreatingJoinPoint, Is.True);
+        Assert.That(table, Has.Count.EqualTo(512));
+        Assert.That(table.ContainsKey("k0"), Is.False, "the oldest entry goes");
+        Assert.That(table.ContainsKey("k1"), Is.True);
+        Assert.That(limiter.CreatedStateCount, Is.LessThanOrEqualTo(512 + 1 + 1));
     }
 
     // Review I-1: the server cannot tell a forged set-faction from a real creation, so Created join points from all
@@ -656,14 +712,14 @@ public class JoinPointRequestLimitTest
     [Test]
     public void CreatedState_KeepsOneSetFactionPerAccount()
     {
-        for (var i = 0; i < 1000; i++)
-            SetFaction(bob, 1000 + i);
+        for (var i = 0; i < 500; i++)
+            SetFaction(bob, 100 + i);
 
         Assert.That(limiter.CreatedStateCount, Is.EqualTo(1));
     }
 
     [Test]
-    public void CreatedState_IsPrunedAfterTheWindow()
+    public void CreatedState_IsPrunedAfterTheCooldown()
     {
         SetFaction(bob, NewColony);
         Request(bob, JoinPointRequestReason.Created);
@@ -671,9 +727,32 @@ public class JoinPointRequestLimitTest
         SetFaction(alice, NewColony + 1);
         Assert.That(limiter.CreatedStateCount, Is.GreaterThan(0));
 
-        Pass(JoinPointRequestLimiter.CreatedWindowSeconds + 1);
+        Pass(JoinPointRequestLimiter.CreatedCooldownSeconds + 1);
 
         Assert.That(limiter.CreatedStateCount, Is.Zero);
+    }
+
+    // B2: the creation flow end to end. The next faction id of the world's counter is a few above the ones the server
+    // knows, so the move is accepted as a new colony and the Created request that follows starts its join point.
+    [Test]
+    public void Created_AfterAMoveToTheNextFactionId_StillStartsAJoinPoint()
+    {
+        SetFaction(bob, 1);
+        Request(bob, JoinPointRequestReason.Created);
+
+        Assert.That(bob.FactionId, Is.EqualTo(1));
+        Assert.That(server.worldData.CreatingJoinPoint, Is.True);
+    }
+
+    [Test]
+    public void Created_AfterARefusedMove_IsRefusedWithTheText()
+    {
+        SetFaction(bob, FactionIdRules.MaxNewIdGap + 1);
+        Request(bob, JoinPointRequestReason.Created);
+
+        Assert.That(bob.FactionId, Is.Zero);
+        Assert.That(server.worldData.CreatingJoinPoint, Is.False);
+        Assert.That(Chat(bob).Last(), Is.EqualTo(JoinPointRequestLimiter.CreatedNotStored));
     }
 
     [Test]

@@ -18,6 +18,12 @@
     <DebugType>portable</DebugType>
   </PropertyGroup>
 
+  <!-- A control build of the rig rows: /p:HarnessControl=presence-advance or recall-direct defines HARNESS_CONTROL_<NAME>.
+       Without the property nothing is defined and the control code is compiled out. -->
+  <PropertyGroup Condition="'$(HarnessControl)' != ''">
+    <DefineConstants>$(DefineConstants);HARNESS_CONTROL_$([System.String]::Copy('$(HarnessControl)').Replace('-', '_').ToUpperInvariant())</DefineConstants>
+  </PropertyGroup>
+
   <PropertyGroup><ModRoot>$(MSBuildThisFileDirectory)../../</ModRoot></PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Krafs.Publicizer" Version="2.3.0" />

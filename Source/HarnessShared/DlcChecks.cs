@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 
@@ -106,12 +107,58 @@ public static class DlcChecks
         return null;
     }
 
-    /// <summary>The offer expired within 2 ticks of acceptanceExpireTick on the map's clock.</summary>
-    public static bool ClockHolds(int expireTick, int endMapTick) => Math.Abs(endMapTick - expireTick) <= 2;
+    /// <summary>The offer expired on its tick of the map's clock: the last sample at which the offer still stood read a
+    /// tick before acceptanceExpireTick, and the sample that saw it expired reads acceptanceExpireTick or later
+    /// (Quest.TicksUntilExpiry is 0 from that tick on). The watcher samples once a frame and a map plays several ticks
+    /// between two samples, so the expiry falls inside one sampling step. A tolerance on the tick difference cannot
+    /// tell that step from a fault; the bracket can, at any speed.</summary>
+    public static bool ClockHolds(int expireTick, int lastOpenMapTick, int endMapTick) =>
+        lastOpenMapTick < expireTick && endMapTick >= expireTick;
 
-    public static string ClockText(string root, int questId, int expireTick, int endMapTick) =>
+    public static string ClockText(string root, int questId, int expireTick, int lastOpenMapTick, int endMapTick) =>
         $"quest {Number(questId)} of {root}: offer expires at map tick {Number(expireTick)}, " +
-        $"expired at map tick {Number(endMapTick)}";
+        $"still open at map tick {Number(lastOpenMapTick)}, expired at map tick {Number(endMapTick)}";
+
+    // ---- pit-stage ----
+
+    /// <summary>The ticks before collapseTick from which PitGate.CollapseStage reads 2 (vanilla's
+    /// CollapseStageTwoDurationTicks, decompile RimWorld/PitGate.cs:22).</summary>
+    public const int PitStageTwoTicks = 3600;
+
+    /// <summary>PitGate.CollapseStage on a given clock: 1 while collapseTick is 3,600 or more ticks ahead, else 2
+    /// (decompile RimWorld/PitGate.cs:74-84).</summary>
+    public static int PitStage(int collapseTick, int ticks) => collapseTick - ticks >= PitStageTwoTicks ? 1 : 2;
+
+    // ---- quest-parts ----
+
+    /// <summary>The part types of a quest for the `quest-parts` event line: the short type names (no namespace), distinct
+    /// and sorted ordinally, joined by commas; none without a part.</summary>
+    public static string QuestPartNames(IEnumerable<string> typeNames)
+    {
+        var names = typeNames.Select(n => n.Substring(n.LastIndexOf('.') + 1)).Distinct().ToList();
+        names.Sort(System.StringComparer.Ordinal);
+        return names.Count == 0 ? "none" : string.Join(",", names);
+    }
+
+    // ---- letter-note ----
+
+    /// <summary>The note of a gift letter: the text between the quotes of the note format ("Their note: "{0}""), whose
+    /// closing quote is the last one of the text, so a quote the note holds stays; none without a note. The format's
+    /// text before {0} opens the note and the text after it closes it, quotes included.</summary>
+    public static string LetterNote(string text, string noteFormat)
+    {
+        var slot = noteFormat.IndexOf("{0}", System.StringComparison.Ordinal);
+        if (slot < 0)
+            return "none";
+        var open = noteFormat.Substring(0, slot);
+        var close = noteFormat.Substring(slot + 3);
+        var start = text.IndexOf(open, System.StringComparison.Ordinal);
+        if (start < 0)
+            return "none";
+        start += open.Length;
+        var end = close.Length == 0 ? text.Length : text.LastIndexOf(close, System.StringComparison.Ordinal);
+        return end >= start ? text.Substring(start, end - start) : "none";
+    }
 
     // ---- expect-no-error ----
 
@@ -154,7 +201,7 @@ public static class DlcChecks
     public enum ReadSubject
     {
         None, Thing, Window, FactionPair, Zone, Index, QuestRoot, UnsafeId, JobDef, FactionQueue, Map, LetterDef,
-        MapThing, FactionLetter,
+        MapThing, FactionLetter, FactionQueueDef,
     }
 
     /// <summary>The keys of expect-read and wait-read and their subjects, in the plan's table order. The driver's
@@ -178,6 +225,7 @@ public static class DlcChecks
         new("cancels", ReadSubject.UnsafeId),
         new("job-count", ReadSubject.JobDef),
         new("queue", ReadSubject.FactionQueue),
+        new("queue-fire", ReadSubject.FactionQueueDef),
         new("map-ticks", ReadSubject.Map),
         new("history-letters", ReadSubject.LetterDef),
         new("pit-stage", ReadSubject.Thing),
@@ -185,6 +233,25 @@ public static class DlcChecks
         new("thing-count", ReadSubject.MapThing),
         new("archive-letters", ReadSubject.FactionLetter),
         new("growth-option", ReadSubject.Thing),
+        new("caravans", ReadSubject.None),
+        new("caravan-of", ReadSubject.Thing),
+        new("transfer-count", ReadSubject.Thing),
+        new("has-quest", ReadSubject.Thing),
+        new("trade-sessions", ReadSubject.None),
+        new("traders", ReadSubject.Map),
+        new("name-state", ReadSubject.Thing),
+        new("newborns", ReadSubject.Map),
+        new("naming-near", ReadSubject.Thing),
+        new("quest-owner", ReadSubject.QuestRoot),
+        new("quest-handed", ReadSubject.QuestRoot),
+        new("quest-offer-left", ReadSubject.QuestRoot),
+        new("quest-state", ReadSubject.QuestRoot),
+        new("quest-verdict", ReadSubject.QuestRoot),
+        new("claims", ReadSubject.None),
+        new("claim-reason", ReadSubject.Thing),
+        new("letter-text", ReadSubject.Thing),
+        new("letter-note", ReadSubject.Thing),
+        new("letter-from", ReadSubject.Thing),
     ];
 
     /// <summary>The expected text that every read matches: the check records the value for a comparison of the two
@@ -200,6 +267,38 @@ public static class DlcChecks
     /// `text`. The plan names a kept reading with it (`!$corpseCell`, which the runner substitutes before the check),
     /// so a role's later reading must have moved off its earlier one. expect-read only.</summary>
     public const string DiffersPrefix = "!";
+
+    /// <summary>The comparison prefixes of an expected text, longest first: `&gt;=N`, `&lt;=N`, `&gt;N`, `&lt;N`. The read
+    /// and N are whole numbers; the check holds when the read stands in that relation to N. N is a number or a `$name`
+    /// (the runner substitutes it before the check, as for `!$name`). expect-read only.</summary>
+    public static readonly IReadOnlyList<string> CompareOps = [">=", "<=", ">", "<"];
+
+    public static string? CompareOp(string expected) =>
+        CompareOps.FirstOrDefault(op => expected.StartsWith(op, StringComparison.Ordinal));
+
+    /// <summary>The start of an expected text that bounds a reading from both sides: `~N/W` (N a whole number or a
+    /// `$name`, W a whole number) holds when the read is a whole number from N - W up to N. A role keeps a reading with
+    /// `*>name`, acts, and reads again: the reading may only have fallen by the ticks that passed. expect-read only.</summary>
+    public const string WithinPrefix = "~";
+
+    private static bool SplitWithin(string expected, out string limit, out string width)
+    {
+        var slash = expected.LastIndexOf('/');
+        limit = slash < 0 ? "" : expected.Substring(WithinPrefix.Length, slash - WithinPrefix.Length);
+        width = slash < 0 ? "" : expected.Substring(slash + 1);
+        return slash > WithinPrefix.Length;
+    }
+
+    /// <summary>The most digits a compare operand holds, so the number fits a long (ReadHolds parses it as one).</summary>
+    public const int CompareMaxDigits = 18;
+
+    private static bool AsciiDigits(string text) =>
+        text.Length > 0 && text.Length <= CompareMaxDigits && text.All(c => c is >= '0' and <= '9');
+
+    // ASCII digits only: char.IsDigit also takes the digits of other scripts, which long.TryParse then refuses at run time
+    private static bool CompareOperandOk(string text) =>
+        text.Length > 0 && (AsciiDigits(text) || text[0] == '-' && AsciiDigits(text.Substring(1)) ||
+                            text[0] == '$' && PlanText.IsBindName(text.Substring(1)));
 
     /// <summary>The name after `*>` in the expected text, or null when it is not a keep (`*>` alone and a bad name are
     /// refused by CheckRead).</summary>
@@ -235,6 +334,7 @@ public static class DlcChecks
             ReadSubject.LetterDef => IsDefName(subject) ? null : "needs a letter def name",
             ReadSubject.MapThing => IsIdDef(subject) ? null : "needs <mapId>:<ThingDef>",
             ReadSubject.FactionLetter => IsIdDef(subject) ? null : "needs <factionId>:<LetterDef>",
+            ReadSubject.FactionQueueDef => IsIdDef(subject) ? null : "needs <factionId>:<IncidentDef>",
             _ => TryCount(subject, out var n) && n >= 1 || IsName(subject) ? null : "needs a letter number of 1 or more",
         };
         if (bad != null)
@@ -253,6 +353,20 @@ public static class DlcChecks
             if (args[2].Length == 1)
                 return $"{verb}: the text after {DiffersPrefix} must not be empty, got '{args[2]}'";
         }
+        if (CompareOp(args[2]) is { } op)
+        {
+            if (verb == "wait-read")
+                return $"{verb}: {op} is for expect-read, got '{args[2]}'";
+            if (!CompareOperandOk(args[2].Substring(op.Length)))
+                return $"{verb}: the text after {op} must be a whole number or a $name, got '{args[2]}'";
+        }
+        if (args[2].StartsWith(WithinPrefix, StringComparison.Ordinal))
+        {
+            if (verb == "wait-read")
+                return $"{verb}: {WithinPrefix} is for expect-read, got '{args[2]}'";
+            if (!SplitWithin(args[2], out var limit, out var width) || !CompareOperandOk(limit) || !AsciiDigits(width))
+                return $"{verb}: the text after {WithinPrefix} must be <whole number or $name>/<width>, got '{args[2]}'";
+        }
         if (count == 4 && !IsSignal(args[3]))
             return $"{verb}: the signal must be [a-z0-9-]+, got '{args[3]}'";
         return null;
@@ -265,12 +379,33 @@ public static class DlcChecks
     }
 
     /// <summary>A read holds when its text equals the expected text exactly, or the expected text is AnyValue or a keep
-    /// (`*>name`), or the expected text is `!text` and the read differs from `text`.</summary>
-    public static bool ReadHolds(string expected, string read) =>
-        expected == AnyValue || expected.StartsWith(BindPrefix, StringComparison.Ordinal) ||
-        (expected.Length > 1 && expected.StartsWith(DiffersPrefix, StringComparison.Ordinal)
-            ? !string.Equals(expected.Substring(DiffersPrefix.Length), read, StringComparison.Ordinal)
-            : string.Equals(expected, read, StringComparison.Ordinal));
+    /// (`*>name`), or the expected text is `!text` and the read differs from `text`, or the expected text is a
+    /// comparison (`&gt;N`, `&gt;=N`, `&lt;N`, `&lt;=N`) and the read is a whole number in that relation to N (a read that
+    /// is no number fails).</summary>
+    public static bool ReadHolds(string expected, string read)
+    {
+        if (expected.StartsWith(WithinPrefix, StringComparison.Ordinal))
+        {
+            if (!SplitWithin(expected, out var limitText, out var widthText) ||
+                !long.TryParse(limitText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var upper) ||
+                !long.TryParse(widthText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var width) ||
+                !long.TryParse(read, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seen))
+                return false;
+            return seen <= upper && seen >= upper - width;
+        }
+
+        if (CompareOp(expected) is { } op)
+        {
+            if (!long.TryParse(expected.Substring(op.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var limit) ||
+                !long.TryParse(read, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value))
+                return false;
+            return op switch { ">" => value > limit, ">=" => value >= limit, "<" => value < limit, _ => value <= limit };
+        }
+        return expected == AnyValue || expected.StartsWith(BindPrefix, StringComparison.Ordinal) ||
+               (expected.Length > 1 && expected.StartsWith(DiffersPrefix, StringComparison.Ordinal)
+                   ? !string.Equals(expected.Substring(DiffersPrefix.Length), read, StringComparison.Ordinal)
+                   : string.Equals(expected, read, StringComparison.Ordinal));
+    }
 
     public static string ReadText(string key, string subject, string expected, string read) =>
         $"{key} {subject}: expected {expected}, read {read}";
@@ -330,6 +465,9 @@ public static class DlcChecks
         ["animal-column"] = 3, ["fish-zone"] = 2, ["fish-tab"] = 2, ["save-menu"] = 1, ["order-job"] = 3,
         ["gizmo-click"] = 2, ["dialog-option"] = 2, ["expect-gizmo"] = 3, ["expect-option"] = 4,
         ["psychic-ritual"] = 2, ["forge-pilot"] = 2, ["forge-activate"] = 2,
+        ["bind-caravan-pawn"] = 3, ["transfer-count"] = 2,
+        ["form-open"] = 1, ["form-instant"] = 1, ["caravan-enter"] = 2,
+        ["set-has-quest"] = 2, ["bind-trader"] = 2, ["bind-newborn"] = 2,
     };
 
     /// <summary>The reason the arguments of a drive verb are refused, or null. A $name stands for an id.</summary>
@@ -368,8 +506,111 @@ public static class DlcChecks
                                    $"the state must be live, dead or absent, got '{args[3]}'"),
             "forge-pilot" => Thing(args[0], "pawn") ?? Thing(args[1], "console"),
             "forge-activate" => Thing(args[0], "pawn") ?? Thing(args[1], "monolith"),
+            "bind-caravan-pawn" => CheckBindCaravanPawn(args),
+            "set-has-quest" => Thing(args[0], "pawn") ??
+                               Need(args[1] is "0" or "1", $"the value must be 0 or 1, got '{args[1]}'"),
+            "bind-trader" or "bind-newborn" =>
+                Need(PlanText.IsBindName(args[0]), $"the name must be a bind name, got '{args[0]}'") ??
+                Need(IdOrName(args[1]), $"the map must be a map id or a $name, got '{args[1]}'"),
+            "form-open" => Need(IdOrName(args[0]), $"the map must be a map id or a $name, got '{args[0]}'"),
+            "form-instant" => Need(IdOrName(args[0]), $"the map must be a map id or a $name, got '{args[0]}'"),
+            "caravan-enter" => Need(IdOrName(args[0]), $"the caravan must be a caravan id or a $name, got '{args[0]}'") ??
+                               Need(IdOrName(args[1]), $"the map must be a map id or a $name, got '{args[1]}'"),
+            "transfer-count" => Thing(args[0], "thing") ??
+                                Need(TryCount(args[1], out _), $"the count must be a whole number of 0 or more, got '{args[1]}'"),
             _ => Thing(args[0], "spot") ?? Def(args[1], "ritual"),
         };
+    }
+
+    // ---- bind-caravan-pawn <name> <caravanId|$name> first|last ----
+
+    /// <summary>The reason the arguments of bind-caravan-pawn are refused, or null: a bind name, a caravan id or $name,
+    /// and which end of the caravan's pawn list to take.</summary>
+    public static string? CheckBindCaravanPawn(IReadOnlyList<string> args)
+    {
+        const string verb = "bind-caravan-pawn";
+        if (args.Count != 3)
+            return $"{verb} takes 3 arguments, got {args.Count}";
+        if (!PlanText.IsBindName(args[0]))
+            return $"{verb}: the name must be a bind name, got '{args[0]}'";
+        if (!IdOrName(args[1]))
+            return $"{verb}: the caravan must be a caravan id or a $name, got '{args[1]}'";
+        if (args[2] != "first" && args[2] != "last")
+            return $"{verb}: the end must be first or last, got '{args[2]}'";
+        return null;
+    }
+
+    // ---- the name reads (dlc-baby) ----
+
+    /// <summary>GAME TEXT: the translation key of the word a newborn of a player faction is named with until a player
+    /// names it. The game gives a baby the name triple ("Baby", nick, last) with "Baby".Translate().CapitalizeFirst()
+    /// (PawnBioAndNameGenerator.GiveAppropriateBioAndNameTo), and the mod's default-name rule tests the same word
+    /// (BabyNamingDeadline.Apply, SetBabyName). The driver translates this key and passes the result as the
+    /// placeholder.</summary>
+    public const string BabyNameKey = "Baby";
+
+    /// <summary>The read key name-state: none without a name; placeholder for a name triple whose first name is the
+    /// placeholder word, or dead when that pawn is dead (the product's tick never runs for a dead pawn, so a placeholder
+    /// on it says nothing about the product); else named (any other triple, and a single name), also on a dead pawn: the
+    /// name was set while it lived, which is the product's work (rig round 1, A15: a named baby died before the read and
+    /// both builds read dead).</summary>
+    public static string NameState(bool hasName, bool isTriple, string first, string placeholderFirst, bool dead = false) =>
+        !hasName ? "none" : isTriple && first == placeholderFirst ? (dead ? "dead" : "placeholder") : "named";
+
+    /// <summary>The ticks before the deadline from which naming-near reads near.</summary>
+    public const int NamingNearTicks = 600;
+
+    /// <summary>The read key naming-near, from the pawn's naming deadline and its map's clock: none without the map
+    /// (mapTicks below 0), cleared when the deadline is below 0 (the pawn was named, or never had one), due once the
+    /// clock is past the deadline, near with NamingNearTicks or fewer ticks left, else far.</summary>
+    public static string NamingNear(int deadline, int mapTicks) =>
+        mapTicks < 0 ? "none" : deadline < 0 ? "cleared" : mapTicks > deadline ? "due"
+            : deadline - mapTicks <= NamingNearTicks ? "near" : "far";
+
+    /// <summary>The text of the pawn-read event: the pawn's id, its full name and whether it lives, so a baby that died
+    /// before its deadline reads as that and not as a product failure, and two roles that bound different pawns differ.
+    /// none when the pawn is missing, unnamed when it has no name. Both roles write it at one tick, and the rig compares
+    /// the two texts.</summary>
+    public static string PawnReadText(bool found, int id, string? fullName, bool dead) =>
+        !found ? "none" : $"id={Number(id)} " + (string.IsNullOrEmpty(fullName) ? "unnamed" : fullName) +
+                          (dead ? " (dead)" : " (alive)");
+
+    /// <summary>The reason set-has-quest refuses, or null: it needs the server's debug mode, the Odyssey DLC (without
+    /// it TradeUtility.ReceiveQuestFromTrader returns at once and the flag could never clear, which would read as a
+    /// product failure) and a pawn that is a trader.</summary>
+    public static string? SetHasQuestRefusal(bool debugMode, bool odysseyActive, bool isTrader, string pawn) =>
+        !debugMode ? "set-has-quest is test-only and needs the server's debug mode"
+        : !odysseyActive ? "set-has-quest needs the Odyssey DLC: without it the trade gives no quest and hasQuest never clears"
+        : !isTrader ? $"set-has-quest: thing {pawn} is no trader"
+        : null;
+
+    // ---- caravan-enter: the player's Enter click ----
+
+    /// <summary>GAME TEXT: the start of the float menu option the game gives a caravan at a map's settlement. The game's
+    /// key EnterMap reads "Enter {0}" (CaravanArrivalAction_Enter.GetFloatMenuOptions). The first run confirms the word
+    /// in the instance's language; a wrong word lists the labels in the refusal.</summary>
+    public const string EnterWord = "Enter";
+
+    /// <summary>GAME TEXT: the mark of the extra option that dev mode adds to every caravan option, "&lt;label&gt; (Dev:
+    /// instantly)" (CaravanArrivalActionUtility.GetFloatMenuOptions). It skips the pather, so it is not the player's
+    /// plain click and caravan-enter leaves it out.</summary>
+    public const string DevOptionMark = "(Dev:";
+
+    /// <summary>The index of the one option that starts with the Enter word and is no dev option, or -1 with the
+    /// refusal: none starts with it, or two do (the refusal lists every label).</summary>
+    public static int EnterOptionIndex(IReadOnlyList<string> labels, out string? refusal)
+    {
+        refusal = null;
+        var found = new List<int>();
+        for (var i = 0; i < labels.Count; i++)
+            if (labels[i].StartsWith(EnterWord, StringComparison.OrdinalIgnoreCase) &&
+                labels[i].IndexOf(DevOptionMark, StringComparison.Ordinal) < 0)
+                found.Add(i);
+        if (found.Count == 1)
+            return found[0];
+        refusal = (found.Count == 0 ? $"no option starts with '{EnterWord}'" : $"{found.Count} options start with '{EnterWord}'") +
+                  $"; labels: {string.Join(", ", labels)}";
+        return -1;
     }
 
     /// <summary>The gizmo word that names the thing's own targeting command instead of a label word: the one
@@ -530,6 +771,15 @@ public static class DlcChecks
             return "empty";
         return string.Join(",", entries.Select(e =>
             e.Def + "@" + e.Target + "@" + Number(e.FireTick) + (e.Tried ? "@tried" : "")));
+    }
+
+    /// <summary>The fire tick of the first entry of the def in the queue, or none: the value `queue-fire` reads.</summary>
+    public static string QueueFireText(IReadOnlyList<QueueEntry> entries, string def)
+    {
+        foreach (var entry in entries)
+            if (entry.Def == def)
+                return Number(entry.FireTick);
+        return "none";
     }
 
     // ---- the subjects <id>:<DefName> (thing-count, archive-letters) ----

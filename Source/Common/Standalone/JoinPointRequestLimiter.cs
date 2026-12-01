@@ -53,7 +53,7 @@ public sealed class JoinPointRequestLimiter
     /// <summary>
     /// How long after a player's own move into a new colony their Created request is accepted, in server seconds. A
     /// Created that could not start a join point is retried each second inside the same window. An account gets at
-    /// most one accepted Created in this time, whatever the faction.
+    /// most one accepted Created in CreatedCooldownSeconds, whatever the faction.
     /// </summary>
     public const int CreatedWindowSeconds = 120;
 
@@ -63,6 +63,16 @@ public sealed class JoinPointRequestLimiter
     /// </summary>
     public const int CreatedSpacingSeconds = 30;
 
+    /// <summary>
+    /// The least time between two accepted Created requests of one account, in server seconds, counted from the first
+    /// acceptance. It is longer than CreatedWindowSeconds, because the server cannot tell a forged set-faction from a
+    /// real creation (B2), and a join point stops every player while the issuer uploads.
+    /// </summary>
+    public const int CreatedCooldownSeconds = 300;
+
+    // The most accounts the cooldown remembers. Over it, the oldest entry goes.
+    private const int MaxCooldownEntries = 512;
+
     /// <summary>The answer to a Created request that stores nothing; the client shows it too when it cannot send.</summary>
     public const string CreatedNotStored = "The server has not saved your new colony yet. Use Save in the Escape menu.";
 
@@ -70,7 +80,7 @@ public sealed class JoinPointRequestLimiter
     // The last move of the account into a new colony: its faction and when.
     private readonly Dictionary<string, (int factionId, long at)> newColonySetAt = new();
     // When the account's last Created was accepted. It is kept when the player leaves, so a reconnect does not
-    // reset the limit.
+    // reset the limit, for CreatedCooldownSeconds.
     private readonly Dictionary<string, long> createdAcceptedAt = new();
     // The accepted Created requests that wait for a join point to start.
     private readonly List<PendingCreated> createdPending = [];
@@ -169,15 +179,8 @@ public sealed class JoinPointRequestLimiter
     /// the faction memory and the factions that own maps. A negative id is never a colony. ServerPlayingState asks
     /// before the move, while the mover is still in their old faction.
     /// </summary>
-    public bool IsUnknownFaction(ServerPlayer mover, int factionId)
-    {
-        var world = server.worldData;
-        if (factionId < 0 || factionId == world.hostFactionId || factionId == world.spectatorFactionId) return false;
-        if (server.playerManager.Players.Any(p => p != mover && p.FactionId == factionId)) return false;
-        if (server.factionMemory?.IsKnown(factionId, world.hostFactionId, world.spectatorFactionId) == true)
-            return false;
-        return server.offlinePolicy is not { } offline || offline.Owners.MapsOf(factionId).Count == 0;
-    }
+    public bool IsUnknownFaction(ServerPlayer mover, int factionId) =>
+        factionId >= 0 && !FactionIdRules.IsKnown(server, mover, factionId);
 
     /// <summary>
     /// Records a player's own move into a new colony (ServerPlayingState.HandleSetFaction, after IsUnknownFaction).
@@ -189,14 +192,14 @@ public sealed class JoinPointRequestLimiter
 
     // Created: the new colony reaches the server's world only through a join point (design 4.12). The request is
     // accepted within CreatedWindowSeconds of that player's own move into a new colony, and at most once per account
-    // in that time, whatever the faction id. It ignores both Save rules (SaveAfterWriteSeconds and
+    // in CreatedCooldownSeconds, whatever the faction id. It ignores both Save rules (SaveAfterWriteSeconds and
     // SaveRequestMinSeconds). Its join point is forced, so a join point written just before the creation does not
     // refuse it for 30 ticks.
     private void HandleCreated(ServerPlayer player)
     {
         var key = KeyOf(player);
         var accepted = createdAcceptedAt.TryGetValue(key, out var acceptedAt) &&
-                       Seconds - acceptedAt <= CreatedWindowSeconds;
+                       Seconds - acceptedAt <= CreatedCooldownSeconds;
 
         if (accepted && newColonySetAt.ContainsKey(key) == false)
         {
@@ -216,12 +219,17 @@ public sealed class JoinPointRequestLimiter
         if (accepted)
         {
             DropCreated(player, $"this account already asked {Seconds - acceptedAt} seconds ago (at most one colony join " +
-                                $"point every {CreatedWindowSeconds} seconds)");
+                                $"point every {CreatedCooldownSeconds} seconds)");
             player.SendMsg(CreatedNotStored);
             return;
         }
 
         newColonySetAt.Remove(key);
+        if (!createdAcceptedAt.ContainsKey(key) && createdAcceptedAt.Count >= MaxCooldownEntries)
+        {
+            var oldest = createdAcceptedAt.OrderBy(e => e.Value).First().Key;
+            createdAcceptedAt.Remove(oldest);
+        }
         createdAcceptedAt[key] = Seconds;
         var pending = new PendingCreated(player, key, set.at);
         if (!TryStartCreated())
@@ -265,7 +273,7 @@ public sealed class JoinPointRequestLimiter
         foreach (var key in newColonySetAt.Where(e => Seconds - e.Value.at > CreatedWindowSeconds).Select(e => e.Key)
                      .ToList())
             newColonySetAt.Remove(key);
-        foreach (var key in createdAcceptedAt.Where(e => Seconds - e.Value > CreatedWindowSeconds).Select(e => e.Key)
+        foreach (var key in createdAcceptedAt.Where(e => Seconds - e.Value > CreatedCooldownSeconds).Select(e => e.Key)
                      .ToList())
             createdAcceptedAt.Remove(key);
     }

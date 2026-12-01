@@ -333,6 +333,9 @@ namespace Multiplayer.Harness.Driver
             if (DlcChecks.CheckRead("expect-read", args) is { } refusal)
                 throw new ArgumentException(refusal);
             var read = DlcReads.Read(args[0], args[1]);
+            // quest-verdict names the parts the rule judged, on its own event line (the check text stays the verdict).
+            if (args[0] == "quest-verdict")
+                runner.Events.Write("quest-parts", ("root", args[1]), ("parts", Mp.QuestPartsText(args[1])));
             Checks.Write(runner, "expect-read", DlcChecks.ReadHolds(args[2], read),
                 DlcChecks.ReadText(args[0], args[1], args[2], read));
             if (DlcChecks.ReadBindName(args[2]) is { } keep)
@@ -581,6 +584,14 @@ namespace Multiplayer.Harness.Driver
                     var entries = Mp.QueuedIncidents(factionId.Value);
                     return entries == null ? "none" : DlcChecks.QueueText(entries, def);
                 }
+                case "queue-fire":
+                {
+                    DlcChecks.ParseQueueSubject(subject, out var fireFaction, out var fireDef);
+                    if (fireFaction == null || fireDef == null)
+                        return "none";
+                    var queued = Mp.QueuedIncidents(fireFaction.Value);
+                    return queued == null ? "none" : DlcChecks.QueueFireText(queued, fireDef);
+                }
                 case "route-cursor":
                     return Mp.IncidentRouteCursorText();
                 case "map-ticks":
@@ -600,13 +611,20 @@ namespace Multiplayer.Harness.Driver
                 }
                 case "pit-stage":
                 {
-                    // The collapse of the pit gate: gone, none (no pit gate), idle (not collapsing), else the stage.
+                    // The collapse of the pit gate: gone (missing, or on no map), none (no pit gate), idle (not
+                    // collapsing), else the stage. The stage is read on the gate's map clock: collapseTick was set on
+                    // that clock, and PitGate.CollapseStage would read the world clock here, outside any map context.
                     var thing = FindAnyThing(Int(subject));
                     if (thing == null)
                         return "gone";
                     if (thing is not PitGate gate)
                         return "none";
-                    return gate.IsCollapsing ? DevAction.Id(gate.CollapseStage) : "idle";
+                    if (!gate.IsCollapsing)
+                        return "idle";
+                    var ticks = gate.Map == null ? -1 : Mp.MapTicks(gate.Map);
+                    if (ticks < 0)
+                        return "gone";
+                    return DevAction.Id(DlcChecks.PitStage(Mp.PitCollapseTick(gate), ticks));
                 }
                 case "archive-letters":
                 {
@@ -641,9 +659,77 @@ namespace Multiplayer.Harness.Driver
                             count++;
                     return DevAction.Id(count);
                 }
+                case "caravans":
+                    return Mp.CaravanCount();
+                case "caravan-of":
+                    return Mp.CaravanOfPawn(FindAnyThing(Int(subject)) as Pawn);
+                case "transfer-count":
+                    return Mp.TransferCountOf(Int(subject));
+                case "has-quest":
+                {
+                    var pawn = FindAnyThing(Int(subject)) as Pawn;
+                    return pawn == null || pawn.mindState == null ? "none" : Bool01(pawn.mindState.hasQuest);
+                }
+                case "name-state":
+                    return NameStateOf(FindAnyThing(Int(subject)) as Pawn);
+                case "newborns":
+                    return DevAction.Id(AwaitingName(Int(subject)).Count);
+                case "naming-near":
+                {
+                    var pawn = FindAnyThing(Int(subject)) as Pawn;
+                    var map = pawn == null ? null : pawn.MapHeld;
+                    return pawn == null ? "none" : DlcChecks.NamingNear(pawn.babyNamingDeadline,
+                        map == null ? -1 : Mp.MapTicks(map));
+                }
+                case "trade-sessions":
+                    return Mp.TradeSessionCount();
+                case "traders":
+                    return Mp.TraderCount(Int(subject));
+                case "quest-owner":
+                    return Mp.QuestOwnerText(subject);
+                case "quest-handed":
+                    return Mp.QuestHandedText(subject);
+                case "quest-offer-left":
+                    return Mp.QuestOfferLeftText(subject);
+                case "quest-state":
+                    return Mp.QuestStateText(subject);
+                case "quest-verdict":
+                    return Mp.QuestVerdictText(subject);
+                case "claims":
+                    return Mp.ClaimsText();
+                case "claim-reason":
+                    return Mp.ClaimReasonText(Int(subject));
+                case "letter-text":
+                case "letter-note":
+                case "letter-from":
+                    return Mp.GiftLetterText(Int(subject), key);
                 default:
                     return "unknown key " + key;
             }
+        }
+
+        /// <summary>The name state of the pawn (DlcChecks.NameState): the placeholder is the translated game word, none
+        /// for a missing pawn.</summary>
+        public static string NameStateOf(Pawn pawn)
+        {
+            if (pawn == null)
+                return "none";
+            var triple = pawn.Name as NameTriple;
+            return DlcChecks.NameState(pawn.Name != null, triple != null, triple == null ? "" : triple.First ?? "",
+                DlcChecks.BabyNameKey.Translate().CapitalizeFirst().ToString(), pawn.Dead);
+        }
+
+        /// <summary>The spawned pawns of the map that still await a name: a naming deadline of 0 or more. The mod
+        /// clears the deadline when the baby is named, so a baby leaves this list the moment it has its name.</summary>
+        public static List<Pawn> AwaitingName(int mapId)
+        {
+            var list = new List<Pawn>();
+            foreach (var map in Find.Maps)
+                if (map.uniqueID == mapId)
+                    foreach (var pawn in map.mapPawns.AllPawnsSpawned)
+                        if (pawn.babyNamingDeadline >= 0)
+                            list.Add(pawn);
+            return list;
         }
 
         /// <summary>The thing with the id: on a map (spawned or held, ThingOwnerUtility.GetAllThingsRecursively), in a
@@ -728,6 +814,8 @@ namespace Multiplayer.Harness.Driver
         private static int Int(string text) => VerbArgs.Int("subject", text);
 
         private static string Bool(bool value) => value ? "true" : "false";
+
+        private static string Bool01(bool value) => value ? "1" : "0";
     }
 
     /// <summary>view-map mapId [x,z]: the player's own map switch. It jumps the camera to the cell (the map's center
@@ -1394,9 +1482,10 @@ namespace Multiplayer.Harness.Driver
     /// <summary>quest-clock root mapId signal: finishes at once. A watcher takes the first quest of the root that
     /// appears after the step, writes questclockstart with its id, its acceptanceExpireTick and the map's ticks, and
     /// when the quest's state becomes EndedOfferExpired writes questclockend with the map's ticks and one check event:
-    /// the offer expired within 2 ticks of acceptanceExpireTick on the map's clock (DlcChecks.ClockHolds). A quest that
-    /// ends another way writes a failed check. Either way it raises and binds the signal. The end is read in the first
-    /// frame after the change, so a row that runs at a high speed can see a few ticks more.</summary>
+    /// the offer expired between two samples: the last sample with the offer open reads a tick below
+    /// acceptanceExpireTick, the sample that sees it ended reads acceptanceExpireTick or later on the map's clock
+    /// (DlcChecks.ClockHolds). A quest that ends another way writes a failed check. Either way it raises and binds the
+    /// signal.</summary>
     internal sealed class QuestClockVerb : Verb
     {
         private readonly PlanRunner runner;
@@ -1431,6 +1520,7 @@ namespace Multiplayer.Harness.Driver
         private string signal;
         private int questId = -1;
         private int expire;
+        private int lastOpen = -1;
 
         public void Init(PlanRunner runner, string root, Map map, HashSet<int> before, string signal)
         {
@@ -1473,6 +1563,7 @@ namespace Multiplayer.Harness.Driver
                         continue;
                     questId = q.id;
                     expire = q.acceptanceExpireTick;
+                    lastOpen = Mp.MapTicks(map);
                     runner.Events.Write("questclockstart", ("quest", DevAction.Id(q.id)), ("root", root),
                         ("expire", DevAction.Id(expire)), ("mapticks", DevAction.Id(Mp.MapTicks(map))));
                     break;
@@ -1480,14 +1571,21 @@ namespace Multiplayer.Harness.Driver
                 return;
             }
             var quest = QuestById(questId);
-            if (quest == null || !quest.State.ToString().StartsWith("Ended", StringComparison.Ordinal))
+            if (quest == null)
                 return;
+            if (!quest.State.ToString().StartsWith("Ended", StringComparison.Ordinal))
+            {
+                // The state and the clock are read in the same call, so no tick comes between them.
+                lastOpen = Mp.MapTicks(map);
+                return;
+            }
             var end = Mp.MapTicks(map);
             var expired = quest.State == QuestState.EndedOfferExpired;
             runner.Events.Write("questclockend", ("quest", DevAction.Id(quest.id)), ("state", quest.State.ToString()),
-                ("mapticks", DevAction.Id(end)));
-            Checks.Write(runner, "quest-clock", expired && DlcChecks.ClockHolds(expire, end),
-                DlcChecks.ClockText(root, quest.id, expire, end) + (expired ? "" : " (state " + quest.State + ")"));
+                ("lastopen", DevAction.Id(lastOpen)), ("mapticks", DevAction.Id(end)));
+            Checks.Write(runner, "quest-clock", expired && DlcChecks.ClockHolds(expire, lastOpen, end),
+                DlcChecks.ClockText(root, quest.id, expire, lastOpen,
+                    end) + (expired ? "" : " (state " + quest.State + ")"));
             var timer = Mp.Timer().ToString(CultureInfo.InvariantCulture);
             runner.Signal(signal);
             runner.Bind(signal, timer);

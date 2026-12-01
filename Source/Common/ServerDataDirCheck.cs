@@ -16,7 +16,7 @@ public static class ServerDataDirCheck
 
     // Returns null when the server can use dataDir, else the line to log before exiting. Creates dataDir when it is
     // missing. Checks that the server can list and write in the data directory, can read settings.toml, save.zip,
-    // players.toml, modpin.bin, mailbox.toml, server-secret.bin and restore.request when they exist, and can list and write in Saved/,
+    // players.toml, modpin.bin, mailbox.toml, journal.toml, server-secret.bin and restore.request when they exist, and can list and write in Saved/,
     // history/ and desyncs/ and their subdirectories and read every file there. Other entries of the data directory
     // (old copies set aside by hand) are left alone, since the server never opens them.
     // user describes who the server runs as ("uid 99, gid 100"), or is null when that is not known.
@@ -36,8 +36,8 @@ public static class ServerDataDirCheck
 
         foreach (var name in new[]
                  {
-                     "settings.toml", "save.zip", "players.toml", "modpin.bin", "mailbox.toml", "restore.request",
-                     LoginSecret.FileName
+                     "settings.toml", "save.zip", "players.toml", "modpin.bin", "mailbox.toml", "journal.toml",
+                     "restore.request", LoginSecret.FileName
                  })
         {
             var path = Path.Combine(dataDir, name);

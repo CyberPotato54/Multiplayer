@@ -32,6 +32,7 @@ public static class ModFolderSwap
     /// <summary>
     /// Clears what an interrupted sync left: staged folders (also the ones an earlier build left in the Mods folder)
     /// and old copies. An old copy whose mod folder is gone is moved back, because it is then the only copy.
+    /// The removed-<date> folders of the Frozen mod copies window are left alone.
     /// </summary>
     public static void ClearLeftovers(string modsFolder, string stagingRoot)
     {
@@ -40,6 +41,7 @@ public static class ModFolderSwap
             foreach (var dir in Directory.GetDirectories(stagingRoot))
             {
                 var name = Path.GetFileName(dir);
+                if (FrozenCopies.IsRemovedFolderName(name)) continue;
                 if (name.EndsWith(OldSuffix, StringComparison.Ordinal))
                 {
                     var target = Path.Combine(modsFolder, name[..^OldSuffix.Length]);

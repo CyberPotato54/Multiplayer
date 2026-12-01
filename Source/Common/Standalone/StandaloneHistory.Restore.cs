@@ -39,6 +39,14 @@ public sealed partial class StandaloneHistory
         return List().FirstOrDefault(i => i.Seq == seq);
     }
 
+    /// <summary>The newest stored generation with this label, or null. A staged generation never resolves.</summary>
+    public GenerationInfo? ResolveLabel(string label)
+    {
+        var normal = CheckpointLabel.Normalize(label);
+        if (normal == null) return null;
+        return List().Where(i => i.Label == normal || (i.Keep.Length > 0 && i.Keep.Split(' ').Contains(normal))).OrderByDescending(i => i.Seq).FirstOrDefault();
+    }
+
     public void RequestRestore(GenerationInfo target, string requestedBy, string source)
     {
         var request = new RestoreRequestFile(target.Id, requestedBy, server.UtcNow().ToUniversalTime().ToString(UtcFormat, CultureInfo.InvariantCulture), source);

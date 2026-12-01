@@ -1,6 +1,7 @@
 using HarmonyLib;
 using Multiplayer.Client.Factions;
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
 using RimWorld;
 using RimWorld.Planet;
 using RimWorld.QuestGen;
@@ -29,6 +30,26 @@ namespace Multiplayer.Client.Comp
         }
     }
 
+    /// <summary>
+    /// Every map removal ends in MapDeiniter.Deinit (Game.DeinitAndRemoveMap), not only an abandon: a removed settlement
+    /// or colony map. The removed map's quests go to the world list at once, as they do on an abandon. Their map is
+    /// never ticked again, so they would otherwise wait in its list and read its frozen clock.
+    /// A second removal of the same map (an abandon runs first) finds nothing.
+    /// </summary>
+    [HarmonyPatch(typeof(MapDeiniter), nameof(MapDeiniter.Deinit))]
+    static class RemoveMapCacheOnMapRemoval
+    {
+        static void Prefix(Map map)
+        {
+            if (Multiplayer.Client == null || Multiplayer.game == null) return;
+            if (!Multiplayer.GameComp.asyncTime) return;
+
+            var mapAsyncTimeComp = map.AsyncTime();
+            if (mapAsyncTimeComp != null)
+                MultiplayerAsyncQuest.TryRemoveCachedMap(mapAsyncTimeComp);
+        }
+    }
+
     [HarmonyPatch(typeof(QuestGen), nameof(QuestGen.Generate))]
     static class CacheQuestAfterGeneration
     {
@@ -39,11 +60,15 @@ namespace Multiplayer.Client.Comp
 
             var questMap = MultiplayerAsyncQuest.CacheQuest(__result);
 
-            // Generation stamped the quest from the clock in force: the world clock in the world tick, another map's
-            // clock in that map's tick. The quest ticks and expires on its own map's clock, so its stamps move there.
-            // Every PC generates the quest at the same tick or command with the same clocks.
+            // Generation stamped the quest from the clock in force: the world clock in the world tick, a map's clock in
+            // that map's tick or command. A quest cached to a map ticks and expires on that map's clock, a quest that no
+            // map holds on the world clock. Its stamps move there. Every PC generates the quest at the same tick or
+            // command with the same clocks.
             if (questMap != null && Multiplayer.MapContext != questMap.map)
                 MultiplayerAsyncQuest.RebaseStamps(__result, questMap.mapTicks - Find.TickManager.TicksGame);
+            else if (questMap == null && Multiplayer.MapContext != null)
+                MultiplayerAsyncQuest.RebaseStamps(__result,
+                    Multiplayer.AsyncWorldTime.worldTicks - Find.TickManager.TicksGame);
         }
     }
 
@@ -76,6 +101,9 @@ namespace Multiplayer.Client.Comp
 
             foreach (var quest in Find.QuestManager.QuestsListForReading)
             {
+                // A running PC drops a quest from the cache when it ends (Quest.End) and never ticks it again. A
+                // joiner that cached it would tick its cleanup and, after 1,800,000 ticks, clear its parts.
+                if (quest.ended) continue;
                 MultiplayerAsyncQuest.CacheQuest(quest);
             }
         }
@@ -110,9 +138,9 @@ namespace Multiplayer.Client.Comp
     /// Historical, the Quests tab and the Accept command judged a colony's offer by the world clock, while the cleanup
     /// runs in the map's tick on the map's clock. Inside that tick mapTicks equals TicksGame, so the cleanup reads the
     /// same value as before. The prefix reads synced state only and opens no context, so the interface may call it.
-    /// A quest without a cached map keeps vanilla's getter. So does an ended quest: Quest.End's postfix drops it from
-    /// the cache on the running PCs while a joiner's Game.FinalizeInit caches it again, and State checks the expiry
-    /// before ended, so a map-clock answer there would differ between them.
+    /// A quest without a cached map keeps vanilla's getter. So does an ended quest: State checks the expiry before
+    /// ended, so an ended quest must read vanilla's value whether or not a PC still has it cached. Game.FinalizeInit
+    /// does not cache ended quests either, so the two do not differ; the guard is the second line.
     /// </summary>
     [HarmonyPatch(typeof(Quest), nameof(Quest.TicksUntilExpiry), MethodType.Getter)]
     static class QuestExpiryOnMapClock
@@ -210,7 +238,10 @@ namespace Multiplayer.Client.Comp
             questPartsToCheck.Contains(type) && (Multiplayer.GameComp.multifaction || !multifactionOnlyParts.Contains(type));
 
         /// <summary>
-        /// Tries to remove Map from cache, then moves all Quests cached to that map to WorldQuestsCache
+        /// Tries to remove Map from cache, then moves all Quests cached to that map to WorldQuestsCache. The quests
+        /// tick and expire on the world clock from then on, so their stamps move from the map's clock to it. The
+        /// removal runs while the map's AsyncTimeComp still exists, so its mapTicks is the clock the stamps were set
+        /// on, on every PC. Ended quests are not cached (Quest.End and the load skip them), so none is moved.
         /// </summary>
         /// <param name="mapAsyncTimeComp">Map to remove</param>
         /// <returns>If map is found in cache</returns>
@@ -219,11 +250,16 @@ namespace Multiplayer.Client.Comp
             if (mapQuestsCache.TryGetValue(mapAsyncTimeComp, out var quests))
             {
                 worldQuestsCache.AddRange(quests);
+                var offset = Multiplayer.AsyncWorldTime.worldTicks - mapAsyncTimeComp.mapTicks;
                 foreach (var quest in quests)
+                {
                     questMaps.Remove(quest);
+                    RebaseStamps(quest, offset);
+                }
                 return mapQuestsCache.Remove(mapAsyncTimeComp);
             }
 
+            // No list for this map, or its async time comp is already gone: the stamps are left as they are.
             return false;
         }
 
@@ -265,10 +301,12 @@ namespace Multiplayer.Client.Comp
         /// <summary>
         /// Moves the tick stamps generation sets (appearanceTick from Quest.MakeRaw, acceptanceExpireTick from QuestGen
         /// and QuestNode_SetTicksUntilAcceptanceExpiry, acceptanceTick from SetInitiallyAccepted for an auto-accepted
-        /// quest) by the offset between the quest's map clock and the generation clock. An unset stamp (-1) stays unset.
+        /// quest) by the offset between the clock the quest ticks on and the generation clock. An unset stamp (-1) stays
+        /// unset.
         /// </summary>
         /// <param name="quest">The quest QuestGen.Generate returned</param>
-        /// <param name="offset">The quest's map ticks minus the generation clock</param>
+        /// <param name="offset">The clock the quest ticks on (its map's ticks, else the world ticks) minus the generation
+        /// clock</param>
         public static void RebaseStamps(Quest quest, int offset)
         {
             if (offset == 0) return;
@@ -277,7 +315,8 @@ namespace Multiplayer.Client.Comp
             quest.acceptanceExpireTick = Rebase(quest.acceptanceExpireTick, offset);
         }
 
-        private static int Rebase(int stamp, int offset) => stamp < 0 ? stamp : stamp + offset;
+        // A set stamp that lands on -1 would read as unset, so it goes one lower: still long past.
+        private static int Rebase(int stamp, int offset) => stamp < 0 ? stamp : stamp + offset == -1 ? -2 : stamp + offset;
 
         /// <summary>
         /// The map context a quest patch opens for the quest's map: null when the quest has no map, or when that map's
@@ -333,6 +372,34 @@ namespace Multiplayer.Client.Comp
             }
 
             return mapAsyncTimeComp;
+        }
+
+        /// <summary>
+        /// Caches the quest again where its parts now put it (a hand-off retargets the map parents), then puts the list
+        /// that holds it back in quest manager order. A running client appends a quest, a client that loads caches in
+        /// manager order, so the sort makes both tick the same quests in the same order. It reads the cache and the
+        /// quest manager only, both synced.
+        /// </summary>
+        /// <param name="quest">The quest whose map parents changed</param>
+        public static void RecacheInManagerOrder(Quest quest)
+        {
+            if (!Multiplayer.GameComp.asyncTime || quest == null) return;
+
+            TryRemoveCachedQuest(quest);
+            var questMap = CacheQuest(quest);
+            var quests = questMap != null ? MapQuests(questMap) : worldQuestsCache;
+
+            var sortedIds = QuestCacheOrder.Sorted(
+                quests.Select(q => q.id).ToList(),
+                Find.QuestManager.QuestsListForReading.Select(q => q.id).ToList());
+
+            var byId = new Dictionary<int, Quest>();
+            foreach (var q in quests)
+                byId[q.id] = q;
+
+            quests.Clear();
+            foreach (var id in sortedIds)
+                quests.Add(byId[id]);
         }
 
         /// <summary>

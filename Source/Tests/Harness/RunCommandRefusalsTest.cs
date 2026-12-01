@@ -105,6 +105,54 @@ public class RunCommandRefusalsTest
         text.Should().Contain("--server-autosave applies to rig scenarios");
     }
 
+    [TestCase("auto", DesyncTableChoice.Auto)]
+    [TestCase("on", DesyncTableChoice.On)]
+    [TestCase("off", DesyncTableChoice.Off)]
+    public void DesyncTable_ReachesTheRequest(string value, DesyncTableChoice expected)
+    {
+        RequestOf("run", "pair-run", "--desync-table", value).DesyncTable.Should().Be(expected);
+        RequestOf("run", "pair-run").DesyncTable.Should().Be(DesyncTableChoice.Auto);
+    }
+
+    [Test]
+    public void DesyncTable_RefusesOtherValues()
+    {
+        var (code, text) = Run("run", "pair-run", "--desync-table", "maybe");
+
+        code.Should().Be(3);
+        text.Should().Contain("--desync-table needs auto, on or off");
+    }
+
+    [TestCase("hosted")]
+    [TestCase("replay-twice")]
+    public void DesyncTable_AppliesToRigScenarios(string scenario)
+    {
+        var (code, text) = Run("run", scenario, "--desync-table", "on");
+
+        code.Should().Be(3);
+        text.Should().Contain("--desync-table applies to rig scenarios");
+    }
+
+    [Test]
+    public void FaultHeal_RefusesReportMode_AndTheDefaultMode()
+    {
+        var (code, text) = Run("run", "fault-heal", "--mode", "Report");
+        code.Should().Be(3);
+        text.Should().Contain("fault-heal needs --mode Log: the healer acts only while standaloneDesyncCheck is Log");
+
+        var (code2, text2) = Run("run", "fault-heal");
+        code2.Should().Be(3);
+        text2.Should().Contain("fault-heal needs --mode Log");
+    }
+
+    [Test]
+    public void FaultHeal_WithModeLog_IsAccepted()
+    {
+        var request = RequestOf("run", "fault-heal", "--mode", "Log");
+
+        request.Mode.Should().Be(StandaloneDesyncCheck.Log);
+    }
+
     // --culture-b <name> starts instance B under another culture (the rig's culture rows).
     [Test]
     public void Run_KnowsCultureB()
@@ -398,7 +446,10 @@ public class RunCommandRefusalsTest
         DlcScenarios.ModeRefusal("dlc-ano4", LaunchMode.Windowed, LaunchMode.Batch).Should().BeNull();
         DlcScenarios.ModeRefusal("dlc-ano4", LaunchMode.Windowed, LaunchMode.Windowed).Should().BeNull();
         DlcScenarios.ModeRefusal("dlc-ano4", LaunchMode.Batch, LaunchMode.Batch).Should().NotBeNull();
-        foreach (var row in DlcScenarios.Names.Where(n => n != "dlc-ano4"))
+        // The monolith gizmo rows refuse a batch A too (DlcScenariosTest.ModeRefusal_TheGizmoRowsNeedAWindowedA).
+        string[] gizmoRows = ["dlc-guard-off", "dlc-guard-on", "dlc-mono-end", DlcScenarios.UnsafeReload];
+        // dlc-bio1-return is windowed-only too (A8 of rig round 1: caravan-enter builds float menu options).
+        foreach (var row in DlcScenarios.Names.Where(n => n != "dlc-ano4" && n != "dlc-bio1-return" && !gizmoRows.Contains(n)))
             DlcScenarios.ModeRefusal(row, LaunchMode.Batch, LaunchMode.Batch).Should().BeNull(row);
     }
 

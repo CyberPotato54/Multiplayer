@@ -46,6 +46,12 @@ namespace Multiplayer.Client
         public bool hideOtherPlayersQuests = false;
         public SaveOnQuit saveOnQuit = SaveOnQuit.WhenLast;
 
+        // The mod mismatch window shows the owner's build table below its plain card only when this is on.
+        public bool showMismatchDetails = false;
+
+        // The While you were away window opens by itself at a join when there is news. This turns that off.
+        public bool showAwayWindow = true;
+
 
         internal static readonly ColorRGBClient[] DefaultPlayerColors =
         {
@@ -96,6 +102,8 @@ namespace Multiplayer.Client
             Scribe_Values.Look(ref hideOtherPlayersInColonistBar, "hideOtherPlayersInColonistBar");
             Scribe_Values.Look(ref hideOtherPlayersQuests, "hideOtherPlayersQuests");
             Scribe_Values.Look(ref saveOnQuit, "saveOnQuit", SaveOnQuit.WhenLast);
+            Scribe_Values.Look(ref showMismatchDetails, "showMismatchDetails");
+            Scribe_Values.Look(ref showAwayWindow, "showAwayWindow", true);
 
             Scribe_Collections.Look(ref playerColors, "playerColors", LookMode.Deep);
             if (playerColors.NullOrEmpty()) playerColors = [..DefaultPlayerColors];

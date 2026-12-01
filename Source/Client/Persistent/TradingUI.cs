@@ -193,6 +193,7 @@ namespace Multiplayer.Client
 
         // Vanilla's Cancel closes Dialog_Trade, and that Close gives a quest-carrying trader's quest. Here the quest is
         // given inside the command, so every PC gives it (TRADE-1).
+        // v0.1.2: no owner check: the pausing dialogs list lets every player cancel a trade (SessionCancel.AskCancel)
         [SyncMethod]
         internal static void CancelTradeSession(MpTradeSession session)
         {

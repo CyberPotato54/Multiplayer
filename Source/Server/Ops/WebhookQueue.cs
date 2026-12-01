@@ -4,14 +4,17 @@ namespace Multiplayer.Server.Ops;
 
 /// <summary>One cleaned and bounded event, ready for a webhook body.</summary>
 public sealed record WebhookMessage(string Kind, DateTime Utc, int Tick, string? Player, string Text,
-    IReadOnlyList<KeyValuePair<string, string>> Data, string ServerName)
+    IReadOnlyList<KeyValuePair<string, string>> Data, string ServerName, IReadOnlyList<string>? MentionIds = null)
 {
     public const int MaxText = 500, MaxPairs = 16, MaxKey = 40, MaxValue = 200, MaxServerName = 100;
 
     public bool IsPresence => Kind is "player.joined" or "player.left";
 
-    /// <summary>Copies, cleans and cuts the event. The attachment is ignored.</summary>
-    public static WebhookMessage From(ServerEvent e, string serverName)
+    /// <summary>
+    /// Copies, cleans and cuts the event. The attachment is ignored. mentionIds are the Discord user ids to ping, resolved by
+    /// the caller; only the Discord format reads them.
+    /// </summary>
+    public static WebhookMessage From(ServerEvent e, string serverName, IReadOnlyList<string>? mentionIds = null)
     {
         var data = new List<KeyValuePair<string, string>>();
         foreach (var pair in e.Data)
@@ -23,7 +26,7 @@ public sealed record WebhookMessage(string Kind, DateTime Utc, int Tick, string?
 
         return new WebhookMessage(EventText.Clean(e.Kind, MaxKey), e.Utc, e.Tick,
             e.Player == null ? null : EventText.Clean(e.Player, MaxValue), EventText.Clean(e.Text, MaxText),
-            data, EventText.Clean(serverName, MaxServerName));
+            data, EventText.Clean(serverName, MaxServerName), mentionIds);
     }
 }
 

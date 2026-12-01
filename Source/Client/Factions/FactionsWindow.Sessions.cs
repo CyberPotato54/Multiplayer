@@ -1,4 +1,5 @@
 #nullable enable
+using Multiplayer.Common.Social;
 using System;
 using System.Collections.Generic;
 using Multiplayer.API;
@@ -27,7 +28,7 @@ public partial class FactionsWindow
                 {
                     var owner = SessionCancel.OwnerOf(s);
                     rows.Add(new PausingRow(s, SessionCancel.RowFor(s), SessionCancel.MapLabel(s),
-                        owner?.Name ?? "nobody", SessionCancel.OpenOption(s)));
+                        owner != null ? PlayerText.Show(owner.Name) : "nobody", SessionCancel.OpenOption(s)));
                 }
                 catch (Exception e)
                 {

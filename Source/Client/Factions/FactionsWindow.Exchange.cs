@@ -1,4 +1,5 @@
 #nullable enable
+using Multiplayer.Common.Social;
 using System.Collections.Generic;
 using System.Linq;
 using Multiplayer.Client.Exchange;
@@ -33,7 +34,7 @@ public partial class FactionsWindow
         foreach (var id in rows)
         {
             var faction = colonies.First(f => f.loadID == id);
-            var name = ExchangeFactions.NameOf(faction);
+            var name = PlayerText.Show(ExchangeFactions.NameOf(faction));
 
             Layouter.BeginHorizontal();
             Layouter.Label(name);

@@ -44,11 +44,16 @@ namespace Multiplayer.Common
 
             NetManager CreateNetManager(bool ipv6)
             {
-                return new NetManager(new MpServerNetListener(server, false))
+                var listener = new MpServerNetListener(server, false);
+                var net = new NetManager(listener)
                 {
                     EnableStatistics = true,
-                    IPv6Enabled = ipv6
+                    IPv6Enabled = ipv6,
+                    // The pre-login status probe is answered by a standalone server only.
+                    UnconnectedMessagesEnabled = server.IsStandaloneServer
                 };
+                listener.Net = net;
+                return net;
             }
         }
 

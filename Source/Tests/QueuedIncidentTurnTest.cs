@@ -307,6 +307,44 @@ public class QueuedIncidentTurnTest
         Assert.That(g.FireTicks(), Is.EqualTo(new[] { 1469608 + 60000 }));
     }
 
+    // IncidentQueueAddOnMapClock.Prefix: a map without an async time comp (one in generation) takes the game's Add as it is
+    [Test]
+    public void AnAddForAMapWithoutAnAsyncComp_KeepsItsFireTick_AndIsQueued()
+    {
+        var g = Fresh();
+        var map = g.NewMapWithoutComp(9);
+
+        g.AddInWorld("VoidCuriosity", map, 1469608, fireTick: 1469608 + 60000);
+
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 1469608 + 60000 }));
+        Assert.That(g.Names(), Is.EqualTo(new[] { "VoidCuriosity" }));
+        Assert.That(g.Errors(), Is.Empty);
+    }
+
+    // A quest bracket opens a map's context inside the world's tick: both flags are set and TicksGame is the open map's clock
+    [Test]
+    public void ANestedAdd_ForTheOpenMap_KeepsItsFireTick()
+    {
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1290029);
+
+        g.AddInWorldInsideMap("QuestIncident", map0, map0, fireTick: 1290029 + 600);
+
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 1290029 + 600 }));
+    }
+
+    [Test]
+    public void ANestedAdd_ForAnotherMap_MovesByTheOpenMapsClock()
+    {
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1469597);
+        var map1 = g.NewMap(1, 1290029);
+
+        g.AddInWorldInsideMap("QuestIncident", map1, map0, fireTick: 1469597 + 600);
+
+        Assert.That(g.FireTicks(), Is.EqualTo(new[] { 1290029 + 600 }));
+    }
+
     // ---- A save from before the rule (5708) ----
 
     [Test]
@@ -399,6 +437,54 @@ public class QueuedIncidentTurnTest
         g.RemoveMap(map1);
 
         Assert.That(g.NamesIn(1), Is.EqualTo(new[] { "A-map0" }));
+        Assert.That(g.NamesIn(2), Is.EqualTo(new[] { "B-world" }));
+        Assert.That(g.NamesIn(3), Is.Empty);
+        Assert.That(g.Errors(), Is.Empty);
+    }
+
+    // IncidentQueues.All(): the storyteller installed when a map goes is one of the factions' own
+    [Test]
+    public void ARemovedMap_LeavesEveryQueue_WhenFactionTwoIsInstalled()
+    {
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1000);
+        var map1 = g.NewMap(1, 1000);
+        g.PutIn(1, "A-map1", map1, 100);
+        g.PutIn(1, "A-map0", map0, 100);
+        g.PutIn(2, "B-map1", map1, 100);
+        g.PutIn(2, "B-world", g.World(), 100);
+        g.PutIn(3, "Spectator-map1", map1, 100);
+        g.Install(2);
+
+        g.RemoveMap(map1);
+
+        Assert.That(g.NamesIn(1), Is.EqualTo(new[] { "A-map0" }));
+        Assert.That(g.NamesIn(2), Is.EqualTo(new[] { "B-world" }));
+        Assert.That(g.NamesIn(3), Is.Empty);
+        Assert.That(g.Errors(), Is.Empty);
+    }
+
+    // IncidentQueues.All() adds the installed queue when no faction holds it; the game's own call tells that queue and
+    // the postfix fans out to the factions, so both directions are checked
+    [Test]
+    public void ARemovedMap_LeavesEveryQueue_WhenTheInstalledStorytellerBelongsToNoFaction()
+    {
+        var g = Fresh();
+        var map0 = g.NewMap(0, 1000);
+        var map1 = g.NewMap(1, 1000);
+        g.PutIn(1, "A-map1", map1, 100);
+        g.PutIn(1, "A-map0", map0, 100);
+        g.PutIn(2, "B-map1", map1, 100);
+        g.PutIn(2, "B-world", g.World(), 100);
+        g.PutIn(3, "Spectator-map1", map1, 100);
+        g.InstallStranger();
+        g.PutInInstalled("Stranger-map1", map1, 100);
+        g.PutInInstalled("Stranger-world", g.World(), 100);
+
+        g.RemoveMap(map1);
+
+        Assert.That(g.InstalledNames(), Is.EqualTo(new[] { "Stranger-world" }), "the installed queue was told by the game's call");
+        Assert.That(g.NamesIn(1), Is.EqualTo(new[] { "A-map0" }), "and the faction queues by the fan-out");
         Assert.That(g.NamesIn(2), Is.EqualTo(new[] { "B-world" }));
         Assert.That(g.NamesIn(3), Is.Empty);
         Assert.That(g.Errors(), Is.Empty);
@@ -1097,6 +1183,47 @@ public class QueuedIncidentTurnTest
         Assert.That(g.Errors(), Is.Empty);
     }
 
+    // IncidentQueueOwnMapTick.Transpiler: when no instruction branches to the index step it has no label, and the
+    // transpiler defines one from the generator
+    [Test]
+    public void TheTranspiler_GivesTheIndexStepALabel_WhenItHasNone()
+    {
+        var g = Fresh();
+        var queue = g.Asm.GetType("RimWorld.IncidentQueue")!;
+        var entryType = g.Asm.GetType("RimWorld.QueuedIncident")!;
+        var listType = typeof(List<>).MakeGenericType(entryType);
+        var field = queue.GetField("queuedIncidents", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var labels = new DynamicMethod("Labels", null, null).GetILGenerator();
+        var body = labels.DefineLabel();
+        var cond = labels.DefineLabel();
+
+        var read = new CodeInstruction(OpCodes.Callvirt, listType.GetProperty("Item")!.GetGetMethod());
+        var store = new CodeInstruction(OpCodes.Stloc_1);
+        var stepLoad = new CodeInstruction(OpCodes.Ldloc_0);
+        var input = new List<CodeInstruction>
+        {
+            new(OpCodes.Ldarg_0), new(OpCodes.Ldfld, field),
+            new(OpCodes.Callvirt, listType.GetProperty("Count")!.GetGetMethod()),
+            new(OpCodes.Ldc_I4_1), new(OpCodes.Sub), new(OpCodes.Stloc_0), new(OpCodes.Br, cond),
+            new(OpCodes.Ldarg_0) { labels = { body } }, new(OpCodes.Ldfld, field), new(OpCodes.Ldloc_0), read, store,
+            stepLoad, new(OpCodes.Ldc_I4_1), new(OpCodes.Sub), new(OpCodes.Stloc_0),
+            new(OpCodes.Ldloc_0) { labels = { cond } }, new(OpCodes.Ldc_I4_0), new(OpCodes.Bge, body),
+            new(OpCodes.Ret),
+        };
+
+        var transpiler = g.Asm.GetType("Multiplayer.Client.AsyncTime.IncidentQueueOwnMapTick")!
+            .GetMethod("Transpiler", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+        var output = ((IEnumerable<CodeInstruction>)transpiler.Invoke(null, [input.ToList(), labels])!).ToList();
+
+        var at = output.IndexOf(read);
+        Assert.That(output, Has.Count.EqualTo(input.Count + 3));
+        Assert.That(output[at + 4].opcode, Is.EqualTo(OpCodes.Brtrue));
+        Assert.That(output[at + 4].operand, Is.TypeOf<Label>());
+        Assert.That(stepLoad.labels, Has.Count.EqualTo(1));
+        Assert.That(output[at + 4].operand, Is.EqualTo(stepLoad.labels[0]), "the skip goes to the new label");
+        Assert.That(g.Errors(), Is.Empty);
+    }
+
     // ---- The transpiler on IL it does not expect ----
 
     [Test]
@@ -1183,6 +1310,13 @@ public class QueuedIncidentTurnTest
             Call("AddInWorld", name, target, worldClock, fireTick);
         public void AddInMap(string name, object target, object map, int fireTick) =>
             Call("AddInMap", name, target, map, fireTick);
+        public object NewMapWithoutComp(int id) => Call("NewMapWithoutComp", id)!;
+        public void AddInWorldInsideMap(string name, object target, object open, int fireTick) =>
+            Call("AddInWorldInsideMap", name, target, open, fireTick);
+        public void Install(int faction) => Call("Install", faction);
+        public void InstallStranger() => Call("InstallStranger");
+        public void PutInInstalled(string name, object target, int fireTick) => Call("PutInInstalled", name, target, fireTick);
+        public List<string> InstalledNames() => (List<string>)Call("InstalledNames")!;
         public List<string> TickMap(object map) => (List<string>)Call("TickMap", map)!;
         public List<string> TickWorld(int clock) => (List<string>)Call("TickWorld", clock)!;
         public List<string> Names() => NamesIn(1);
@@ -1603,6 +1737,14 @@ public class QueuedIncidentTurnTest
                     return map;
                 }
 
+                // A map that is in Find.Maps without an async time comp, as one in generation is
+                public static Map NewMapWithoutComp(int id)
+                {
+                    var map = new Map { uniqueID = id };
+                    Find.Maps.Add(map);
+                    return map;
+                }
+
                 public static Map MapById(int id)
                 {
                     foreach (var map in Find.Maps)
@@ -1670,6 +1812,36 @@ public class QueuedIncidentTurnTest
                         Find.Storyteller = installed;
                         AsyncWorldTimeComp.tickingWorld = false;
                     }
+                }
+
+                // A world-tick Add made while a map's context is also open, as a quest bracket opens one inside the
+                // world's tick: both flags are set and TicksGame is the open map's clock
+                public static void AddInWorldInsideMap(string name, IIncidentTarget target, Map open, int fireTick)
+                {
+                    AsyncWorldTimeComp.tickingWorld = true;
+                    AsyncTimeComp.tickingMap = open;
+                    Find.TickManager.TicksGame = open.AsyncTime().mapTicks;
+                    try { Find.Storyteller.incidentQueue.Add(Entry(name, target, fireTick)); }
+                    finally { AsyncTimeComp.tickingMap = null; AsyncWorldTimeComp.tickingWorld = false; }
+                }
+
+                // The installed storyteller (Find.Storyteller) at the time a map goes: a faction's own, or one that no
+                // faction holds
+                public static void Install(int faction) => Find.Storyteller = G.worldComp.factionData[faction].storyteller;
+                public static void InstallStranger() => Find.Storyteller = new Storyteller();
+
+                public static void PutInInstalled(string name, IIncidentTarget target, int fireTick)
+                {
+                    var list = Find.Storyteller.incidentQueue.Entries;
+                    list.Add(Entry(name, target, fireTick));
+                    list.Sort((a, b) => a.FireTick.CompareTo(b.FireTick));
+                }
+
+                public static List<string> InstalledNames()
+                {
+                    var names = new List<string>();
+                    foreach (var entry in Find.Storyteller.incidentQueue.Entries) names.Add(entry.FiringIncident.def.defName);
+                    return names;
                 }
 
                 public static void AddInMap(string name, IIncidentTarget target, Map ticking, int fireTick)

@@ -61,10 +61,19 @@ public sealed class CapturingConnection : ConnectionBase
         })
         .ToList();
 
+    /// What QueuedReliablePackets reports, for a test of the rejoin queue check.
+    public int Queued { get; set; }
+
+    /// A test of a failing connection: every send throws.
+    public bool ThrowOnSend { get; set; }
+
+    public override int QueuedReliablePackets => Queued;
+
     public override int Latency { get => 0; set { } }
 
     protected override void SendRaw(byte[] raw, bool reliable)
     {
+        if (ThrowOnSend) throw new InvalidOperationException("send failed");
         if (raw.Length == 0)
             return;
 

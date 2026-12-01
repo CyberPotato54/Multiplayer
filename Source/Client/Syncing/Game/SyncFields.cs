@@ -206,7 +206,10 @@ namespace Multiplayer.Client
                 nameof(AutoSlaughterConfig.allowSlaughterBonded)
             ).SetBufferChanges().PostApply(AutoSlaughter_PostApply);
 
-            SyncTradeableCount = Sync.Field(typeof(MpTransferableReference), nameof(MpTransferableReference.CountToTransfer)).SetBufferChanges().PostApply(TransferableCount_PostApply);
+            // A session with an owner takes count changes only from its owner's players (v0.1.2)
+            SyncTradeableCount = Sync.Field(typeof(MpTransferableReference), nameof(MpTransferableReference.CountToTransfer))
+                .CancelIf(MpTransferableReference.RefusesCountChange)
+                .SetBufferChanges().PostApply(TransferableCount_PostApply);
 
             SyncStorytellerDef = Sync.Field(typeof(Storyteller), nameof(Storyteller.def)).SetHostOnly().PostApply(StorytellerDef_Post);
             SyncStorytellerDifficultyDef = Sync.Field(typeof(Storyteller), nameof(Storyteller.difficultyDef)).SetHostOnly().PostApply(StorytellerDifficultyDef_Post);

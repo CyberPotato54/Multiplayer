@@ -614,4 +614,24 @@ public partial class ScenariosTest
             File.Delete(path);
         }
     }
+
+    // Rig round 1 (B1, B4): instance B reached playing about 90 s after A on the slow laptop, so a fault at the absolute timer
+    // 3,000 fired at the join (tick about 5,000) and the pause rule ended B4 before its second fault. The heal rows' faults
+    // are relative to B's own first playing frame, so a slow join cannot move them past anything.
+    [Test]
+    public void TheHealRows_FireTheirFaultsRelativeToBsJoin()
+    {
+        Lines(Build("fault-heal", Plain).PlanB).First().Should().Be("when timer += 3000 do fault-count");
+        // The second fault is not a `timer +=` step: that counts from the previous step, and the speed steps between the two
+        // faults would move it. fault-count-later waits for the first fault's timer plus the distance (11,000 - 3,000).
+        var twice = Lines(Build("fault-heal-twice", Plain).PlanB).Where(l => l.Contains("fault-count")).ToList();
+        twice.Should().Equal("when timer += 3000 do fault-count",
+            $"when playing do fault-count-later {Scenarios.SecondFaultTimer - 3000}");
+        // The run is long enough for both faults and the judge window after a join about 5,000 timers late.
+        Scenarios.DefaultTicks("fault-heal-twice").Should().BeGreaterThanOrEqualTo(Scenarios.SecondFaultTimer + 5000 + 3000 + 3000);
+        Scenarios.DefaultTicks("fault-heal").Should().Be(18000);
+        // The rows that need no heal keep the absolute timer: they passed on the slow rig.
+        Lines(Build("fault-count", Plain).PlanB).First().Should().Be("when timer >= 3000 do fault-count");
+    }
 }
+

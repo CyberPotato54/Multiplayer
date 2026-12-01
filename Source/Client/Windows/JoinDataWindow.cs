@@ -16,7 +16,7 @@ namespace Multiplayer.Client
 
     public class JoinDataWindow : Window
     {
-        public override Vector2 InitialSize => new(660f, 610f);
+        public override Vector2 InitialSize => new(660f, 690f);
 
         private enum Tab
         {
@@ -65,6 +65,7 @@ namespace Multiplayer.Client
         // Per listed mod: how its installed copies compare with the server's files. Built when first drawn (it hashes
         // every copy) and again after a mod list refresh.
         private Dictionary<string, string> copyReasons;
+        private int seenInstalledChanges = ModSyncClient.InstalledChanges;
 
         public JoinDataWindow(RemoteData remote, IConnector connector)
         {
@@ -86,6 +87,21 @@ namespace Multiplayer.Client
             RefreshConfigNodes();
 
             Log.Message($"Multiplayer: Mod mismatch window open ({DiffString()})");
+        }
+
+        // The sync windows change what is installed (downloads, copies). The reasons and the list comparison were read
+        // before, so they are read again once those windows are gone (P1).
+        public override void WindowUpdate()
+        {
+            base.WindowUpdate();
+
+            var covered = Find.WindowStack.WindowOfType<ModSyncWindow>() != null ||
+                          Find.WindowStack.WindowOfType<GetModsWindow>() != null;
+            if (!InstalledChange.ReloadDue(seenInstalledChanges, ModSyncClient.InstalledChanges, covered)) return;
+
+            seenInstalledChanges = ModSyncClient.InstalledChanges;
+            copyReasons = null;
+            CheckModLists();
         }
 
         private void CheckModLists()
@@ -363,12 +379,8 @@ namespace Multiplayer.Client
             if (updateNow != null && Widgets.ButtonText(btnUpdate, WorkshopTexts.UpdateNowButton))
                 updateNow();
 
-            if (MpUI.ButtonTextWithTip(btnSync, "Sync with server",
-                    remote.serverHoldsList
-                        ? "Copies your Steam copies of the listed mods into your Mods folder, applies the server's " +
-                          "order and settings, then restarts the game and joins again."
-                        : ModSyncGate.SyncOffText,
-                    !remote.serverHoldsList))
+            var syncReason = MismatchCard.SyncDisabledReason(remote.serverHoldsList);
+            if (MpUI.ButtonTextWithTip(btnSync, "Sync with server", syncReason ?? MismatchTexts.SyncOnTip, syncReason != null))
                 Find.WindowStack.Add(new ModSyncWindow(remote, connector));
 
             if (MpUI.ButtonTextWithTip(btnFix, "MpFixAndRestart".Translate(), "MpRestartNeeded".Translate()))
@@ -417,6 +429,22 @@ namespace Multiplayer.Client
 
             inRect = inRect.ContractedBy(20);
             inRect.yMin += 10;
+
+            // The plain card first; the owner's tables sit under a fold that the setting remembers.
+            var get = GetModsNow();
+            var steps = MismatchCard.Steps(MismatchFactsNow(get));
+            inRect = DrawMismatchCard(inRect, steps, get);
+
+            var showDetails = Multiplayer.settings.showMismatchDetails;
+            Widgets.CheckboxLabeled(new Rect(inRect.x, inRect.y, 260f, 26f), MismatchTexts.DetailsTick, ref showDetails);
+            if (showDetails != Multiplayer.settings.showMismatchDetails)
+            {
+                Multiplayer.settings.showMismatchDetails = showDetails;
+                Multiplayer.settings.Write();
+            }
+
+            inRect.yMin += 32f;
+            if (!showDetails) return;
 
             GUI.BeginGroup(inRect.Height(modDataHeight * 3).Width(rowLabelWidth).CenteredOnXIn(inRect));
             {
@@ -485,6 +513,116 @@ namespace Multiplayer.Client
 
                 inRect.yMin += rowHeight * 3 + 30f;
             }
+        }
+
+        // What the Get the server's mods button of the mod list tab would do now: the same decision, the same lists.
+        private (GetModsMode mode, List<GetModsItem> missing, int count, int subscribe) GetModsNow()
+        {
+            var notInstalled = remote.remoteMods.Where(m => !m.Installed);
+            var plannedMissing = planned?.verified == true
+                ? GetModsOffer.Missing(GetModsOffer.ItemsOf(planned?.mods ?? Array.Empty<PlannedModData>()),
+                    JoinData.IsModInstalledCached)
+                : new List<GetModsItem>();
+            var plannedMissingWithId = GetModsOffer.WithWorkshopId(plannedMissing);
+            var mode = GetModsOffer.ForJoinWindow(remote.listVerified, notInstalled.Count(m => m.CanSubscribe),
+                planned?.verified == true, plannedMissingWithId);
+
+            if (mode == GetModsMode.DownloadThenSync)
+            {
+                var missing = GetModsOffer.Missing(
+                    remote.remoteMods.Select(m => new GetModsItem(m.packageId, m.name, m.steamId)),
+                    JoinData.IsModInstalledCached);
+                return (mode, missing, GetModsOffer.WithWorkshopId(missing), 0);
+            }
+
+            return (mode, plannedMissing, plannedMissingWithId, notInstalled.Count(m => m.CanSubscribe));
+        }
+
+        // The facts of the card, read from the fields the window already holds.
+        private MismatchFacts MismatchFactsNow((GetModsMode mode, List<GetModsItem> missing, int count, int subscribe) get)
+        {
+            return new MismatchFacts(
+                remote.remoteMpVersion != MpVersion.Version,
+                updateNow != null,
+                get.count,
+                get.mode,
+                SteamManager.Initialized,
+                modListDiff != ModListDiff.None,
+                remote.serverHoldsList,
+                filesRoot.children.Any(),
+                remote.hasConfigs && configsRoot.children.Any(),
+                get.subscribe);
+        }
+
+        // The card: one line for each step, and for a step with a button the same button the window has elsewhere. A
+        // button the real one cannot press is drawn off with the real one's reason. Returns the space below the card.
+        private Rect DrawMismatchCard(Rect inRect, List<MismatchStep> steps,
+            (GetModsMode mode, List<GetModsItem> missing, int count, int subscribe) get)
+        {
+            const float rowHeight = 30f;
+            const float buttonWidth = 190f;
+
+            using (MpStyle.Set(GameFont.Small))
+                Widgets.Label(inRect.Height(24f), MismatchTexts.Title);
+            inRect.yMin += 28f;
+
+            if (steps.Count == 0)
+            {
+                Widgets.Label(inRect.Height(rowHeight), MismatchTexts.NothingNeeded);
+                inRect.yMin += rowHeight;
+            }
+
+            for (var i = 0; i < steps.Count; i++)
+            {
+                var step = steps[i];
+                var row = new Rect(inRect.x, inRect.yMin, inRect.width, rowHeight);
+                using (MpStyle.Set(TextAnchor.MiddleLeft))
+                    Widgets.Label(new Rect(row.x, row.y, row.width - buttonWidth - 10f, row.height), $"  {i + 1}. {step.Text}");
+
+                var button = new Rect(row.xMax - buttonWidth, row.y + 2f, buttonWidth, row.height - 4f);
+                switch (step.Button)
+                {
+                    case MismatchButton.Update:
+                        if (MpUI.ButtonTextWithTip(button, WorkshopTexts.UpdateNowButton, step.DisabledReason, !step.Enabled))
+                            updateNow();
+                        break;
+                    case MismatchButton.Get:
+                        var getTip = step.DisabledReason ?? (get.mode == GetModsMode.DownloadThenSync
+                            ? GetModsTexts.ConsentSync(get.count)
+                            : GetModsTexts.ConsentDownload(get.count));
+                        if (MpUI.ButtonTextWithTip(button, GetModsTexts.Button, getTip, !step.Enabled))
+                            Find.WindowStack.Add(get.mode == GetModsMode.DownloadThenSync
+                                ? new GetModsWindow(get.missing, true, remote, connector)
+                                : new GetModsWindow(get.missing, false, null, null));
+                        break;
+                    case MismatchButton.Subscribe:
+                        if (MpUI.ButtonTextWithTip(button, "MpMismatchSubscribe".Translate(),
+                                step.Enabled ? "MpMismatchSubscribeDesc1".Translate() : "MpMismatchSubscribeNoSteam".Translate(),
+                                !step.Enabled))
+                        {
+                            foreach (var m in remote.remoteMods.Where(m => !m.Installed && m.CanSubscribe))
+                                SteamUGC.SubscribeItem(new PublishedFileId_t(m.steamId));
+
+                            Messages.Message("MpMismatchSubscribeMsg".Translate(get.subscribe), MessageTypeDefOf.PositiveEvent, false);
+                        }
+
+                        break;
+                    case MismatchButton.Sync:
+                        if (MpUI.ButtonTextWithTip(button, "Sync with server", step.DisabledReason ?? MismatchTexts.SyncOnTip, !step.Enabled))
+                            Find.WindowStack.Add(new ModSyncWindow(remote, connector));
+                        break;
+                    case MismatchButton.Fix:
+                        if (MpUI.ButtonTextWithTip(button, "MpFixAndRestart".Translate(), "MpRestartNeeded".Translate(),
+                                !step.Enabled))
+                            Find.WindowStack.Add(new FixAndRestartWindow(remote, connector));
+                        break;
+                }
+
+                inRect.yMin += rowHeight;
+            }
+
+            inRect.yMin += 10f;
+            return inRect;
         }
 
         private Vector2 treeScroll;
@@ -826,10 +964,8 @@ namespace Multiplayer.Client
 
                 if (Widgets.ButtonText(btns.TopPartPixels(35f), "MpMismatchModListRefresh".Translate()))
                 {
-                    JoinData.ClearInstalledCache();
+                    JoinData.RefreshInstalledMods();
                     copyReasons = null;
-                    ModSyncClient.ForgetEntries();
-                    ModLister.RebuildModList();
                 }
 
                 // Only a list a verified admin supplied drives Get the server's mods. The pinned list downloads and
@@ -852,7 +988,7 @@ namespace Multiplayer.Client
                             remote.remoteMods.Select(m => new GetModsItem(m.packageId, m.name, m.steamId)),
                             JoinData.IsModInstalledCached);
                         var n = GetModsOffer.WithWorkshopId(missing);
-                        var reason = GetModsOffer.DisabledReason(SteamManager.Initialized, n);
+                        var reason = MismatchCard.GetDisabledReason(SteamManager.Initialized, n);
                         if (MpUI.ButtonTextWithTip(getModsRect, GetModsTexts.Button, reason ?? GetModsTexts.ConsentSync(n),
                                 reason != null))
                             Find.WindowStack.Add(new GetModsWindow(missing, true, remote, connector));
@@ -861,7 +997,7 @@ namespace Multiplayer.Client
 
                     case GetModsMode.DownloadOnly:
                     {
-                        var reason = GetModsOffer.DisabledReason(SteamManager.Initialized, plannedMissingWithId);
+                        var reason = MismatchCard.GetDisabledReason(SteamManager.Initialized, plannedMissingWithId);
                         if (MpUI.ButtonTextWithTip(getModsRect, GetModsTexts.Button,
                                 reason ?? GetModsTexts.ConsentDownload(plannedMissingWithId), reason != null))
                             Find.WindowStack.Add(new GetModsWindow(plannedMissing, false, null, null));
@@ -889,7 +1025,7 @@ namespace Multiplayer.Client
                             getModsRect,
                             subscribeBtn,
                             subscribeTip,
-                            !SteamManager.Initialized || !notInstalled.Any()
+                            !MismatchCard.SubscribeEnabled(SteamManager.Initialized, notInstalled.Count())
                         );
 
                         if (doSubscribe)

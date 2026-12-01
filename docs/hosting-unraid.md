@@ -1,6 +1,6 @@
 # Hosting the dedicated server on Unraid
 
-Status: this runbook describes the release image of v0.1.1, `ghcr.io/cyberpotato54/multiplayer:0.1.1`.
+Status: this runbook describes the release image of v0.1.2, `ghcr.io/cyberpotato54/multiplayer:0.1.2`.
 
 This runbook runs the fork's dedicated server as a Docker container on an Unraid server `<server>` (`<server-ip>`).
 It is also the deeper reference for every host: `docs/hosting.md` is the short guide for Linux Docker and Docker
@@ -22,12 +22,12 @@ and "close the tunnel" switching it off.
 The release image is on the GitHub container registry. Pull it on the server:
 
 ```bash
-docker pull ghcr.io/cyberpotato54/multiplayer:0.1.1
+docker pull ghcr.io/cyberpotato54/multiplayer:0.1.2
 ```
 
-The image's tag names the mod's build. Image `0.1.1` is the server of the Workshop build of version 0.1.1 (protocol
-5710, build id in `deploy/release-build.txt`), and a client joins only a server of its own build. Version 0.1.0 ran
-protocol 5709 with the old login, and its games cannot join a 0.1.1 server. Use the tag that matches the mod your players run, never `latest`. When the Workshop
+The image's tag names the mod's build. Image `0.1.2` is the server of the Workshop build of version 0.1.2 (protocol
+5711, build id in `deploy/release-build.txt`), and a client joins only a server of its own build. Version 0.1.1 ran
+protocol 5710, and its games cannot join a 0.1.2 server. Use the tag that matches the mod your players run, never `latest`. When the Workshop
 mod updates, move to the image of the new build (see "Updating to a new main"). The image is about 206 MB.
 
 ### Building the image yourself
@@ -36,8 +36,8 @@ A local build is the same server only when it builds the same source with the re
 tag and build from `Source/` with the id in `deploy/release-build.txt`:
 
 ```bash
-git checkout v0.1.1
-docker build --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t ghcr.io/cyberpotato54/multiplayer:0.1.1 -f Source/Server/Dockerfile Source
+git checkout v0.1.2
+docker build --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t ghcr.io/cyberpotato54/multiplayer:0.1.2 -f Source/Server/Dockerfile Source
 ```
 
 The Dockerfile needs BuildKit. `docker build` uses it when the buildx plugin is installed (`docker buildx version`
@@ -45,7 +45,7 @@ prints a version), and the legacy builder stops at the first `FROM`. `docker bui
 works.
 
 The id goes in by hand because the Docker context has no `.git` directory, and `Common.csproj` would otherwise take it
-from `git describe`. The server reports it as its build (`0.1.1+` and the id), and a client with `sameBuildOnly` (the
+from `git describe`. The server reports it as its build (`0.1.2+` and the id), and a client with `sameBuildOnly` (the
 default) joins only a server whose build string equals its own. The id is the short hash of the commit the Workshop mod
 was built from, in the fork's development repository. This repository receives each release as one snapshot commit
 with another hash, so `git rev-parse` gives a build string that no released client accepts. Use the id in
@@ -79,7 +79,7 @@ Each release keeps its own tag, so an older release can be put back by running i
 | Setting | Value |
 | --- | --- |
 | Name | `rimworld-mp` |
-| Repository | `ghcr.io/cyberpotato54/multiplayer:0.1.1` |
+| Repository | `ghcr.io/cyberpotato54/multiplayer:0.1.2` |
 | Network | `bridge` |
 | Port | `30502` UDP to `30502` |
 | Path | `/data` to `/mnt/user/appdata/rimworld-mp` |
@@ -177,6 +177,10 @@ The container keeps everything under `/data`, which is `/mnt/user/appdata/rimwor
 | `modpin.bin.bad` | A `modpin.bin` the server could not read, kept for you to inspect. The server then has no mod reference until a verified login supplies one. A damaged `modpin.bin` beside a `modpin.build` that holds a hash is not set aside here: its hash differs, so it counts as another build (see "Updating to a new main"). A `modpin.bin` without `modpin.build` is not read at all and stays in place. |
 | `mailbox.toml` | The notes and mail of the friends, mode 600, outside `Saved/`. The server writes it. A rollback and a world reset leave it alone. See "Notes and mail". |
 | `mailbox.toml.bad` | A `mailbox.toml` the server could not parse or read, kept for you to inspect. The server then starts with no notes and no mail. |
+| `discord.toml` | The Discord user ids that friends asked to link with `/discord`, and whether you approved each, mode 600, outside `Saved/`. The server writes it. A rollback and a world reset leave it alone. See "Social and Discord". |
+| `social.toml` | The play dates, the board and the weekly chronicle (its counters and the last four chronicles), mode 600, outside `Saved/`, at most 64 KiB. The server writes it. A rollback and a world reset leave it alone. |
+| `status-message.toml` | The id of the Discord status message and of its webhook, mode 600, outside `Saved/`. It holds no token. |
+| `discord.toml.bad`, `social.toml.bad`, `status-message.toml.bad` | A file of the three above that the server could not parse or read, kept for you to inspect. The server then starts with no links, no play dates, no board and no chronicle, or posts a new status message. |
 | `modlist-planned.xml` | The planned mod list. You place it: a list exported from RimPy, the game's `ModsConfig.xml` or an `.rml` file from the Mods page. The server only reads it, at start, on `reload` and on `mods plan reload`, and `mods plan clear` deletes it. A file it refuses or cannot read leaves the planned list empty, and the log says why in a line that starts with `Mods:`. See "The planned list" in `docs/hosting.md`. |
 | `modlist-planned.ids` | The Workshop ids of the planned mods, one line per mod, each marked as supplied by an admin's game or not. The server writes it when a game that it asks reports its mods' ids, and drops the ids of mods that the list no longer names. A comment line in it marks the planned list that a pin matched, so the server stops offering that list after a later pin of another list, also across a restart. To offer the same list again, delete the line that starts with `# pinned` and run `mods plan reload`; the Workshop ids stay. `mods plan clear` deletes it. A file it cannot read stays as it is, and the server does not write it until a later read succeeds. |
 | `desyncs/` | One directory per desync incident with the opinions, the mismatch and the command log around it. The server writes it and keeps it inside the budget of `[evidence]`. See "Desync evidence". |
@@ -264,7 +268,7 @@ The second asks for that password without showing it, and prints the line that `
 `password`. Type the password (or paste it) at its prompt:
 
 ```bash
-docker run --rm -it ghcr.io/cyberpotato54/multiplayer:0.1.1 --server-password
+docker run --rm -it ghcr.io/cyberpotato54/multiplayer:0.1.2 --server-password
 ```
 
 The output is a line `passwordVerifier = "scram-sha256$..."`. A password of fewer than 12 characters, or a common one,
@@ -314,7 +318,7 @@ docker run -d --name rimworld-mp --restart unless-stopped --stop-timeout 10 \
   --memory 1g --memory-swap 1g --pids-limit 128 \
   -l net.unraid.docker.managed=dockerman -e TZ=<server-timezone> -e HOST_OS=Unraid \
   -e HOST_CONTAINERNAME=rimworld-mp -p 30502:30502/udp -v /mnt/user/appdata/rimworld-mp:/data \
-  ghcr.io/cyberpotato54/multiplayer:0.1.1
+  ghcr.io/cyberpotato54/multiplayer:0.1.2
 ```
 
 Replace `<server-timezone>` with the timezone the server uses. This command shows the value Unraid sets on its own
@@ -379,6 +383,14 @@ tunnel.
 3. The server logs `Bootstrap: wrote save.zip. Configuration complete; stopping server.` and exits. Docker restarts
    it because of `--restart unless-stopped`.
 
+**Starting from a single-player save.** The first-run window of the game has a second button, "Use an existing save",
+beside the create button. It lists your single-player saves (a red mark shows a save made with other mods than the active
+ones); "Use this save" loads one and takes it through the same steps as a new colony, ending in the same upload. The server
+checks the rules in the upload as before. A save made without multiplayer has one colony: it becomes the host colony, so the
+user who uploads it must be the host or an admin when the final server starts. Other players make their own colonies when they
+join (with multifaction on); you cannot give them colonies of the save. The server pins the mods that are active in the game
+that uploads, so start the game with the save's mods first if you want that list.
+
 ### The world rules come from settings.toml
 
 Three rules are fixed when a world is created and stay with it: async time, multifaction and time control. The server
@@ -433,6 +445,65 @@ last, so a seed that stops early leaves no `world.dat`, and the next start seeds
 Only then open the tunnel: forward UDP 30502 on the router to `<server-ip>`, or point a UDP tunnel at
 `<server-ip>:30502`. Then join through the public address from outside the LAN. If a join stalls at the download, test the same join on the LAN before suspecting
 anything but the tunnel.
+
+### Play-style presets
+
+`preset = "..."` in `settings.toml` fills in the keys you leave out, so one line sets up a whole play style. There are two
+presets.
+
+| Key | `coop` (Co-op night) | `dropin` (Drop-in world) |
+| --- | --- | --- |
+| `asyncTime` | `false` | `true` |
+| `multifaction` | `false` | `true` |
+| `timeControl` | `"EveryoneControls"` | `"EveryoneControls"` |
+| `pauseOnJoin` | `true` | `false` |
+| `[lag] waitSeconds` | `0` | `20` |
+| `[offline] holdMaps` | `false` | `true` |
+| `[offline] mapSpeed` | `"Everyone"` | `"Owners"` |
+
+Co-op night is one shared clock with everyone online at the same time. Drop-in world gives every player a colony on its own
+clock, and a player drops in when they like. The rows for `[lag]` and `[offline]` are the values that "Order to switch the
+rules on" gives.
+
+A key that the file sets is never changed by a preset. A file with `preset = "dropin"` and `[lag] waitSeconds = 0` keeps
+`waitSeconds = 0` and takes the rest from the preset. The server reads `preset` at the start and at every `reload`. An
+unknown name, a name in capitals and a value that is not text are refused like any other bad value
+(`settings.toml, preset: value not allowed`), so the server does not start on that file and a reload keeps the old
+settings. `asyncTime`, `multifaction` and `timeControl` matter only for a world that does not exist yet (see "The world
+rules come from settings.toml"); on a world that exists they change the server's checks only.
+
+The first-run window has a Play style row with three buttons: Custom, Co-op night and Drop-in world. A preset button copies
+the preset's flat values onto the two tabs, where you can still change them, and sends the preset's name. Custom changes no
+value. The server then writes `settings.toml` with `preset` and every flat key, so the values you saw in the window are
+the ones in the file, and the `[lag]` and `[offline]` keys come from the preset when the server reads it.
+
+A preset leaves out three things on purpose. It does not switch on accounts or touch `[identity]`: with accounts on, only an
+admin may connect while no world exists, and a new server has no admin, so follow "Accounts and admins" after the first
+upload. Hostility between players and visit links are rules of the game and not keys of `settings.toml`, so no preset sets
+them. `standaloneDesyncCheck` stays at `Log`; choose `Report` by hand after "Switching to Report".
+
+On a reload, a change of `preset` (or removing it) applies the table keys at once: `[lag]` and `[offline]` take their new
+values, and so does `pauseOnJoin`. `asyncTime`, `multifaction` and `timeControl` wait for a restart, and even then they change
+only the server's checks, never a world that exists. Removing `preset` therefore sends the table keys back to their
+defaults while the three world keys keep the values of the start until the restart.
+
+`status.json` holds the name as `server.preset` (an empty string when the file has none).
+
+```toml
+gameName = "Example Rim"
+preset = "dropin"
+[lag]
+waitSeconds = 0     # the file's own value beats the preset's 20
+```
+
+#### Going back to 0.1.1
+
+The 0.1.1 server ignores `preset`, so it runs with the plain defaults for every key the preset supplied and the file did
+not write. Before going back, write every key that the preset table above lists into `settings.toml` (the flat keys
+`asyncTime`, `multifaction`, `timeControl` and `pauseOnJoin`, and `[lag] waitSeconds`, `[offline] holdMaps` and
+`[offline] mapSpeed`). The file that the first-run window writes already holds the flat ones. A key you leave out reverts to
+its default without a message, and `pauseOnJoin` is not kept in the world, so it would change silently. A world's own
+rules (async time, multifaction, time control) are kept in the save and do not change.
 
 ## Changing the password
 
@@ -494,8 +565,8 @@ server password's life" below says when to change it.
    shows the set-up window, and the friend types the server password once and chooses a password, because a saved login
    holds a key and no text to fill in. A friend without a saved password picks `Set up my login` and types the server
    password too.
-5. `player list` shows who has set a password and who has not (`no password yet`). A new friend later needs a line in
-   the file or `player add` first.
+5. `player list` shows who has set a password and who has not (`no password yet`). A new friend later needs `player invite <name>` (see "Inviting a friend"), or a line in
+   the file or `player add` and the server password.
 6. When every friend has a password, set a new server password or set `hasPassword = false` (see "The server
    password's life").
 
@@ -518,8 +589,9 @@ that are not marked console only from the chat.
 
 | Command | What it does |
 | --- | --- |
-| `player list` | Lists the accounts: `no password yet`, `admin`, `online`, or `online without a login` for a player who joined before accounts were turned on. |
+| `player list` | Lists the accounts: `no password yet`, `invite until <time>`, `admin`, `online`, or `online without a login` for a player who joined before accounts were turned on. |
 | `player add <name>` | Lists a name. The friend then joins with the server password and chooses a password. |
+| `player invite <name> [hours]` | Lists the name if it is new and makes a one-time code for it, valid for `hours` (1 to 168, default 24). The reply shows the code once. Control channel only: `docker exec rimworld-mp mpctl player invite <name> [hours]`. `player invite <name> cancel` ends it and any admin may run it. |
 | `player remove <name>` | Deletes the entry and disconnects the player. Console only. |
 | `player reset <name>` | Removes the password, the device keys and the admin flag and disconnects the player. Console only. |
 | `player unlock <name>` | Ends a login lock for one name. `player unlock #server` ends the lock of first logins. `player unlock #server` and the unlock of an admin's name are console only. |
@@ -652,6 +724,52 @@ password that a player set in between is gone at the next reload: that player is
 and sets the password again. Every write by the server has a log line, so a log line that appeared while the editor was
 open tells you that the editor's text is older.
 
+## Inviting a friend
+
+`player invite <name> [hours]` replaces "set a fresh server password, send it, empty it". Run it on the host, so that the
+code reaches only your terminal:
+
+    docker exec rimworld-mp mpctl player invite Alice 24
+
+The reply shows a code of 26 capital letters and digits, once. It is made through the control channel only. The container
+console and the game chat refuse the command, because their replies would reach `docker logs` or a chat history. The code
+is not in the log, `status.json`, a webhook or any file; `invites.toml` in the data directory (mode 600) holds a verifier
+of it and the expiry. Send the code to the friend alone, by a channel you trust. The friend updates the mod, joins,
+chooses `Set up my login`, types the code as the server password, in capitals exactly as shown, and chooses a personal
+password. The code works once, ends after the hours you gave (24 by default, 168 at most), works for that name only and
+counts on the same login limits as a password (five wrong tries lock the name for a while). While an invite is live,
+the server password does not enrol that name; every other name still uses it. A friend who sees "wrong password" may have
+a code that ended or was replaced: run `player invite <name>` again, which makes a new code and voids the old one.
+
+What an invite does not protect against:
+
+- An invite is a bearer code until it is used. Whoever holds it first can enrol that name. Keep the hours short. If a
+  code leaks, run `player invite <name> cancel` (any admin may). `player list` shows `invite until <time>` for a name
+  with a live invite.
+- A stranger who guesses a name can tell that an invite is pending for it, because the login challenge for that name
+  differs. The stranger learns nothing about the code. Wrong guesses can keep that name locked for a while; run `player
+  unlock <name>` to end the lock.
+- A backup of `invites.toml` made while an invite was live holds its verifier. A person who reads that backup and also
+  recorded the friend's set-up can attack the friend's new password offline, the same exposure the server password has.
+  Keep backups private and tell friends to choose a strong password.
+- If the server cannot write `invites.toml` when you cancel an invite, the reply says that the cancel is in memory only.
+  A restart would bring the code back until the file can be written. The server tries again at once at the next invite
+  command and every 30 seconds. Fix the data folder and check `player list`.
+
+If the friend already set a password and it was not the friend, run `player reset <name>`, then invite again. An invite
+does not make an admin, and does not work for a name that has a password (reset it first) or a banned name. A ban, a
+reset and a removal also end the invite of that name. The server console cannot make an invite, because its output goes to
+the container's log; use the control channel. If `invites.toml` is invalid the server keeps running, invites are off and
+`player invite` says so; fix or remove the file.
+
+Going back to 0.1.1: a 0.1.1 server never opens `invites.toml`, so it ignores the file and a live invite stops working.
+The file stays in the data directory with its verifiers: keep it private, or delete it.
+
+A server without a server password can still enrol a friend by invite. After the invite is used, the name has a password
+and nobody can set it up again without a new invite (after `player reset`) or a server password. When an unused invite
+ends, the name stays listed without a password. On a server that has a server password, anyone who knows it can then set
+that name up, so remove the account (`player remove <name>`) or make a new invite.
+
 ## The server password's life
 
 Until a friend has set a password, anyone who holds the server password can set one for that friend's listed name. The
@@ -662,7 +780,7 @@ server password therefore has a cycle. The server shows no password again, so ev
    closes the server to new players. A new server password also clears the lock of first logins.
 2. [ ] Before each `player add` of a new friend, and before each reset (`player reset`, or the file route), set a fresh
    server password in `settings.toml` (with `hasPassword = true` and its `passwordVerifier` line), send SIGHUP and give
-   the new password to that friend alone. Then add or reset.
+   the new password to that friend alone. Then add or reset. For a new friend, `player invite` (see "Inviting a friend") does this without changing the server password.
 3. [ ] Your own first login, and your own set-up after a lost password, use a fresh server password or a closed tunnel.
 4. [ ] Grant admin only while the person is in the game and logged in to the account (`player list` shows `online`, not
    `online without a login`), and read the date of the password in the reply.
@@ -684,7 +802,7 @@ the log name the problem. Otherwise it applies the new values and logs the resul
 
 - Live keys apply at once: `maxPlayers`, `hasPassword`, `password`, `passwordVerifier`, `pauseOnJoin`, `pauseOnDesync`,
   `autoJoinPoint`, `standaloneDesyncCheck`, `allowUnsafeActions`, and every key of `[identity]`, `[join]`, `[history]`,
-  `[mods]`, `[evidence]`, `[lag]`, `[offline]`, `[webhook]`, `[shutdown]` and `[onboarding]`. A reload replaces the
+  `[mods]`, `[evidence]`, `[desync]`, `[lag]`, `[offline]`, `[webhook]`, `[shutdown]` and `[onboarding]`. A reload replaces the
   `[lag]` and `[offline]` settings as a whole, so `waitSeconds`, `holdMaps` and `mapSpeed` change without a restart.
 - `[join] message` is a list of at most 5 lines of at most 200 characters. A reload applies it to the next player who
   joins.
@@ -1080,6 +1198,14 @@ server" at their next join. A mod whose version Steam no longer has stays on "As
 version the server uses.": update your copy, re-pin, and the friend syncs again. Never hand another author's frozen
 mod to a friend. `mods.mismatch` events and the log line name the first differing def type.
 
+**Before you change the list: `mods diff`.** With a planned list in `modlist-planned.xml` (see above) and a pinned
+reference, `mods diff` (an admin, the console or the control channel) compares the two and prints the mods added and removed,
+whether the order changed and, for each removed mod that has an assembly, whether the newest stored world still names
+classes in that assembly's namespace (at least N places, in which maps). The verdict is `DO NOT SHIP`, `CHECK FIRST` or
+`NOTHING FOUND`. It cannot see def names: the server keeps the def types of the reference with a count and a hash only, so
+defs of the planned list and def names in the world are not compared. It never calls a list safe; test the new list on a copy
+of the world first. It writes nothing to `modpin.bin`; the lines are also in the log and in `audit/modsdiff.txt`.
+
 ## Moving to the hardened container
 
 A container built before 0.1.0 runs as root, so everything in `/mnt/user/appdata/rimworld-mp` belongs to root: the
@@ -1219,6 +1345,10 @@ container and restore `Saved/` from the backup again. Do not inspect the current
 `Saved.bad` once the world is confirmed good. Open the tunnel again only after that. Restore the whole `Saved/` and no
 file of an old `Saved/` stays beside it, because `Saved/factions.toml` belongs to its world and a file from another
 world gives colonies to the wrong players.
+
+A backup made from `exports/` (see "Exporting a generation") needs no stop. Restoring one is the same steps with the
+files of the archive: `tar -xzf <id>.tar.gz` in an empty folder, copy `<id>/*` into `history/<id>/` and the `data/`
+files into the data folder, then stop the container before you copy.
 
 Keep `server-secret.bin` with the backup. A server that starts without it makes a new one, and the challenge of a name
 then differs from what a person who watched the server earlier saw. A `players.toml` in a backup from before v0.1.1
@@ -1478,7 +1608,7 @@ the protocol number differs, so the server image and every client update togethe
 
 A new colony reaches the server's world only through a join point. When a player creates a colony, their game asks the
 server for one with its own reason (`Created`, since protocol 5708). The server accepts it within 120 seconds of that
-player's own move into the new colony, once per account in that time. Neither `saveRequestMinSeconds` nor the 30
+player's own move into the new colony, and once per account every 5 minutes. Neither `saveRequestMinSeconds` nor the 30
 seconds after a written join point apply to it. The join points of all accounts' new colonies start at least 30
 seconds apart, and one that has to wait is tried again each second until its 120 seconds are over. Its timing line
 names the cause `colony created`.
@@ -1488,12 +1618,49 @@ A request the server does not take leaves one log line,
 
 - `this colony already asked`: a repeated request for a colony that has its join point. The player is not told.
 - `no new colony of this player in the last 120 seconds`: the player did not just move into a new colony.
-- `this account already asked <n> seconds ago (at most one colony join point every 120 seconds)`.
+- `this account already asked <n> seconds ago (at most one colony join point every 300 seconds)`.
 - `no join point could start within 120 seconds`: for example, other join points kept running.
 
 In the last three cases the player reads `The server has not saved your new colony yet. Use Save in the Escape menu.`
 A creator whose game is still catching up when the colony is made cannot send the request and reads the same text.
 A Save from the Escape menu then asks for an ordinary join point, under the `saveRequestMinSeconds` rule above.
+
+The server also checks the faction a player moves into. It does not know the world's list of factions, so a colony made a
+moment ago is a number it has not seen. It accepts an unknown number up to 100000 above the highest colony it knows, and
+refuses a higher one with `The server does not know that colony. If you just created it, use Save in the Escape menu and
+tell an admin.` A refusal leaves one log line, `Refused: <name> tried to move <name> into faction <n>, which the server does
+not know and which is far above the ones it knows.`, at most ten a minute. Search the log for `tried to move`, because
+`Refused:` also starts the lines of colony refusals of another kind. No setting changes the bound. If an honest creation is
+ever refused by it, tell the maintainer. A negative number is refused silently, in a hosted game too.
+
+With `factions = "Off"` the server accepts any unknown number inside the bound, because in that mode anyone may enter any
+colony. With `Remember` or `Owned`, a forged number inside the bound costs the account one of its claims.
+
+A player who creates a second colony within 5 minutes of the first is moved into it, but the server does not make the join
+point for it. The player is told to press Save. Until a join point is stored, by that Save or by the next autosave, a server
+stop would lose the new colony's map.
+
+### World audit
+
+`world audit [top N]` (console, control channel or an admin in chat) shows what makes the world big. A world past the 32 MiB
+that one packet can carry cannot be sent to a joining player, and `world.size` only says how close it is. The command
+answers at once (`World audit started. It is written to audit/last.txt in the data folder.`) and works on one thread of
+low priority, within 60 seconds. The owner's host tool can ask the live server for it, wait for a newer `audit/last.json`
+and print `audit/last.txt`.
+
+The report gives the exact compressed sizes by part (world save, session, maps), by map and by colony, and an estimate of
+the largest kinds (filth, plants, corpses, items, pawns, map layers, sections of the world save) from the uncompressed text,
+each with one line of advice. A colony's size is its maps plus an even share of the world and session saves. A map that
+cannot be read as XML keeps its exact size and loses its shares; a world past the caps (512 MiB inflated per array, 60
+seconds) fails with `the world is too large to audit` and still prints the exact sizes. `audit/` holds `last.txt` and
+`last.json` (`time`, `tick`, `bytes`, `capBytes`, `percent`, `result`, `reason`), mode 600 in a folder of mode 700.
+
+When the world size crosses the 75 or the 90 percent step, the server starts one audit by itself (not at 50 percent, and
+not while one runs) and raises `world.audit` when it ends. It is not in the default webhook events: add it with
+`eventsAdd = ["world.audit"]` under `[webhook]`.
+
+Going back to 0.1.1: a 0.1.1 server never opens `audit/`; the folder is harmless. `eventsAdd` is itself a 0.1.2 key, so
+remove it before going back.
 
 ## Rolling back the world
 
@@ -1501,9 +1668,10 @@ With `[history] enabled = true` (the default) the server keeps a bounded set of 
 join points, one per hour, one per day and the restore points, inside `maxTotalMiB` and with `minFreeMiB` left free on
 the volume. These commands show and use them:
 
-- `saves` lists the generations: number, time, tick, size, kind and tiers (`R` recent, `H` hourly, `D` daily, `P`
-  restore point).
-- `rollback <n>` says what rolling back to generation `<n>` does. `rollback <n> confirm` does it.
+- `saves` lists the generations: number, time, tick, size, kind, tiers (`R` recent, `H` hourly, `D` daily, `P`
+  restore point, `K` checkpoint, `A` kept by the server) and, for a checkpoint or a keep, its label in brackets.
+- `rollback <n>` says what rolling back to generation `<n>` does. `rollback <n> confirm` does it. `<n>` is a number, an
+  id or a label (see "Checkpoints").
 
 Run them from the console, from the control channel (`docker exec rimworld-mp mpctl saves`, see "Giving the server a
 command") or, with accounts on (see "Accounts and admins"), as an admin in chat (`rollbackFromChat`, default `true`). A
@@ -1511,7 +1679,8 @@ confirmed rollback writes `restore.request` and stops the server. Docker starts 
 and the start keeps the state it replaces as a restore point (`P` in `saves`), copies the chosen generation into
 `Saved/` and loads it. Rolling back to that restore point undoes the rollback. The start logs `Rollback: kept the
 replaced state as generation <id> (prerestore, tick <t>).` and `Rollback: applied generation <id>. The world is at tick
-<t>.` The first line is left out when the rollback kept no restore point: `Saved/` already equalled a stored
+<t>, <d> game days <h> hours before the state it replaced.` (the plain `The world is at tick <t>.` when the restore point is
+unknown, and `after the state it replaced` when the rollback moves the world forward). The first line is left out when the rollback kept no restore point: `Saved/` already equalled a stored
 generation, so no copy was needed; `Saved/` was unfinished, which the line `Rollback: Saved/ was unfinished, so it is
 not kept as a restore point.` says earlier in the same start; or `Saved/` had no `world.dat`. A start that finishes a
 rollback that a stopped start began logs the same lines once: the marker `Saved/joinpoint.incomplete` names the
@@ -1575,6 +1744,99 @@ The `[history]` keys, with their defaults:
   checks".
 - `autosaveMinutes` (0, range 0 to 120): the server's autosave, a join point every this many minutes of the shared
   clock; 0 turns it off. See "The server's autosave".
+
+**The preview.** `rollback <n>` without `confirm`, or `rollback <n> --preview` (never with `confirm`), changes nothing and
+prints, after the generation and the ticks it discards or adds: how far back the save is (`Back to the save of {utc}, {d}
+game days and {h} hours of play before now ({r} hours of real time).`), one line for each colony that owns a map (`loses`,
+`moves forward`, `no change` or `cannot be read`; with async time off, one line says the colonies share the clock), the
+players who joined since that save (at most four names; a line says when the journal does not reach back that far), and
+the fixed line `Accounts, notes and mail are not rolled back.` The clocks come from the map files of the stored generation
+and the maps in memory, within 5 seconds. A map that cannot be read prints `cannot be read` and the other lines still come.
+
+**The announcements.** On `confirm` the players get `[Server] rolling back to the save of {utc}, asked by {name}. The
+world goes back {d} game days {h} hours. The server restarts now.` (`moves forward` for a newer generation), and the event
+`rollback.requested` carries `lostTicks`. After the restart `rollback.applied` carries it too. A player who was away sees,
+in the `[Back]` line when they return, `the world was rolled back once (3 game days 4 hours of play went back)`.
+
+### Checkpoints
+
+`checkpoint <label>` makes a join point with a name. Run it from the console, from the control channel or, as an admin,
+in chat. A label is 1 to 24 characters: a letter first, then letters, digits, `_` and `-`. Capital letters become small
+ones. The words `latest`, `list`, `remove`, `confirm` and `none` are not allowed, and a label that a stored generation
+already uses is refused.
+
+A checkpoint is an ordinary join point with a name, so every player's game takes part exactly as for `joinpoint`. The
+server answers `Checkpoint "<label>" started.` and, when the issuer's upload has been written, tells the chat
+`Server: checkpoint "<label>" saved as generation <n>.`
+
+The five newest labelled generations get the tier letter `K` in `saves`. Pruning keeps them beyond the other tiers. They
+still count inside `maxTotalMiB` and `minFreeMiB`: when the budget is full the join point is stored in `Saved/` and not
+kept as a generation, and the chat line says `was not kept as a generation` with the reason. A sixth label ends the
+oldest checkpoint's protection, and it then ages out like any other generation.
+
+`saves` shows the label after the tiers, and `rollback <label>` takes the newest generation with that label. A label is
+only a name for these two commands. `restore.request` and `MP_RESTORE` take an id or a number.
+
+```
+checkpoint before-raid
+saves
+rollback before-raid
+rollback before-raid confirm
+```
+
+Going back to 0.1.1: the older server reads and ignores the `label` line in `generation.toml`, shows no name and has no
+`K` tier. A checkpoint is only protected by the 0.1.2 server. After going back to 0.1.1, a checkpoint ages out like any
+other generation, and `rollback` takes a number or an id.
+
+**Keeps.** `checkpoint latest <label>` names the newest stored generation as a checkpoint without a join point, so
+nobody waits (`Generation 142 is now the checkpoint "<label>".`). The server names generations by itself, with the labels
+`auto-heal` (before a heal, the newest generation older than the first difference), `auto-pin` (before a mod re-pin
+replaces the reference) and `auto-upgrade` (before an image upgrade stops the server). These labels are taken by server code:
+a player cannot take one, and `checkpoint <label>` never makes a join point with one. Each label sits on one generation, so
+at most three generations are kept this way, with tier `A` in `saves` (`A auto-kept`) and the name in brackets. They count in
+`maxTotalMiB` and `minFreeMiB` like any generation; on a small volume a keep can make the next join point "not kept as a
+generation". `auto-heal` stays where it is while it is younger than `stormMinutes`, so the world from before a storm does
+not move onto a newer, possibly bad generation. Each keep raises `rollback.kept`. `rollback auto-heal` and `saves export
+auto-heal` find a keep by its name.
+
+The names are stored in `history/keeps.toml` next to the generations (their manifests are not rewritten). A file that
+cannot be read is moved to `keeps.toml.bad` (then `.bad2` to `.bad5`) and logged; until a new keep is made the generations it
+named have no tier.
+
+Going back to 0.1.1: a 0.1.1 server ignores `keeps.toml` and has no tier `A`; the kept generations age out like any other.
+
+### Exporting a generation
+
+`saves export [n|latest|label]` writes an archive of one stored generation, with the settings and the accounts that
+belong to it, into `exports/` in the data folder. It takes a number, an id, a label or `latest` (the default). Run it
+from the console or from the control channel. It does not run from chat, because the archive holds the server secret and
+the accounts.
+
+```
+docker exec rimworld-mp mpctl saves export latest
+```
+
+The server answers `Export of generation <n> started.` and, when the archive is written, `Export of generation <n>
+written: exports/<id>.tar.gz (<size> MiB).` The work runs on its own thread, so the game does not wait for it, and a
+second export while one runs is refused. The server holds the generation until the archive is written, so pruning cannot
+delete it during the export.
+
+The archive `<id>.tar.gz` holds:
+
+- `<id>/generation.toml` and `<id>/` with each file of the generation (the world, the session and the maps).
+- `data/settings.toml`, `data/players.toml`, `data/mailbox.toml`, `data/journal.toml`, `data/modpin.bin`,
+  `data/modpin.build`, `data/modlist-planned.*` and `data/server-secret.bin`, each only when the file exists.
+
+**The archive holds secrets** (the login verifiers and the server secret). It is created with mode 600 in a folder of
+mode 700, and the server never sends it anywhere or prints its content. Do not put it anywhere shared.
+
+The export needs room: it is refused unless the free space of the data volume, minus the size of the generation and the
+small files, stays at or above `minFreeMiB` (see "Rolling back the world"). `maxTotalMiB` does not count `exports/`. The
+server keeps the three newest archives and deletes the older ones. `exports/last.json` holds `time`, `id`, `tick`,
+`bytes` and `result` (`ok` or `fail`) of the last export, for a backup job to read. A backup job can copy `exports/`
+while the container runs.
+
+Going back to 0.1.1: the older server never opens `exports/`, and `saves export` is not a command there.
 
 ## Reading the log after a crash
 
@@ -1727,7 +1989,7 @@ goes on without it. The server also refuses a socket directory or a socket path 
 block for an admin and the console:
 
 ```
-Build 0.1.1+abc1234, protocol 5710. Up 2 h 14 min.
+Build 0.1.2+abc1234, protocol 5711. Up 2 h 14 min.
 Last join point: 12 min ago.
 Pin: pinned by Dylan on 2026-11-18 12:00 UTC.
 Planned list: none.
@@ -1768,6 +2030,21 @@ docker inspect -f '{{.State.Health.Status}}' rimworld-mp
 `unhealthy` with a running server means that the control channel is not listening. Look in `docker logs rimworld-mp` for
 the line `Control channel not started:`, which names the cause.
 
+#### The pre-login status answer
+
+A stranger who reaches the port can ask a standalone server for a short answer before logging in: LiteNetLib unconnected messages,
+no connection and no login. The request is 48 bytes and the answer at most 40 (37 on the wire), always smaller than the request, so
+the server cannot be used to flood a forged address. The answer holds the state (`up`, or `starting`; a server in bootstrap mode
+or with no world yet reads as starting), the build and protocol, and at the level `counts` the number of players. It never holds a
+name of a player, a colony, a server or a game, the mod list, the date or size of the world, an admin flag or the login mode.
+`[social] statusReveal` sets what it tells: `"counts"` (the default), `"state"` (no count) or `"off"` (no answer at all). The server
+answers a request of the exact form only, at most three at once and then one per 2 seconds for each address, and at most 80 at
+once and then 40 a second over all addresses; anything else is dropped without an answer or a log line of its own. Once a minute the
+log says how many requests were dropped, as a number and never with an address. A hosted game, the arbiter and a stopping server
+never answer. A 0.1.1 server drops the request, so a client reads silence as "No answer". Behind a UDP tunnel the friends may all
+arrive from the tunnel's address and share its limit of three at once and one per 2 seconds; the game asks at most every 30
+seconds, which is enough for a handful of players.
+
 ### Notifications
 
 Put a Discord webhook URL in `settings.toml`:
@@ -1779,12 +2056,18 @@ format = "discord"
 ```
 
 `format` is `json` (the default) or `discord`. Without `events` the server sends `server.*`, `player.joined`,
-`player.left`, `joinpoint.failed`, `desync.*`, `shutdown.*`, `rollback.*`, `note.posted` (a note a player left, see
-"Notes and mail"), `commandlog.failed`, `commandlog.recovered`, `joinpoint.stuck`, `world.size` and `mods.planned`
-(a new verified planned mod list is ready, see `docs/hosting.md`, "Mods"). To add a kind,
-write the whole list, for example `events = ["server.*", "player.joined", "player.left", "command.run"]`. An empty
-list sends nothing. Apply the change with `docker exec rimworld-mp mpctl reload` (see "Reloading settings") or a
-restart. A `settings.toml` that has its own `events` list gets the five newest kinds only when you write them in.
+`player.left`, `joinpoint.failed`, `desync.*`, `shutdown.*`, `rollback.requested`, `rollback.applied`, `rollback.refused`, `note.posted` (a note a player left, see
+"Notes and mail"), `commandlog.failed`, `commandlog.recovered`, `joinpoint.stuck`, `world.size`, `mods.planned`
+(a new verified planned mod list is ready, see `docs/hosting.md`, "Mods"), `knock.sent` and `plan.*` (a friend knocked, a play
+date was made, cancelled or is about to start; see "Social and Discord"). To add a kind, put it in `eventsAdd`, for
+example `eventsAdd = ["map.*"]`. To drop a default entry, put it in `eventsRemove`, for example
+`eventsRemove = ["player.left"]`; the entry must match a whole entry of the list (`server.*` is one entry, and
+`eventsRemove = ["server.started"]` changes nothing). The list is built from `events` when the file has it, else from
+the defaults, then `eventsAdd`, then `eventsRemove`, so an entry in both is removed. `events` still replaces the
+defaults, and an empty `events` list with no `eventsAdd` sends nothing. A `settings.toml` that has its own `events` list
+gets the newest default kinds only when you write them in; one without it gets them by itself. `mpctl webhook status`
+prints the resulting list on its second line. Apply a change with `docker exec rimworld-mp mpctl reload` (see
+"Reloading settings") or a restart.
 
 `server.*` covers `server.started` and `server.ready`. `server.started` names the build and, while friends would be
 refused, adds `Friends can join after an admin's first join.` `server.ready` is raised once per run, the first
@@ -1816,12 +2099,8 @@ The lag and colony rules add seven event kinds: `faction.offline` (a colony's ma
 member of a held colony is playing again), `map.claimed` (a map was claimed or assigned), `map.disputed` (two colonies
 claim one map), `lag.waiting` (the clock waits for a slow player), `lag.skipped` (the server stopped waiting for a
 player) and `lag.caught_up` (the server waits for that player again). None of them is in the default list. A dispute is
-posted only if `events` holds `map.*`, `map.disputed` or `*`. Because `events` replaces the default list, build the
-example from the whole default list and add `map.*`:
-`events = ["server.*", "player.joined", "player.left", "joinpoint.failed", "desync.*", "shutdown.*", "rollback.*",
-"note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size", "mods.planned",
-"map.*"]`. Add
-`faction.*` and `lag.*` the same way to have the other kinds posted.
+posted only if the list holds `map.*`, `map.disputed` or `*`. Add `map.*`, `faction.*` and `lag.*` with
+`eventsAdd = ["map.*", "faction.*", "lag.*"]`.
 
 `mpctl webhook test` queues one test message (once per 30 seconds), and `mpctl webhook status` shows the host, the queue
 and the last result. The URL is a secret. The log, `status.json` and the replies show its host only. The URL must use
@@ -1831,6 +2110,43 @@ While the server runs, a message the full queue pushes out counts as dropped in 
 budget runs out, and a message put back after the stop began, are dropped too, and nothing shows them: the last
 `status.json` is written before the sender stops, and `mpctl` cannot reach a stopped server. Only the channel shows
 them, as messages that never arrived; `server.stopping` is sent first.
+
+#### Going back to 0.1.1
+
+The 0.1.1 image does not know `eventsAdd` and `eventsRemove` and refuses a `settings.toml` that has them. Delete both
+lines before going back.
+
+#### What the clients read from a notification
+
+The chat window of every client has two tabs. The Chat tab lists the lines that start with a player's name and `: `. The Server
+tab lists every other line, in order: the lines with the `[Server] ` prefix, `[Back] `, `[Note, ` and `[Mail, `, the lag
+and heal lines, the social prefixes and anything without a known prefix. The Server tab keeps its own 200 lines, so a
+flood of server lines never pushes player chat out. The Server tab label counts the unread lines and the chat button
+shows a `!` for them. A new prefix is one more constant in `ChatPrefixes`, and the contract tests fail when a server text
+no longer matches its prefix list.
+
+#### New social events
+
+`knock.sent` and the family `plan.*` (`plan.created`, `plan.reminder`, `plan.cancelled`) are in the default list: they fire only
+when a friend uses `/knock` or `/plan`. These are not in the default list and you add them with `eventsAdd`:
+`distress.called` (a colony is under attack; data `colony` and `kind`), `chronicle.weekly` (the weekly chronicle, without the
+`[Chronicle]` prefix) and `board.posted` (a line was posted on the board). The text of `knock.sent`, `plan.*` and `board.posted`
+holds the cleaned text a player wrote, as `note.posted` does. A Discord ping is made from an account key that the event
+carries, never from an id in its text or data: only the Discord format of the webhook turns it into `<@id>`, with
+`allowed_mentions` set so that nobody else is pinged, and the JSON format never holds an id.
+
+#### New owner-safety events
+
+These kinds are inside the default patterns (`desync.*`, and the rollback kinds `rollback.requested`, `rollback.applied` and
+`rollback.refused`) except `rollback.kept` and `world.audit`, which you add with `eventsAdd`:
+
+- `rollback.kept`: a generation was named (`generation`, `label`, `tick`, `why` = `heal`, `pin` or `upgrade`). It is not in the
+  default list, because an automatic heal keeps a generation before every reload and would ping Discord each time. Add it with
+  `eventsAdd = ["rollback.kept"]` if you want the line.
+- `desync.storm`: the heal-storm breaker tripped (`reason`, `reloads`, `windowMinutes`, `pauseMinutes`, `reference`).
+- `rollback.requested` and `rollback.applied` carry `lostTicks` now.
+- `world.audit`: an audit that the 75 or 90 percent step started has finished (`percent`, `top1`, `top2`, `top3`, `bytes`).
+  Add it with `eventsAdd = ["world.audit"]`.
 
 ### Planned stops
 
@@ -1861,6 +2177,20 @@ After the log line `Shutdown: not stopping, the last join point could not be wri
 the server keeps running. Use `mpctl stop` or `docker stop` then: both retry the join point write and save the command
 log when the retry succeeds. When it fails, the stop logs `Did not save the command log (stop)` and leaves the log
 unsaved (see "What a stop loses").
+
+#### What the clients read from a planned stop
+
+Every client reads the shutdown lines of `mpctl shutdown` from the chat and shows a bar under the top row with a
+countdown: `Server restarts in 4 minutes. Save and stay, or leave safely.` The texts it reads are the server's
+own: `The server goes down in 5 minutes.` (with ` Reason: ...` when you gave one), `The shutdown was cancelled`
+(both forms), `The server is going down now.`, `The server is about to be stopped from outside.` and `The
+announced stop did not happen.` Each new line corrects the countdown. The bar clears on a cancel, on a disconnect,
+and 120 seconds after a countdown whose end passed with no later line. The warn mode shows its last line for the
+900 seconds the server waits. Do not reword these texts: a test runs the real countdown and feeds each line it
+announces to the client's reader, so a reworded text fails the build. A click on the bar opens the Server tab.
+
+This stream adds no settings key and no wire change, so a 0.1.1 server and a 0.1.2 server need no change when you
+go back.
 
 ### Autostart after a reboot
 
@@ -1921,8 +2251,20 @@ file. Build the client for it with `MP_GIT_HASH` set and `-p:ContinuousIntegrati
 Workshop" says. A build without that flag can keep the checkout's path in the pdbs, and `tools/workshop-release.sh`
 then refuses the package. The zip must hold `Assemblies/MultiplayerLoader.dll`. The script refuses a Debug build,
 refuses assemblies that were not built with the commit's hash and works from any directory inside the repository. To a friend you send the
-address, the name and the server password. The friend
+invite line, or the address, the name and the server password. The friend
 sets a personal password at the first login with `Set up my login`, as `docs/joining.md` says.
+
+**The invite line.** Set `publicAddress` under `[onboarding]` in `settings.toml` to the address your friends use (a host
+name or an IP, with a port when it is not the one in `directAddress`) and send SIGHUP. Any player then presses `Copy
+invite` in the chat window, or types `/invite`, and gets one line such as `rwmp1:...`. A friend opens `Direct`, presses
+`Paste invite`, reads the address the game shows and presses `Join`. The line holds the address, the port, the server's
+build and the fork's Workshop item, so a game on an older build is offered `Update now` before it joins. The line holds no
+password and no code and grants nothing: it only saves typing. The server never works out its own public address; with
+`publicAddress` empty, `/invite` says so. The key holds no secret. The value is a host name, an IPv4 address or an IPv6 address in square brackets, with an
+optional port; a name whose last part is a number is refused.
+
+Going back to 0.1.1: a 0.1.1 server reads the `[onboarding]` table and does not know `publicAddress`, so it refuses a
+`settings.toml` that has the key. Delete the line before going back.
 
 ### Releasing on the Workshop
 
@@ -1933,7 +2275,8 @@ set and `-p:ContinuousIntegrationBuild=true`, package it with `tools/package-mod
 package. It checks the package (layout, build string, no harness file, no local path or private address, a gitleaks
 scan) and prints the steamcmd command without uploading anything.
 
-The server image of the same build follows each upload, so the server and the players' Steam copies move together.
+The server image of the same build moves first and the Workshop upload follows within minutes, so the server and the
+players' Steam copies do not stay apart.
 After a server update with `[mods] pin = "On"`, an admin joins first, so the server pins the mod list on the new build
 (see "Updating to a new main"). Until then every other player is refused with `The server runs a new build of the mod
 and waits for an admin to join once. Try again in a few minutes.`
@@ -1962,6 +2305,7 @@ about them enters the game's saved state, and a friend needs no setting.
 | `/notes remove <n>` | Removes note n. The note's author, an admin and the console may. |
 | `/notes clear` | Removes every note. Admins and the console. |
 | `/notes off`, `/notes on` | Admins and the console. While the notes are off, every command except `/notes on` says so, nothing is delivered or recorded, and the file stays as it is. The switch is kept in `mailbox.toml` and survives a restart. It is no `settings.toml` key, so an older build still starts with the same settings file. |
+| `/seen` | Lists each account with its last visit, online accounts first, at most 20 rows. Everyone may use it. See "Welcome back and /seen". |
 | `/mail <name> <text>` | Leaves mail for one account. A player who is online reads it at once; any other account at its next join. |
 | `/mail` | Shows up to 10 of your mails, the unread ones first and oldest first, then the read ones newest first, and marks them read. |
 
@@ -2005,6 +2349,93 @@ the default list. Mail text never enters an event, the log or `status.json`.
 
 A new build with the notes module needs the matching client zip like any server change, because `sameBuildOnly`
 compares build strings.
+
+#### Social commands and limits
+
+| Command | Who | What it does and its limits |
+| --- | --- | --- |
+| `/knock <name> [text]` | everyone | Asks a friend to play (text at most 100 characters). Online friend: a chat line. Offline friend with an approved link and `knock.sent` going to a Discord webhook: a ping. Otherwise mail (the mail limits apply). Limits, all per account and not per address, so friends behind one tunnel do not share them: one per friend in 30 minutes, six an hour per player, four an hour to one friend from everyone. |
+| `/discord <id>` | everyone | Asks to link a Discord user id (17 to 20 digits). Waits for you. An id linked or pending on another account is refused like a wrong id. At most 64 requests wait. |
+| `discord approve <account>`, `discord refuse <account>`, `discord list` | the console and `mpctl` only | Approve, remove or list the links. A player or an admin who types these words gets the reply for a wrong id. |
+| `/plan`, `/plan <when> [note]`, `/plan cancel [n]`, `/in [n]`, `/out [n]` | everyone | Play dates, always UTC. Limits are per account, not per address. Five open in all, two per account, three made and three cancelled an hour per account, up to 14 days ahead, note at most 60 characters, 64 answers each. A play date goes six hours after its start. |
+| `/need <text>`, `/spare <text>`, `/board`, `/board remove <n>`, `/board done <n>` | everyone | The board. Text at most 60 characters, three open lines per account, 40 on the board, 14 days (a filled line one day), six posts in 10 minutes shared with `/note` and `/mail`. |
+| `/distress` | everyone | Asks the friends for help. One announced call per colony in 5 minutes, three per colony and eight in the world an hour. |
+| `/chronicle` | everyone | The last weekly chronicle and the week so far. |
+
+None of these raises `command.run`, also not for an admin. Every player text goes through one cleaner (control and zero-width
+characters out, spaces collapsed, angle brackets and the colour tags of RimWorld defanged) before it is stored or relayed, and
+again where it is shown.
+
+### Welcome back and /seen
+
+A player who comes back after at least 10 minutes away reads up to three chat lines after the notes and the mail:
+
+```
+[Back] Last visit 2 days ago.
+[Back] Played since: Ben, Cid and 2 more.
+[Back] Since then: the server moved to build 0.1.2+abc1234; the world was rolled back once; the mod list changed.
+```
+
+The first line comes only when one of the others does. The names line lists up to four other accounts in the order
+of their first join, without the reader's own name; the third line has only the parts that happened. A new account
+reads none of them, and `/notes off` stops them.
+
+The server keeps these facts in `journal.toml` in the data directory, outside `Saved/`, so a rollback does not rewind
+it. It records a join (the name), a start (the build), a rollback that the server applied at a start and a mod pin. It does not record how long
+a session lasted. A rollback is recorded when the server applies it at the next start, whether it was asked for with the
+`rollback` command or with `MP_RESTORE`; a refused or failed rollback is not recorded. The journal holds at most 200 entries and 30 days, the file stays under 64 KiB, and it is written with mode 600
+like `mailbox.toml`. It keeps recording while the notes are off. A file that does not parse is kept as
+`journal.toml.bad` and the journal starts empty. A data folder of 0.1.1 has no journal and starts as before. The 0.1.1
+image never opens the file.
+
+`/seen` lists every account as `- Ben: 3 days ago (2026-11-15 12:00 UTC)`, or `- Ben: online now`, online accounts
+first and then the newest visit first. It shows 20 rows and says how many more are not shown. A "last visit" is the
+time of the last leave. With the notes off, `/seen` says so. The list holds every account that has joined at least once, also an account that was banned later, and
+it shows only names and last-visit times.
+
+### Social and Discord
+
+`[social]` in `settings.toml` has four keys, all in `deploy/settings.example.toml` with their defaults:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `statusReveal` | `"counts"` | What a stranger at the port learns before logging in: `"counts"` (state, build and how many players are in), `"state"` (state and build) or `"off"` (no answer). See "The pre-login status answer". |
+| `statusMessage` | `false` | With `true`, a `[webhook]` with `format = "discord"` and a url, the server posts one Discord message and edits it in place. |
+| `chronicleDay` | `"sun"` | `mon` to `sun`: the day of the weekly chronicle. |
+| `chronicleHourUtc` | `18` | 0 to 23, always UTC. |
+
+A 0.1.1 server refuses a file that has a `[social]` table. Delete the table before going back. The new files are ignored by a
+0.1.1 server and nothing breaks.
+
+**The status message.** It reads `**name**: up since ..., Build ...`, who is online with the colony of each, and when it was
+updated. The server edits it at most once a minute and only when the text changed, so a quiet server edits nothing. If someone
+deletes the message, the server posts a new one, at most five new messages an hour (the result then reads `capped` in
+`mpctl webhook status`). When you turn the message off, or the url goes to another webhook, the old message gets one last edit that
+says it is no longer updated. At a stop it is edited once to `stopped at ...`. The url, the token and the message id are never in a
+log line or in `status.json`; `mpctl webhook status` and `status.json` show the last result as `ok` or the kind of failure.
+
+**Discord ids and the approval step.** A webhook cannot read Discord, so the server cannot check that a player owns the id they
+typed. A player's `/discord <id>` therefore waits, and nothing pings the id until you approve it. Run
+`docker exec rimworld-mp mpctl discord list` to see who asked (account, id and whether it is approved), then
+`docker exec rimworld-mp mpctl discord approve <account>` for a friend you know, or `... discord refuse <account>` to remove a request or
+a link. Approve an id only when you trust that the friend owns it. Notes for the owner:
+
+- The output of `discord list` shows ids, and the output of `mpctl` commands can land in the Docker logs of the host that ran
+  them. Run it where that is acceptable, and clear it from your terminal history if it matters.
+- A request holds its id as pending until you refuse it, so one account can sit on an id (and keep another account from linking it)
+  until you act. `discord list` shows the pending requests so you can clear them.
+- A play date reminder pings at most the first ten friends who answered in and have an approved link.
+- A `discord.toml` from before the approval step loads every link as pending.
+
+The ids are kept in `discord.toml`, mode 600, outside `Saved/`, at most 256. They are never in an event, a log line, `status.json`,
+the journal, chat, mail or the JSON webhook body. The one place an id leaves the server is the content of the Discord message of a
+knock or a reminder (`<@id>`), which goes to Discord itself with `allowed_mentions` limited to those ids.
+
+**The weekly chronicle.** At `chronicleDay` and `chronicleHourUtc` the server writes the week to the players online as `[Chronicle]`
+lines and raises `chronicle.weekly`. A server that was down at that hour writes it once at its next start in the same week; a
+server started on a new data directory writes none for the week that is running. The counters of a week sit in `social.toml` and
+survive a restart. Its counts of threats and fallen colonists are what the players' games report, and joins and board lines can be
+pushed by a player at the rate limit, so the chronicle is a friendly summary and not a record.
 
 ## Lag and colonies on their own clocks
 
@@ -2113,7 +2544,7 @@ offline assign <mapId> <player or factionId>
 An assigned map cannot be disputed. A map that a member only claims can be: any member of any colony can claim a map by
 its id, and a disputed map is never held, so a false claim makes that map follow the usual rules (everyone may change
 its speed) until you run `offline assign`. The server announces each dispute with the claimer's name and logs it, and
-it raises `map.disputed`. That event is not in the default webhook list. Add `map.*` to `events` under `[webhook]` if
+it raises `map.disputed`. That event is not in the default webhook list. Add `map.*` to `eventsAdd` under `[webhook]` if
 you want disputes posted (see "Notifications").
 
 An assigned map is also closed to other colonies while its colony is held. The server refuses the orders and
@@ -2200,12 +2631,23 @@ Timer value, linked or not, so the lowest command of the wait wins and the playe
 
 Each change is a `reload` away.
 
+### Handed quests and gift pods
+
+A quest that a colony gives to another keeps its remaining time. The game moves the offer to the clock of the recipient's
+map, so it counts down while that map runs and waits while that map is held (an offline colony whose map is held under
+`holdMaps`). A recipient that stays away does not lose the offer sooner than it would have. The give runs on every PC as one
+synced command and needs no server setting. The saved world gains small lists for it and for the claims of "my pawns"
+(`questHandOffs`, `pawnClaimIds`, `pawnClaims` and `pawnClaimFactions`); a server that goes back to 0.1.1 ignores them.
+
+A gift by pod lands in the world tick of the recipient's map and makes its letter there. Pods in flight when the server saves
+keep their note. Going back to 0.1.1 with pods in flight: land them first, or they take the game's default landing.
+
 ## Desync checks
 
 `standaloneDesyncCheck` in `settings.toml` has three values, written in any letter case (`log` works) and refused at
 start with a message naming the key if misspelled. `Off` ignores the clients' sync opinions. `Log` (the default)
 compares them on the server and writes lines to the log. `Report` tells players about a desync, see "Switching to
-Report" below. `Log` changes nothing for players: nothing is sent to them and nothing is paused.
+Report" below. `Log` changes nothing for players: nothing is sent to them and nothing is paused. With `[desync] heal` on (the default) a player whose game differs is told and reloaded, see "Healing a drifted player".
 
 A standalone server has no host, so it picks one eligible client as the reference and compares every other client's
 opinion for the same window of ticks against it. A player that the clock no longer waits for (skipped by the wait rule
@@ -2339,6 +2781,116 @@ player as it arrives (one every 30 ticks) and puts all 10 in the world packet of
 That packet is capped at 32 MiB in total, so oversized opinions from the reference can make joins fail. Normal opinions
 are far smaller. If joins fail with `Tried to send too big packet` in the log while `Report` is on, switch back to `Log`
 and report it.
+
+### Healing a drifted player
+
+In `Log` mode the server can reload a player whose game differs from the reference, so the session heals itself. It is on
+by default and acts only while `standaloneDesyncCheck = "Log"`: `Report` has its own desync window and `Off` compares
+nothing. The `[desync]` table is optional. A `settings.toml` without it reads as these values:
+
+```toml
+[desync]
+heal = true
+healsPerHour = 3
+stormHeals = 4
+stormMinutes = 30
+stormPauseMinutes = 60
+```
+
+`heal = false` is the off switch. `healsPerHour` (1 to 20) is the most reloads one account gets in any hour. Both apply at
+once after `reload`. Watch one session's log for false "differs" lines before you rely on the heal: a "differs" line
+that names a player whose game was fine reloads that player for nothing.
+
+Going back to 0.1.1: a 0.1.1 server does not know the `[desync]` table and refuses a `settings.toml` that has it, and it
+has no heal. Delete the table, with all five keys, before going back.
+
+What happens, in order:
+
+1. The server logs the `Standalone desync check: {name} differs from reference {ref} ...` line as before, and then:
+
+   ```
+   Desync heal: {name} drifted from {ref} at tick {tick}. Checking in 10 seconds.
+   ```
+
+   From this moment the server drops that player's orders (building, designating and dev tools; speed changes still
+   pass). The player gets `Your order was not sent: the server is checking your game against the others. Try again in a
+   few seconds.` at most once in 10 seconds.
+2. After 10 seconds the server checks who else differs. When more than half of the other players differ, the reference
+   is the likely one that drifted. Nobody is reloaded, the log says:
+
+   ```
+   Desync heal: {n} of {m} other players differ from reference {ref}, so the reference is the likely one that drifted. Nobody is reloaded.
+   ```
+
+   and the event `desync.heal.skipped` (reason `reference_suspect`) is raised. The player's orders are taken again.
+3. Otherwise the reference makes a fresh join point (`Join point started at tick {tick} by {ref}.`, cause `desync`).
+   Every player's game saves and reloads for it, as at an autosave. Nobody's world goes back in time.
+4. When the join point is stored, the player gets `Your game drifted from the server's at tick {tick}. The server
+   reloads it now from the world it has stored. Keep the game open.`, the log says:
+
+   ```
+   Desync heal: asked {name} to reload from the join point at tick {tick}.
+   ```
+
+   and the event `desync.heal` is raised. The player's game rejoins and loads the reference's world. A later `matches`
+   line for the player shows that the heal worked.
+
+The reference is kept and the player who differs from it is reloaded. The server cannot tell which game drifted. With two
+players, the reference itself can be the drifted one: the other player is then reloaded onto the drifted world, both
+agree again, and the drift comes back when its cause is on the reference's machine. The cap stops that. After
+`healsPerHour` reloads in an hour the player gets `Your game drifted from the server's at tick {tick}. The server has
+reloaded it {n} times in the last hour, so it leaves it as it is now. Leave to the main menu and join again to reload it
+yourself.` once, the log says `Desync heal: {name} is left as it is: it was reloaded {n} times in the last hour.` and the
+event `desync.heal.skipped` (reason `limit`) is raised. With three or more players the check in step 2 covers a drifted
+reference.
+
+At most one heal join point starts a minute. A heal that has not reloaded the player within 5 minutes ends with `Your game
+differs from the server's and the server could not reload it. Leave to the main menu and join again to reload it
+yourself.` and a `Desync heal: {name} is left as it is: ...` line. A player who does not rejoin within 60 seconds of the
+request is released, and so is a player who leaves, rejoins or whose difference ends.
+
+A reload comes from a join point of the reference, so a `differs` line right after `Join point started` (join point
+drift, see "Desync checks") reloads nobody onto a good world. Read those lines first.
+
+A few more facts about the heal:
+
+- Turning `heal` on in a running session does not heal players that were already marked as differing: the server marks a
+  player once, and the heal starts only for a new mark (after the player rejoins, or the reference changes).
+- A player that is marked as differing but not healed (the cap, a given-up heal) still counts as differing for the check in
+  step 2. Such players can make that check skip a later heal that would have been right.
+- Before the join point starts, the heal aborts a join point that a differing player is making, so its world is not
+  stored. The log says `Join point aborted: the issuer {name} differs from the reference and its world is not stored.` and
+  the event `joinpoint.aborted` is raised with reason `issuer_drifted`.
+- Each heal makes a join point, and each join point writes a generation to the history. The 60 second spacing and the cap
+  bound how many a differing player can cause.
+- A player who ignores the reload request is released after 60 seconds and gets the `could not reload it` line once.
+
+`status.json` shows `desync.heal` (true while the heal can act) and `desync.healed` (reload requests since the server
+started).
+
+**The heal-storm breaker.** A heal that does not hold can repeat: with two players the server cannot tell which game
+drifted, so a drifted reference can reload the other player again and again. The breaker stops healing for the whole server,
+with a visible reason, and ends by itself. It trips when `stormHeals` reload requests of all accounts together fall inside
+`stormMinutes` (4 in 30 minutes), when a reloaded game differs again within 10 minutes of its reload and this happens
+twice inside `stormMinutes`, or when the check of step 2 finds the reference suspect. `stormHeals = 0` turns the breaker
+off. A trip lasts `stormPauseMinutes` (60). It does not pause the world clock.
+
+At the trip the log says `Desync heal: stopped for {n} minutes. {reason}`, the event `desync.storm` is raised (data
+`reason` `reloads`, `returned` or `suspect`, `reloads`, `windowMinutes`, `pauseMinutes`, `reference`), and each player
+whose orders were held gets one `[Server] ` line that says the server is not reloading games for a while and that the
+owner has been told. While it lasts, a player who drifts is left as it is (`desync.heal.skipped` with reason `storm`),
+its orders are taken again at once, and no reload is sent. `status.json` shows the end of the trip as `desync.stormUntil`.
+The server also keeps the generation from before the first difference as `auto-heal` (see "Checkpoints"), so the world
+from before a storm can be found.
+
+`heal` (console, control channel or an admin in chat) shows the state: `Desync heal: on.` or `Desync heal: stopped for
+{n} more minutes. {reason}` and the reload count of the window. `heal resume` ends a trip at once. It does not clear the
+count, so a new reload trips the breaker again while the count stands; the reply says so. Two players stay the limit
+of the heal: the breaker cannot tell which of them drifted. What it adds is that the loop ends after a few reloads, with
+a reason in the log and an event, instead of running until the account cap.
+
+Going back to 0.1.1: the three storm keys are inside the `[desync]` table, which a 0.1.1 server refuses; delete the whole
+table first, as above.
 
 ### Desync evidence
 

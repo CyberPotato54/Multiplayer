@@ -35,6 +35,7 @@ public sealed class AccountRegistry : IAccountTable
     private Dictionary<string, Account> byKey = new(StringComparer.Ordinal);
     private byte[]? lastSha;
     private bool fileSeen;
+    private bool applied;
 
     /// <param name="secret">The server's login secret, for the fake verifiers of names without a password.</param>
     public AccountRegistry(MultiplayerServer server, string dataDir, LoginSecret secret)
@@ -42,12 +43,21 @@ public sealed class AccountRegistry : IAccountTable
         this.server = server;
         FilePath = Path.Combine(dataDir, AccountFile.FileName);
         Logins = new LoginGate(server, this, secret);
+        Invites = new InviteBook(server, dataDir, Pbkdf2Hasher.Instance, Find, () => applied);
+        Logins.Invites = Invites;
     }
 
     /// <summary>The login gate, built here so its limiter lives as long as the registry.</summary>
     public LoginGate Logins { get; }
 
-    public void OnSecond() => Logins.OnSecond();
+    /// <summary>The one-time invite codes (Q7), kept in invites.toml. The login gate reads them through this book.</summary>
+    public InviteBook Invites { get; }
+
+    public void OnSecond()
+    {
+        Logins.OnSecond();
+        Invites.OnSecond();
+    }
 
     public string FilePath { get; }
 
@@ -181,6 +191,20 @@ public sealed class AccountRegistry : IAccountTable
 
         ApplyToOnline(before);
 
+        // The invites are read once, with the first accounts that are applied: at the start and on a reload that turns
+        // accounts on. A bad invites.toml turns invites off and does not stop anything: players.toml still loads. Later
+        // applies (a reload, a hand edit) drop an invite whose account has got a password, is banned or is gone.
+        applied = true;
+        if (!Invites.WasRead)
+        {
+            // The book logs a problem itself, once.
+            Invites.LoadAtStart();
+        }
+        else
+        {
+            Invites.Prune();
+        }
+
         if (Count > MaxAccounts)
             ServerLog.Error($"players.toml holds {Count} accounts and maxAccounts is {MaxAccounts}. No account can be added until the count is below the limit.");
     }
@@ -221,6 +245,7 @@ public sealed class AccountRegistry : IAccountTable
             ServerLog.Log($"Account removed: {removed!.Name}, by {source}.");
             server.events.Raise("account.removed", $"Account removed: {removed.Name}.", removed.Name);
             server.factionMemory?.ForgetPlayer(key);
+            Invites.Remove(key);
         });
         return new AccountChange(status, status == AccountChangeStatus.Done ? removed : null);
     }
@@ -244,6 +269,8 @@ public sealed class AccountRegistry : IAccountTable
             return AccountChangeStatus.Done;
         }, () =>
         {
+            // An invite that is still in the book belongs to the password that was just reset: it must not come back.
+            Invites.Remove(key);
             ServerLog.Log($"Password reset: {reset!.Name}, by {source}.");
             server.events.Raise("account.reset", $"Password reset: {reset.Name}.", reset.Name);
         });
@@ -282,6 +309,8 @@ public sealed class AccountRegistry : IAccountTable
             return AccountChangeStatus.Done;
         }, () =>
         {
+            // A ban ends the invite. After an unban the operator makes a new one.
+            Invites.Remove(key);
             var by = $"Banned: {banned!.Name}, by {source}";
             ServerLog.Log(why == null ? by + "." : by + ": " + why);
             server.events.Raise("account.banned",
@@ -391,6 +420,9 @@ public sealed class AccountRegistry : IAccountTable
             }
             else
             {
+                // The name has a password now by any path, so an invite for it is gone. The book logs it as used when
+                // the login round that got here proved the invite, and as dropped otherwise.
+                Invites.ConsumeByPassword(key);
                 ServerLog.Log($"{stored!.Name} set a password.");
                 server.events.Raise("account.claimed", $"{stored.Name} set a password.", stored.Name);
             }

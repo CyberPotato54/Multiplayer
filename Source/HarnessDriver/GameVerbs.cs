@@ -539,11 +539,57 @@ namespace Multiplayer.Harness.Driver
         {
             if (!Mp.Playing())
                 throw new InvalidOperationException("fault-count needs a playing client, state is " + Mp.ClientState());
+            Apply(runner);
+        }
+
+        /// <summary>The timer of the last fault this process applied, or -1.</summary>
+        internal static int LastTimer = -1;
+
+        // The fault itself. It writes the timer the fault was applied at: a heal row's fault is relative to B's join, and
+        // the oracle reads the timer from the event.
+        internal static void Apply(PlanRunner runner)
+        {
             var before = Mp.WorldRandState();
             Mp.SetWorldRandState(before + (1UL << 32));
+            LastTimer = Mp.Timer();
             runner.Events.Write("fault", ("verb", "fault-count"), ("field", "world.randState"),
+                ("timer", LastTimer.ToString(CultureInfo.InvariantCulture)),
                 ("before", before.ToString(CultureInfo.InvariantCulture)),
                 ("after", Mp.WorldRandState().ToString(CultureInfo.InvariantCulture)));
+        }
+    }
+
+    /// <summary>fault-count-later timers: the fault-count fault again, once the timer is `timers` past the timer of the first
+    /// fault this process applied. A `timer +=` step counts from the step before it, and the speed steps between two faults
+    /// would move it, so the second fault of fault-heal-twice is timed from the first fault, which is timed from B's join
+    /// (rig round 1, B4). Throws when no fault came first.</summary>
+    internal sealed class FaultCountLaterVerb : Verb
+    {
+        private readonly PlanRunner runner;
+        private int target;
+
+        public FaultCountLaterVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override float LimitSeconds => 600f;
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (!Mp.Playing())
+                throw new InvalidOperationException("fault-count-later needs a playing client, state is " + Mp.ClientState());
+            if (FaultCountVerb.LastTimer < 0)
+                throw new InvalidOperationException("fault-count-later needs a fault-count before it");
+            target = FaultCountVerb.LastTimer + VerbArgs.Int("distance", args[0]);
+        }
+
+        public override bool Poll()
+        {
+            if (Mp.Timer() < target)
+                return false;
+            FaultCountVerb.Apply(runner);
+            return true;
         }
     }
 

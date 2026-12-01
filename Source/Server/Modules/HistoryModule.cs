@@ -25,6 +25,8 @@ public static class HistoryModule
         var server = host.Server;
         if (server.history is null) return;
         server.history.AfterLoad();
+        server.exporter = new Multiplayer.Server.Ops.GenerationExporter();
+        server.auditor = new Multiplayer.Server.Ops.WorldAuditor();
         server.joinPointLimiter = new JoinPointRequestLimiter(server);
         server.EverySecond += server.joinPointLimiter.OnSecond;
         server.events.Raised += server.joinPointLimiter.OnEvent;

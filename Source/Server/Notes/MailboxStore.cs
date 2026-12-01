@@ -175,6 +175,19 @@ public sealed class MailboxStore
         return account;
     }
 
+    /// <summary>
+    /// A player left: the matching account's last visit is now. No match, no change. The match is by the cleaned shown
+    /// name, so two accounts with the same cleaned name share the update.
+    /// </summary>
+    public void NoteLeft(string name)
+    {
+        var shown = EventText.Clean(name, MaxNameLength);
+        var account = accounts.Values.FirstOrDefault(a => a.Name == shown);
+        if (account == null) return;
+        account.LastSeenUtc = utcNow();
+        MarkDirty(MarkWriteSeconds);
+    }
+
     /// <summary>Makes sure a write happens within the given seconds.</summary>
     public void MarkDirty(int seconds)
     {

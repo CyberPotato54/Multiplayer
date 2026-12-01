@@ -136,7 +136,7 @@ public static class ServerStatus
             server.UtcNow(),
             inputs.NextUpdateSeconds,
             new StatusServer(server.settings.gameName, MpVersion.Version, MpVersion.Protocol, inputs.State,
-                inputs.StartedUtc),
+                inputs.StartedUtc, server.settings.preset),
             new StatusClock(server.gameTimer, inputs.PreviousTick != null && server.gameTimer != inputs.PreviousTick,
                 server.freezeManager.Frozen),
             new StatusWorld(world.savedGame != null, world.mapData.Count, commands, world.CreatingJoinPoint,
@@ -144,7 +144,8 @@ public static class ServerStatus
                 world.lastJoinPointAtTick < 0 ? null : world.lastJoinPointAtTick, world.JoinPointWriteFailed),
             new StatusPlayers(players.Count, server.settings.maxPlayers, list),
             new StatusDesync(server.settings.standaloneDesyncCheck.ToString(),
-                server.syncMonitor.Reference?.Username),
+                server.syncMonitor.Reference?.Username, server.driftHealer.Enabled, server.driftHealer.Healed,
+                server.driftHealer.StormUntilText),
             new StatusNet(bytesIn, bytesOut, packetsIn, packetsOut, lost),
             shutdownView,
             inputs.Webhook ?? StatusWebhook.Off,
@@ -163,7 +164,8 @@ public sealed record StatusSnapshot(DateTime UpdatedUtc, int NextUpdateSeconds, 
     StatusWorld World, StatusPlayers Players, StatusDesync Desync, StatusNet Net, StatusShutdown Shutdown,
     StatusWebhook Webhook, IReadOnlyList<EventKindStatus> Events);
 
-public sealed record StatusServer(string Name, string Version, int Protocol, string State, DateTime StartedUtc);
+public sealed record StatusServer(string Name, string Version, int Protocol, string State, DateTime StartedUtc,
+    string Preset = "");
 
 public sealed record StatusClock(int Tick, bool Advancing, bool Frozen);
 
@@ -175,7 +177,7 @@ public sealed record StatusPlayer(string Name, string State, bool Admin, int? Fa
 
 public sealed record StatusPlayers(int Connections, int Max, IReadOnlyList<StatusPlayer> List);
 
-public sealed record StatusDesync(string Mode, string? Reference);
+public sealed record StatusDesync(string Mode, string? Reference, bool Heal = false, int Healed = 0, string StormUntil = "");
 
 public sealed record StatusNet(long BytesReceived, long BytesSent, long PacketsReceived, long PacketsSent,
     long PacketsLost);
@@ -183,7 +185,7 @@ public sealed record StatusNet(long BytesReceived, long BytesSent, long PacketsR
 public sealed record StatusShutdown(string State, string? Mode, int? SecondsLeft, string? Reason);
 
 public sealed record StatusWebhook(bool Enabled, int Queued, long Sent, long Failed, long Dropped, string LastResult,
-    DateTime? LastUtc)
+    DateTime? LastUtc, string? StatusMessage = null)
 {
     public static readonly StatusWebhook Off = new(false, 0, 0, 0, 0, "none", null);
 }

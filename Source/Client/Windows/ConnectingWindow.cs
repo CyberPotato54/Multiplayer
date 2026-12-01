@@ -1,6 +1,7 @@
 using System.Linq;
 using Multiplayer.Client.Networking;
 using Multiplayer.Client.Util;
+using Multiplayer.Common.Presence;
 using Steamworks;
 using UnityEngine;
 using Verse;
@@ -16,6 +17,9 @@ namespace Multiplayer.Client
         public bool returnToServerBrowser;
         public bool suppressPostCloseActions;
         protected string result;
+
+        // Real time the loading state was first drawn in the waiting step; the waiting text counts from it.
+        private float waitingSince = -1f;
 
         // Only show this window if there aren't any others during connecting
         private bool ShouldShow => Find.WindowStack.Windows.Count(w => w.layer == WindowLayer.Dialog) == 1;
@@ -45,27 +49,13 @@ namespace Multiplayer.Client
             switch (Multiplayer.Client?.StateObj)
             {
                 case ClientLoadingState { subState: LoadingState.Waiting }:
-                    label = "MpWaitingForGameData".Translate() + MpUI.FixedEllipsis();
-                    break;
-                case ClientLoadingState { subState: LoadingState.Downloading, WorldExpectedSize: 0 } state:
-                    label = "MpDownloading".Translate();
-                    label += $"\n{state.WorldReceivedSize / 1000}KB";
+                    if (waitingSince < 0f) waitingSince = Time.realtimeSinceStartup;
+                    label = JoinProgress.WaitingText((int)(Time.realtimeSinceStartup - waitingSince)) + LastJoinTail();
                     break;
                 case ClientLoadingState { subState: LoadingState.Downloading } state:
-                    label = "MpDownloading".Translate() + $" ({state.DownloadProgressPercent}%)";
-                    var leftToDownloadKBps = (state.WorldExpectedSize - state.WorldReceivedSize) / 1000;
-                    var downloadSpeedKBps = state.DownloadSpeedKBps;
-                    if (downloadSpeedKBps > 0)
-                    {
-                        var timeLeftSecs = leftToDownloadKBps / downloadSpeedKBps;
-                        label +=
-                            $"\n{timeLeftSecs}s – ";
-                    }
-                    else
-                        label += "\n";
-
-                    label +=
-                        $"{state.WorldReceivedSize / 1000}/{state.WorldExpectedSize / 1000} KB ({downloadSpeedKBps} KB/s)";
+                    // WorldExpectedSize is 0 until the first fragment names the size: the text then has no total.
+                    label = JoinProgress.DownloadText(state.WorldReceivedSize, state.WorldExpectedSize,
+                        state.DownloadSpeedKBps * 1000L) + LastJoinTail();
                     break;
                 default:
                     label = result ?? (ConnectingString + MpUI.FixedEllipsis());
@@ -120,6 +110,8 @@ namespace Multiplayer.Client
                 Close();
             }
         }
+
+        private static string LastJoinTail() => JoinTimer.LastJoinLine() is { } last ? "\n" + last : "";
 
         public override void PostClose()
         {

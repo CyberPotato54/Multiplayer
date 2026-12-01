@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -9,6 +10,7 @@ using System.Threading.Tasks;
 using HarmonyLib;
 using Multiplayer.Common.ChatCommands;
 using Multiplayer.Common.Networking.Packet;
+using Multiplayer.Common.Social;
 
 namespace Multiplayer.Common
 {
@@ -42,6 +44,7 @@ namespace Multiplayer.Common
         public ChatCommandManager chatCmdManager;
         public PlayerManager playerManager;
         public StandaloneSyncMonitor syncMonitor;
+        public DriftHealer driftHealer;
         public List<INetManager> netManagers = [];
         public IEnumerable<ServerPlayer> JoinedPlayers => playerManager.JoinedPlayers;
         public IEnumerable<ServerPlayer> PlayingPlayers => playerManager.PlayingPlayers;
@@ -117,13 +120,23 @@ namespace Multiplayer.Common
         public StandalonePersistence? persistence;
         public JoinPointRequestLimiter? joinPointLimiter;   // set by HistoryModule on every standalone server, history on or off
         public ServerAutosave? autosave;   // set by HistoryModule on every standalone server, history on or off
+        public Func<DateTime, (IReadOnlyList<string> Names, bool Complete)>? joinersSince;   // set only by NotesModule: names that joined after a time, and whether the journal reaches back that far
         public StandaloneHistory? history;   // set only by HistoryModule; null on a hosted game
+        public IWorldAuditor? auditor;   // set by HistoryModule; null on a hosted game
+        public IGenerationExporter? exporter;   // set by HistoryModule; null on a hosted game
         public ModPin? modPin;   // set only by HistoryModule; null on a hosted game
         public ReadySignal? readySignal;   // set only by HistoryModule; null on a hosted game
         public PlannedModList? plannedMods;   // set only by HistoryModule; null on a hosted game
     public EvidencePolicy? evidence;   // set only by HistoryModule; null on a hosted game
         public Func<HostStatusExtras>? hostStatusExtras;   // set only by OpsRuntime.AfterLoad; null on a hosted game
         public ShutdownCountdown? shutdown;
+        public IPageAnswers? pages;   // set only by PageModule; null on a hosted game
+
+        /// <summary>
+        /// Answers a pre-login status probe (endpoint, buffer, offset, length) with the bytes to send back, or null for
+        /// no answer. Set only by the social module of a standalone server; null on a hosted game and on the arbiter.
+        /// </summary>
+        public Func<IPEndPoint, byte[], int, int, byte[]?>? statusProbe;
         public SettingsReloader? settingsReloader;
         public AccountRegistry? accounts;
         public LoginSecret? loginSecret;   // set by IdentityModule.AfterLoad
@@ -145,6 +158,8 @@ namespace Multiplayer.Common
             chatCmdManager = new ChatCommandManager(this);
             playerManager = new PlayerManager(this);
             syncMonitor = new StandaloneSyncMonitor(this);
+            driftHealer = new DriftHealer(this);
+            EverySecond += driftHealer.OnSecond;
 
             ChatCommandRegistry.Register(chatCmdManager, this);
 

@@ -9,7 +9,7 @@ namespace Multiplayer.Client.Patches;
 [HarmonyPatch(typeof(Building_OutfitStand), nameof(Building_OutfitStand.TryDrop),
     new[] { typeof(Thing), typeof(IntVec3), typeof(ThingPlaceMode), typeof(int), typeof(Thing) },
     new[] { ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Out })]
-public static class OutfitStandEjectForbids
+static class OutfitStandEjectForbids
 {
     public static void Postfix(bool __result, Thing dropped)
     {

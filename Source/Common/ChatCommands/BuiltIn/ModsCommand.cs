@@ -7,7 +7,7 @@ using System.Text;
 namespace Multiplayer.Common.ChatCommands;
 
 [ChatCommand("mods", Description = "Show the server mod list summary.",
-    Usage = "mods [page] [amount] | mods status | mods pin <player> | mods export | mods plan reload|clear")]
+    Usage = "mods [page] [amount] | mods status | mods pin <player> | mods export | mods plan reload|clear | mods diff")]
 public class ModsCommand : ChatCommand
 {
     private const string ListUsage = "Usage: mods [page] [amount]";
@@ -40,6 +40,12 @@ public class ModsCommand : ChatCommand
             if (args[0].Equals("plan", StringComparison.OrdinalIgnoreCase))
             {
                 Plan(context);
+                return;
+            }
+
+            if (args[0].Equals("diff", StringComparison.OrdinalIgnoreCase))
+            {
+                Diff(context);
                 return;
             }
         }
@@ -143,6 +149,141 @@ public class ModsCommand : ChatCommand
             context.Source.SendMsg("Removed the planned list.");
         else
             CommandReply.Fail(context, "Could not remove the planned list. The server log says why.");
+    }
+
+    private static int diffRunning;
+
+    /// <summary>
+    /// mods diff: the planned list against the pinned reference and the stored world. Reads the pin and the world and changes
+    /// nothing. The scan of the world runs on a worker thread; its lines arrive through the server's queue, and are also in
+    /// the log and in audit/modsdiff.txt, so a source that has gone still gets them.
+    /// </summary>
+    private void Diff(ChatCommandContext context)
+    {
+        var planned = Server.plannedMods;
+        if (!Server.IsStandaloneServer || planned == null || Server.history == null)
+        {
+            CommandReply.Fail(context, "Only available on a standalone server.");
+            return;
+        }
+
+        if (!CommandAuthority.Allows(CommandAccess.Admin, context.Source))
+        {
+            CommandReply.Fail(context, PermissionDeniedMessage);
+            return;
+        }
+
+        if (context.RawArgs.Count != 1)
+        {
+            CommandReply.Fail(context, ModDiffTexts.Usage);
+            return;
+        }
+
+        if (!planned.Present)
+        {
+            CommandReply.Fail(context, ModDiffTexts.NoPlanned);
+            return;
+        }
+
+        var initData = Server.InitData;
+        if (initData == null)
+        {
+            CommandReply.Fail(context, ModDiffTexts.NoReference);
+            return;
+        }
+
+        if (System.Threading.Interlocked.CompareExchange(ref diffRunning, 1, 0) != 0)
+        {
+            CommandReply.Fail(context, ModDiffTexts.Running);
+            return;
+        }
+
+        ModDiffInput input;
+        System.Collections.Generic.List<(string Label, byte[] Data)> arrays;
+        System.Collections.Generic.IReadOnlyCollection<string> hints;
+        try
+        {
+            var pinned = initData.Mods.Select(m => new DiffMod(m.packageIdNonUnique ?? "", m.name ?? "",
+                (m.files ?? new System.Collections.Generic.List<Multiplayer.Common.Networking.Packet.ClientInitDataPacket.ModFile>()).Select(f => f.path ?? "").ToList()))
+                .ToList();
+            var plan = planned.Entries.Select(e => new DiffMod(e.PackageId, e.Name ?? e.PackageId, new System.Collections.Generic.List<string>())).ToList();
+            var (_, removed, _) = ModDiff.Compare(pinned, plan);
+            hints = removed.SelectMany(ModDiff.HintsOf).Distinct(StringComparer.Ordinal).ToList();
+
+            // Copies of the references on the server thread; a join point replaces the arrays and never edits them.
+            arrays = new System.Collections.Generic.List<(string, byte[])>();
+            var world = Server.worldData;
+            if (world.savedGame != null) arrays.Add(("", world.savedGame));
+            if (world.sessionData != null) arrays.Add(("", world.sessionData));
+            var owners = Server.offlinePolicy?.Owners;
+            foreach (var (id, data) in world.mapData.OrderBy(p => p.Key))
+            {
+                if (data == null) continue;
+                var label = $"map {id.ToString(CultureInfo.InvariantCulture)}";
+                if (owners?.OwnerOf(id) is { } faction) label += $" ({HistoryText.Clean(ColonyLabel.Of(Server, faction).Colony, 40)})";
+                arrays.Add((label, data));
+            }
+
+            var underPin = Server.history.List().Count(g => g.ModsHash == initData.ModsHash);
+            input = new ModDiffInput(pinned, plan, initData.DefInfos.Count, H8(initData.ModsHash), underPin,
+                Server.history.List().Count, null);
+        }
+        catch (Exception e)
+        {
+            System.Threading.Volatile.Write(ref diffRunning, 0);
+            ServerLog.Error($"Mods diff failed: {e.GetType().Name}.");
+            CommandReply.Fail(context, ModDiffTexts.Failed);
+            return;
+        }
+
+        context.Source.SendMsg(ModDiffTexts.Working);
+        var source = context.Source;
+        var server = Server;
+        var file = Path.Combine(Server.history.DataDir, WorldAuditRunner.FolderName, "modsdiff.txt");
+        var thread = new System.Threading.Thread(() =>
+        {
+            System.Collections.Generic.IReadOnlyList<string> lines;
+            try
+            {
+                var scan = arrays.Count == 0
+                    ? ((System.Collections.Generic.IReadOnlyDictionary<string, ModHit>?)null, (string?)"there is no world in memory")
+                    : ModDiff.Scan(arrays, hints);
+                var (hits, problem) = scan;
+                lines = ModDiff.Lines(input with { Hits = hits, ScanProblem = problem });
+                try { server.auditor?.WriteReport(Path.GetDirectoryName(file)!, Path.GetFileName(file), string.Join("\n", lines) + "\n"); }
+                catch (Exception) { /* the lines still go to the source and the log */ }
+            }
+            catch (Exception e)
+            {
+                lines = new System.Collections.Generic.List<string> { ModDiffTexts.Failed };
+                ServerLog.Error($"Mods diff failed: {e.GetType().Name}.");
+            }
+            finally { System.Threading.Volatile.Write(ref diffRunning, 0); }
+
+            try
+            {
+                server.Enqueue(() =>
+                {
+                    foreach (var line in lines)
+                    {
+                        ServerLog.Log("Mods diff: " + line);
+                        try { source.SendMsg(line); }
+                        catch (Exception) { }
+                    }
+                });
+            }
+            catch (Exception) { }
+        }) { IsBackground = true, Name = "rwmp-modsdiff", Priority = System.Threading.ThreadPriority.Lowest };
+        try
+        {
+            thread.Start();
+        }
+        catch (Exception e)
+        {
+            System.Threading.Volatile.Write(ref diffRunning, 0);
+            ServerLog.Error($"Mods diff failed: {e.GetType().Name}.");
+            CommandReply.Fail(context, ModDiffTexts.Failed);
+        }
     }
 
     private void Pin(ChatCommandContext context)

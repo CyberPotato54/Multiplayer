@@ -53,7 +53,7 @@ public class LoginPacketTest
         Assert.That((int)Packets.Server_LoginChallenge, Is.EqualTo(56));
         Assert.That((int)Packets.Client_LoginProof, Is.EqualTo(57));
         Assert.That((int)Packets.Server_LoginResult, Is.EqualTo(58));
-        Assert.That((int)Packets.Count, Is.EqualTo(59));
+        Assert.That((int)Packets.Count, Is.EqualTo(61));
     }
 
     [TestCaseSource(nameof(LoginPackets))]

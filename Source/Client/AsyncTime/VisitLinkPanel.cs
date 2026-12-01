@@ -1,3 +1,4 @@
+using Multiplayer.Common.Social;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -115,7 +116,7 @@ public static class VisitLinkPanel
     {
         foreach (var faction in Find.FactionManager.AllFactionsListForReading)
             if (faction.loadID == factionId)
-                return faction.Name;
+                return PlayerText.Show(faction.Name);
         return $"faction {factionId}";
     }
 

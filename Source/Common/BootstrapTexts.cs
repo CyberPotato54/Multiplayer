@@ -25,4 +25,22 @@ public static class BootstrapTexts
     public static string Refused(string reason, bool canCreateAgain) =>
         $"The server did not take the world. {reason} Nothing was stored on the server." +
         (canCreateAgain ? $" Press \"{CreateButton}\" to create the world again." : "");
+
+    public const string UseExistingSave = "Use an existing save";
+
+    public const string UseThisSave = "Use this save";
+
+    public const string ExistingSaveNote =
+        "The server's world will be this save, with the rules above. A save made without multiplayer has one colony " +
+        "(faction). It becomes the host colony: the user who uploads it must be the host or an admin when the final server " +
+        "starts. Other players start their own colonies when they join, and you cannot give them colonies of the save.";
+
+    public const string ModsDifferNote =
+        "This save was made with other mods than the ones active now. The server will pin the mods that are active now. " +
+        "Restart the game with the save's mods first if you want the same list.";
+
+    public const string NoColonist =
+        "This save has no colonist the window can wait for. Closing the window ends this start: reconnect to the server and choose another save.";
+
+    public const string LoadingSave = "Loading the save...";
 }

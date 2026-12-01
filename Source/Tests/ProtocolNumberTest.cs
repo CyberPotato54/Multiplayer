@@ -43,10 +43,13 @@ public class ProtocolNumberTest
     // saves incidentQueueClocks as 2, adds the debug-only sync method HarbingerCheckDebug.CheckNow, sends wastepack
     // goodwill to the dumping colony, forbids ejected books and apparel and keeps the custom xenotype list equal on
     // every PC.
+    // 5711: the sync handler list changed (the registration that adds a growth moment session moved, so handler ids
+    // shift) and Client_BootstrapSettings gained the preset field of the first-run settings. A client of 5710 would map
+    // sync ids to other handlers and misread the settings upload.
     [Test]
     public void Protocol_IsTheForkNumber()
     {
-        Assert.That(MpVersion.Protocol - GameLine.ProtocolOffset, Is.EqualTo(5710));
+        Assert.That(MpVersion.Protocol - GameLine.ProtocolOffset, Is.EqualTo(5711));
     }
 
     [Test]

@@ -20,7 +20,7 @@ public sealed class SettingsReloader
     public static readonly string[] LiveKeys =
     {
         "maxPlayers", "hasPassword", "password", "passwordVerifier", "pauseOnJoin", "pauseOnDesync", "autoJoinPoint",
-        "standaloneDesyncCheck", "allowUnsafeActions"
+        "standaloneDesyncCheck", "allowUnsafeActions", "preset"
     };
 
     public static readonly string[] RestartKeys =

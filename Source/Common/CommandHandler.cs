@@ -24,6 +24,10 @@ namespace Multiplayer.Common
         private readonly Dictionary<string, int> newIdsPerAccount = new();
         private readonly HashSet<int> refusalNoticed = new();
 
+        // Each player is told once per reason that a dev-mode command was refused (#1004), so a held key or a looping mod
+        // cannot fill the chat. The set is small: players times two reasons.
+        private readonly HashSet<(int Player, bool HostOnly)> devRefusalNoticed = new();
+
         // The most data a command can carry and still be relayed in one Server_Command packet, whose fields before the
         // data take 17 bytes (type, ticks, faction, map and player).
         public const int MaxRelayedDataLength = ConnectionBase.MaxSinglePacketSize - 17;
@@ -43,7 +47,7 @@ namespace Multiplayer.Common
                 bool debugCmd =
                     cmdType == CommandType.DebugTools ||
                     cmdType == CommandType.Sync && server.InitData!.DebugOnlySyncCmds.Contains(BitConverter.ToInt32(data, 0));
-                if (debugCmd && !CanUseDevMode(sourcePlayer))
+                if (debugCmd && !RequireDevModeOrNotify(sourcePlayer))
                     return;
 
                 bool hostOnly = cmdType == CommandType.Sync && server.InitData!.HostOnlySyncCmds.Contains(BitConverter.ToInt32(data, 0));
@@ -160,6 +164,20 @@ namespace Multiplayer.Common
                     ScheduledCommand.Global,
                     Array.Empty<byte>()
                 );
+        }
+
+        /// <summary>
+        /// CanUseDevMode, and a chat line to the refused player that says why, once per player and reason (upstream #1004).
+        /// The line names the setting that refused: dev mode off, or on for admins only.
+        /// </summary>
+        public bool RequireDevModeOrNotify(ServerPlayer player)
+        {
+            if (CanUseDevMode(player)) return true;
+
+            var hostOnly = server.settings.debugMode;
+            if (devRefusalNoticed.Add((player.id, hostOnly)))
+                player.SendMsg(hostOnly ? LagTexts.DevModeHostOnly : LagTexts.DevModeDisabled);
+            return false;
         }
 
         // The world; a map in the last join point's save; a map id that already has commands (a map created since the

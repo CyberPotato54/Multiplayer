@@ -102,6 +102,9 @@ public class ServerBootstrapState(ConnectionBase connection) : MpConnectionState
             settings.hasPassword && !ScramVerifier.TryParse(settings.passwordVerifier, out _))
             throw new FormatException(PasswordNotAVerifier);
 
+        if (settings.preset.Length > 0 && SettingsPresets.Find(settings.preset) == null)
+            throw new FormatException("the preset is not one this server knows");
+
         if (ServerPasswordSetting.Check(settings) is { } problem)
             throw new FormatException(problem.Render());
 

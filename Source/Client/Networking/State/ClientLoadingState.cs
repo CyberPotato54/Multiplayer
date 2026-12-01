@@ -49,6 +49,7 @@ public class ClientLoadingState(ConnectionBase connection) : ClientBaseState(con
         subState = LoadingState.Downloading;
         connection.Lenient = false; // Lenient is set while rejoining
         downloadTimeStopwatch.Start();
+        JoinTimer.Start();
     }
 
     [FragmentedPacketHandler(Packets.Server_WorldData)]
@@ -131,9 +132,16 @@ public class ClientLoadingState(ConnectionBase connection) : ClientBaseState(con
             ? $"Initial sync opinions: {initialOpinions.First().startTick}...{initialOpinions.Last().startTick}"
             : "No initial sync opinions");
 
+        JoinTimer.BeginCatchUp();
         TickPatch.SetSimulation(
             toTickUntil: true,
-            onFinish: () => Multiplayer.Client.Send(Packets.Client_WorldReady),
+            onFinish: () =>
+            {
+                JoinTimer.Finished();
+                ViewRecallClient.Pending = true;
+                AwayCollector.Begin();
+                Multiplayer.Client.Send(Packets.Client_WorldReady);
+            },
             cancelButtonKey: "Quit",
             onCancel: GenScene.GoToMainMenu // Calls StopMultiplayer through a patch
         );

@@ -595,9 +595,9 @@ public class AccountCommandsTest
             Run(console, line);
         Assert.That(console.Failures, Is.EqualTo(new[]
         {
-            "Usage: player list | player add <name> | player remove <name> | player reset <name> | player unlock <name>",
-            "Usage: player list | player add <name> | player remove <name> | player reset <name> | player unlock <name>",
-            "Usage: player list | player add <name> | player remove <name> | player reset <name> | player unlock <name>",
+            "Usage: player list | player add <name> | player remove <name> | player reset <name> | player unlock <name> | player invite <name> [hours] | player invite <name> cancel",
+            "Usage: player list | player add <name> | player remove <name> | player reset <name> | player unlock <name> | player invite <name> [hours] | player invite <name> cancel",
+            "Usage: player list | player add <name> | player remove <name> | player reset <name> | player unlock <name> | player invite <name> [hours] | player invite <name> cancel",
             "Usage: ban <name> [reason]",
             "Usage: unban <name>",
             "Usage: unban <name>",

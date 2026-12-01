@@ -32,12 +32,23 @@ public sealed class CommandGate
 
     /// <summary>
     /// True when the command may go on. A command that passes the rules also takes from the player's command budget
-    /// (final sweep M-4). A refusal logs L410, at most once per player per 10 s; with it, a player over the budget
-    /// is told once.
+    /// (final sweep M-4). A refusal logs L410, at most once per player per 10 s; with it, a player over the budget,
+    /// waiting for a drift reload or sending to a held colony is told.
     /// </summary>
     public bool Admit(ServerPlayer p, CommandType type, int mapId, byte[] data, out string reason)
     {
         reason = Check(p, type, data);
+
+        // A player whose game differs from the reference waits for a reload (DriftHealer). Its orders come from a
+        // diverged world and may name things the others do not have, so the server drops them. A dropped order is never
+        // stamped, so no client runs it. The small commands that every client runs the same way still pass.
+        // This is a deny list of three types: a type that G1 allows later passes the hold until it is added here. The
+        // test DriftHealGateTest.EveryCommandType_HasADecidedOutcome fails for a new type until someone decides.
+        var driftHeld = reason.Length == 0 && (type is CommandType.Sync or CommandType.Designator or CommandType.DebugTools) &&
+                        server.driftHealer.IsHeld(p);
+        if (driftHeld)
+            reason = DriftHealTexts.ReasonHeld;
+
         var heldOwner = reason.Length == 0 ? HeldOwnerOf(p, type, mapId) : null;
         if (heldOwner is { } owner)
             reason = LagTexts.ReasonHeldMap(mapId, owner);
@@ -55,6 +66,8 @@ public sealed class CommandGate
             ServerLog.Log(LagTexts.L410(typeText, p.Username, reason));
             if (heldOwner is { } colony)
                 p.SendMsg(LagTexts.HeldMapRefused(ColonyLabel.Of(server, colony)));
+            else if (driftHeld)
+                p.SendMsg(DriftHealTexts.HoldNotice);
             else if (ReferenceEquals(reason, LagTexts.ReasonOverBudget))
                 p.SendMsg(LagTexts.OverBudgetNotice);
         }
@@ -93,6 +106,7 @@ public sealed class CommandGate
     private static string Check(ServerPlayer p, CommandType type, byte[] data)
     {
         // G1: an allow list of what a client sends.
+        // Adding a type here also decides the drift hold in Admit (a deny list of Sync, Designator and DebugTools).
         switch (type)
         {
             case CommandType.Sync:

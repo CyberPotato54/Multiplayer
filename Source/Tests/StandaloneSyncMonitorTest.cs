@@ -1048,4 +1048,72 @@ public class StandaloneSyncMonitorTest
         Assert.That(b.Segments, Has.Count.EqualTo(32));
         Assert.That((b.Segments[0].FirstTick, b.Segments[31].FirstTick), Is.EqualTo((60, 990)));
     }
+
+    [Test]
+    public void IsDiverged_IsTrueAfterADifferingWindowAndFalseAfterForget()
+    {
+        Send(alice, Opinion(30));
+        Send(bob, Opinion(30, world: 2));
+
+        Assert.That(server.syncMonitor.IsDiverged(bob.id), Is.True);
+        Assert.That(server.syncMonitor.IsDiverged(alice.id), Is.False);
+
+        server.syncMonitor.Forget(bob);
+
+        Assert.That(server.syncMonitor.IsDiverged(bob.id), Is.False);
+    }
+
+    [Test]
+    public void Census_CountsOthersAndDiverged()
+    {
+        Send(alice, Opinion(30));
+        Send(bob, Opinion(30, world: 2));
+        Send(carol, Opinion(30));
+
+        Assert.That(server.syncMonitor.Census(), Is.EqualTo((2, 1)));
+
+        // A player that never sent an opinion is not counted.
+        TestServers.AddPlayingPlayer(server, "dave");
+        Assert.That(server.syncMonitor.Census(), Is.EqualTo((2, 1)));
+    }
+
+    [Test]
+    public void Census_WithoutReference_IsZero()
+    {
+        Assert.That(server.syncMonitor.Census(), Is.EqualTo((0, 0)));
+    }
+
+    [Test]
+    public void Forget_WhenTheHealerThrows_StillCleansUpAndLogsOncePerMinute()
+    {
+        var clock = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+        server.UtcNow = () => clock;
+        Send(alice, Opinion(30));
+        Send(bob, Opinion(30, world: 2));
+        server.driftHealer = null!; // every hook call throws
+
+        Assert.DoesNotThrow(() => server.syncMonitor.Forget(bob));
+        Assert.That(server.syncMonitor.IsDiverged(bob.id), Is.False);
+        Assert.That(logs.Count(l => l.Contains("OnForgotten failed with NullReferenceException")), Is.EqualTo(1));
+
+        server.syncMonitor.Forget(bob);
+        Assert.That(logs.Count(l => l.Contains("OnForgotten failed")), Is.EqualTo(1));
+
+        clock = clock.AddSeconds(61);
+        server.syncMonitor.Forget(bob);
+        Assert.That(logs.Count(l => l.Contains("OnForgotten failed")), Is.EqualTo(2));
+    }
+
+    [Test]
+    public void Detection_WhenTheHealerThrows_StillMarksAndLogsTheDifference()
+    {
+        server.driftHealer = null!;
+        Send(alice, Opinion(30));
+
+        Assert.DoesNotThrow(() => Send(bob, Opinion(30, world: 2)));
+
+        Assert.That(server.syncMonitor.IsDiverged(bob.id), Is.True);
+        Assert.That(Differs, Has.Count.EqualTo(1));
+        Assert.That(logs.Count(l => l.Contains("OnDiverged failed with NullReferenceException")), Is.EqualTo(1));
+    }
 }

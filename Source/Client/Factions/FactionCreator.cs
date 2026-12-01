@@ -1,3 +1,4 @@
+using Multiplayer.Common.Social;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -64,7 +65,7 @@ public static class FactionCreator
                 PrepareGameInitData(playerId, scenario, executingOnlyOnIssuer, creationData.startingPossessions);
 
                 newFaction = NewFactionWithIdeo(
-                    creationData.factionName,
+                    PlayerText.NewColonyName(creationData.factionName),
                     creationData.factionColor,
                     scenario.playerFaction.factionDef,
                     creationData.chooseIdeoInfo

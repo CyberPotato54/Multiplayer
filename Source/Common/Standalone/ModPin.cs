@@ -718,6 +718,8 @@ public sealed class ModPin
         var pinned = MaySupplyWithPinOn(supplier);
         if (pinned)
         {
+            // The world as it stands before the new reference is pinned. A failed keep never stops a re-pin.
+            server.history?.KeepAuto("auto-pin", int.MaxValue, "pin");
             if (!TryStore(supplier, packet, server.UtcNow())) return false;
             if (HasArmedKey(supplier)) Disarm();
         }

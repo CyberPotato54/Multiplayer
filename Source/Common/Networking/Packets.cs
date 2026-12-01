@@ -84,6 +84,10 @@ public enum Packets : byte
     Client_LoginProof,
     Server_LoginResult,
 
+    // Pages (protocol 5711): a player asks for a page and the server answers with its rows
+    Client_PageRequest,
+    Server_Page,
+
     Count,
     Max = 63 // max packet id
 }

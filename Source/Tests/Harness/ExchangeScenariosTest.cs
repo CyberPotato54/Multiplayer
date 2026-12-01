@@ -51,7 +51,7 @@ public partial class ExchangeScenariosTest
     public void EveryPlan_ParsesBack()
     {
         ExchangeScenarios.Names.Should().Equal("stock-read", "pods-usable", "econ-seed-b", "econ-seed-c",
-            "stock-paused", "leave-split", "quit-window-spike");
+            "stock-paused", "leave-split", "quit-window-spike", "split-owner");
         foreach (var name in ExchangeScenarios.Names)
         {
             var plan = Build(name, debug: name == "stock-paused");

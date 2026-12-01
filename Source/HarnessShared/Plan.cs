@@ -67,7 +67,7 @@ public static class PlanVerbs
             ["yard-build"] = (3, 5),
             ["bind-spectators"] = (0, 0),
             ["unforbid"] = (2, 2),
-            ["launch-pods"] = (4, 4),
+            ["launch-pods"] = (4, 5),
             ["caravan-goto"] = (2, 2),
             ["wait-caravan"] = (3, 3),
             ["resume-paused"] = (2, 2),
@@ -127,11 +127,40 @@ public static class PlanVerbs
             ["queue-incident"] = (4, 4),
             ["pit-collapse"] = (1, 1),
             ["harbinger-check"] = (0, 0),
+            ["bind-caravan-pawn"] = (3, 3),
+            ["transfer-count"] = (2, 2),
+            ["split-accept"] = (0, 0),
+            ["form-open"] = (1, 1),
+            ["form-instant"] = (1, 1),
+            ["caravan-enter"] = (2, 2),
+            ["set-has-quest"] = (2, 2),
+            ["bind-trader"] = (2, 2),
+            ["trade-cancel"] = (0, 0),
+            ["pawn-read"] = (1, 1),
+            ["bind-newborn"] = (2, 2),
+            ["quest-handoff"] = (2, 2),
+            ["forge-quest-handoff"] = (2, 2),
+            ["forge-quest-accept"] = (1, 1),
+            ["quest-generate"] = (2, 2),
+            ["expect-generated"] = (1, 1),
+            ["allow-violent-quests"] = (0, 0),
+            ["forge-launch-pods"] = (6, 6),
+            ["forge-launch-other"] = (4, 4),
+            ["claim"] = (1, 1),
+            ["release"] = (1, 1),
+            ["take-over"] = (1, 1),
+            ["forge-claim"] = (2, 2),
+            ["forge-order"] = (1, 1),
+            ["order-pawn"] = (1, 1),
+            ["presence-read"] = (1, 1),
+            ["view-recall"] = (0, 0),
+            ["wait-stock"] = (4, 4),
+            ["fault-count-later"] = (1, 1),
         };
 
     /// <summary>Verbs that may run as a tick step (`when tick == N`, G47).</summary>
     public static readonly IReadOnlyList<string> TickVerbs = new[] { "mark", "quit", "fault-trace", "fault-count", "fault-state",
-        "savehash", "reload", "roundtrip", "link-read", "scenario-read", "ideo-read", "static-read" };
+        "savehash", "reload", "roundtrip", "link-read", "scenario-read", "ideo-read", "static-read", "pawn-read" };
 
     /// <summary>Verbs that may run only as a tick step (G47). link-read is one: both instances read at the same Timer
     /// value, so the two readings can be compared.</summary>

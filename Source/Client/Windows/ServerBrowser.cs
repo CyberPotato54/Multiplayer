@@ -533,6 +533,58 @@ namespace Multiplayer.Client
             if (Widgets.ButtonText(new Rect(inRect.center.x - btnWidth / 2, 60f, btnWidth, 35f), "MpConnectButton".Translate()) &&
                 DirectConnect(Multiplayer.settings.serverAddress.Trim()))
                 Close(false);
+
+            if (Widgets.ButtonText(new Rect(inRect.center.x - btnWidth / 2, 105f, btnWidth, 35f), InviteTexts.PasteButton))
+                PasteInvite();
+
+            // What the server at that address tells a stranger, under the buttons. It never blocks the tab.
+            ServerGlance.Draw(new Rect(inRect.center.x - 200f, 150f, 400f, ServerGlance.LineHeight),
+                Multiplayer.settings.serverAddress);
+        }
+
+        // The clipboard text is read as hostile input: InviteLine.TryDecode accepts only the exact format and every field
+        // is validated. Nothing connects, and nothing is downloaded, before the player presses Join in the dialog.
+        private void PasteInvite()
+        {
+            if (!InviteLine.TryDecode(GUIUtility.systemCopyBuffer, out var invite, out var error))
+            {
+                Messages.Message(InviteTexts.Problem(error), MessageTypeDefOf.RejectInput, false);
+                return;
+            }
+
+            // Show what the line holds in the address field, then ask. The field is not written to the settings file here.
+            var host = invite.Address.IndexOf(':') >= 0 ? "[" + invite.Address + "]" : invite.Address;
+            var before = Multiplayer.settings.serverAddress;
+            Multiplayer.settings.serverAddress = host + ":" + invite.Port;
+            // Cancel puts back what the field held, so a pasted address is not saved by a later settings write.
+            Find.WindowStack.Add(new Dialog_MessageBox(InviteTexts.Confirm(invite), InviteTexts.JoinButton,
+                () => JoinInvite(invite), "CancelButton".Translate(),
+                () => Multiplayer.settings.serverAddress = before, cancelAction: () => Multiplayer.settings.serverAddress = before));
+        }
+
+        private void JoinInvite(InviteData invite)
+        {
+            var decision = InviteJoinRules.Decide(invite, MpVersion.Version, WorkshopInstall.IsWorkshop,
+                (ulong)WorkshopInstall.ItemId.m_PublishedFileId, UpdateNow.SteamLacks.Contains(invite.Build));
+            var connector = ConnectorRegistry.LiteNet(invite.Address, invite.Port);
+
+            Close(false);
+            if (!decision.JoinNow)
+            {
+                Find.WindowStack.Add(new Dialog_MessageBox(decision.UpdateText, WorkshopTexts.UpdateNowButton,
+                    UpdateNow.ActionFor(connector.GetConnectionString(), invite.Build), "CancelButton".Translate()));
+                return;
+            }
+
+            try
+            {
+                ClientUtil.TryConnectWithWindow(connector);
+            }
+            catch (Exception e)
+            {
+                Messages.Message("MpInvalidAddress".Translate(), MessageTypeDefOf.RejectInput, false);
+                Log.Error($"Exception while joining a pasted invite {e}");
+            }
         }
 
         private static bool DirectConnect(string addr)

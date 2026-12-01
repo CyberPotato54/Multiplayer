@@ -7,8 +7,9 @@ public class OpsSettingsTest
 {
     private static readonly string[] DefaultKinds =
     {
-        "server.*", "player.joined", "player.left", "joinpoint.failed", "desync.*", "shutdown.*", "rollback.*",
-        "note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size", "mods.planned"
+        "server.*", "player.joined", "player.left", "joinpoint.failed", "desync.*", "shutdown.*", "rollback.requested", "rollback.applied", "rollback.refused",
+        "note.posted", "commandlog.failed", "commandlog.recovered", "joinpoint.stuck", "world.size", "mods.planned",
+        "knock.sent", "plan.*"
     };
 
     [TearDown]
@@ -264,5 +265,130 @@ public class OpsSettingsTest
         OpsToml.Apply(server, "[shutdown]\njoinPointLeadSeconds = 45\n");
 
         Assert.That(server.standaloneSettings.Ops.JoinPointLeadSeconds, Is.EqualTo(45));
+    }
+
+    [Test]
+    public void PublicAddress_DefaultsToEmpty()
+    {
+        Assert.That(OpsSettings.Default.PublicAddress, Is.EqualTo(""));
+        Assert.That(Ok("[onboarding]\nbuildHint = \"x\"\n").PublicAddress, Is.EqualTo(""));
+        Assert.That(Ok("[webhook]\nurl = \"\"\n").PublicAddress, Is.EqualTo(""));
+    }
+
+    [TestCase("play.example.org", "play.example.org", null)]
+    [TestCase("play.example.org:30503", "play.example.org", 30503)]
+    [TestCase("203.0.113.7", "203.0.113.7", null)]
+    [TestCase("203.0.113.7:1", "203.0.113.7", 1)]
+    [TestCase("[2001:db8::1]", "2001:db8::1", null)]
+    [TestCase("[2001:db8::1]:65535", "2001:db8::1", 65535)]
+    public void PublicAddress_AcceptsEachForm(string value, string address, int? port)
+    {
+        Assert.That(Ok($"[onboarding]\npublicAddress = \"{value}\"\n").PublicAddress, Is.EqualTo(value));
+        Assert.That(OpsSettings.TryParsePublicAddress(value, out var a, out var p), Is.True);
+        Assert.That(a, Is.EqualTo(address));
+        Assert.That(p, Is.EqualTo(port));
+    }
+
+    [TestCase("play.example.org:0")]
+    [TestCase("play.example.org:030502")]
+    [TestCase("play.example.org:00080")]
+    [TestCase("010.0.0.1")]
+    [TestCase("foo.123")]
+    [TestCase("foo.0x1f")]
+    [TestCase("foo.0x")]
+    [TestCase("0x7f.0x0.0x0.0x1")]
+    [TestCase("[2001:db8::1]:08080")]
+    [TestCase("play.example.org:65536")]
+    [TestCase("play.example.org:abc")]
+    [TestCase("play.example.org:")]
+    [TestCase("play.example.org:\u0661\u0662")]
+    [TestCase("2001:db8::1")]
+    [TestCase("[play.example.org]")]
+    [TestCase("[2001:db8::1")]
+    [TestCase("[2001:db8::1]x")]
+    [TestCase("[2001:db8::1]:")]
+    [TestCase("a b")]
+    [TestCase("1")]
+    [TestCase("http://play.example.org")]
+    [TestCase("play.example.org/x")]
+    [TestCase("play.example.org:1:2")]
+    [TestCase("1.2.3.256")]
+    public void PublicAddress_RefusesABadValue(string value)
+    {
+        Assert.That(OneProblem($"[onboarding]\npublicAddress = \"{value}\"\n"),
+            Does.Contain("onboarding.publicAddress").And.Contain("value not allowed"));
+        Assert.That(OpsSettings.TryParsePublicAddress(value, out _, out _), Is.False);
+    }
+
+    [Test]
+    public void PublicAddress_RefusesATooLongValue()
+    {
+        var value = new string('a', 256);
+        Assert.That(OneProblem($"[onboarding]\npublicAddress = \"{value}\"\n"),
+            Does.Contain("onboarding.publicAddress").And.Contain("too long").And.Not.Contain(value));
+        Assert.That(Ok($"[onboarding]\npublicAddress = \"{new string('a', 63)}.{new string('b', 63)}.example.org\"\n")
+            .PublicAddress.Length, Is.LessThan(255));
+    }
+
+    [Test]
+    public void TryParsePublicAddress_NeverThrows()
+    {
+        var random = new Random(5);
+        foreach (var text in new[] { "", "[", "]", "[]", "[]:", ":", "::", ":::", "[:]:1", "\0", "play\u0007.example.org", "play\t.example.org", "\u0661.\u0662.\u0663.\u0664:1" })
+        {
+            Assert.DoesNotThrow(() => OpsSettings.TryParsePublicAddress(text, out _, out _));
+            Assert.That(OpsSettings.TryParsePublicAddress(text, out _, out _), Is.False, text);
+        }
+        for (var i = 0; i < 2000; i++)
+        {
+            var chars = new char[random.Next(0, 40)];
+            const string pool = "[]:.%a1-\u0661 \0\u00e9z9";
+            for (var j = 0; j < chars.Length; j++) chars[j] = pool[random.Next(pool.Length)];
+            var text = new string(chars);
+            Assert.DoesNotThrow(() => OpsSettings.TryParsePublicAddress(text, out _, out _), text);
+        }
+    }
+
+    [Test]
+    public void AV011SettingsFile_WithNoPublicAddress_ReadsAsBefore()
+    {
+        var ops = Ok("[webhook]\nurl = \"\"\n[shutdown]\njoinPointLeadSeconds = 45\n[onboarding]\nbuildHint = \"Ask the owner\"\n");
+
+        Assert.That(ops.PublicAddress, Is.EqualTo(""));
+        Assert.That(ops.BuildHint, Is.EqualTo("Ask the owner"));
+        Assert.That(ops.JoinPointLeadSeconds, Is.EqualTo(45));
+    }
+
+    [Test]
+    public void TheExampleFile_Parses_WithAnEmptyPublicAddress()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir != null && !File.Exists(Path.Combine(dir, "deploy", "settings.example.toml")))
+            dir = Path.GetDirectoryName(dir);
+        Assert.That(dir, Is.Not.Null);
+
+        var ops = Ok(File.ReadAllText(Path.Combine(dir!, "deploy", "settings.example.toml")));
+
+        Assert.That(ops.PublicAddress, Is.EqualTo(""));
+        Assert.That(ops.BuildHint, Is.EqualTo(""));
+    }
+
+    [TestCase("nas1")]
+    [TestCase("DESKTOP-4F2K9Q1")]
+    [TestCase("server-01.lan1:30600")]
+    public void PublicAddress_AcceptsALanName(string value) =>
+        Assert.That(Ok("[onboarding]\npublicAddress = \"" + value + "\"\n").PublicAddress, Is.EqualTo(value));
+
+    [Test]
+    public void RollbackKept_IsNotInTheDefaultEvents_ButTheOtherRollbackKindsAre_AndEventsAddBringsItBack()
+    {
+        var defaults = OpsSettings.Default;
+        Assert.That(defaults.WantsEvent("rollback.kept"), Is.False, "a heal keeps a generation before every reload");
+        Assert.That(defaults.WantsEvent("rollback.requested"), Is.True);
+        Assert.That(defaults.WantsEvent("rollback.applied"), Is.True);
+        Assert.That(defaults.WantsEvent("rollback.refused"), Is.True);
+
+        var added = OpsToml.Read("[webhook]\nurl = \"https://example.com/h\"\neventsAdd = [\"rollback.kept\"]\n").Ops!;
+        Assert.That(added.WantsEvent("rollback.kept"), Is.True);
     }
 }

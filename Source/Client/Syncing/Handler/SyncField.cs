@@ -17,6 +17,7 @@ namespace Multiplayer.Client
         public bool inGameLoop;
 
         private bool cancelIfValueNull;
+        private Func<object, object, bool> cancelIf;
 
         private Action<object, object> preApply;
         private Action<object, object, object> postApply;
@@ -95,6 +96,9 @@ namespace Multiplayer.Client
             if (indexType != null)
                 index = SyncSerialization.ReadSyncObject(data, indexType);
 
+            if (cancelIf != null && cancelIf(target, value))
+                return;
+
             preApply?.Invoke(target, value);
 
             MpLog.Debug($"Set {memberPath} in {target} to {value}, map {data.MpContext().map}, index {index}");
@@ -171,6 +175,13 @@ namespace Multiplayer.Client
         public ISyncField InGameLoop()
         {
             inGameLoop = true;
+            return this;
+        }
+
+        /// <summary>Drops the command when the predicate, given the target and the new value, returns true.</summary>
+        public SyncField CancelIf(Func<object, object, bool> predicate)
+        {
+            cancelIf = predicate;
             return this;
         }
 

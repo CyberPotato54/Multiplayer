@@ -6,6 +6,7 @@ using Multiplayer.Client.Comp;
 using Multiplayer.Client.Desyncs;
 using Multiplayer.Client.Factions;
 using Multiplayer.Client.Patches;
+using Multiplayer.Client.Persistent;
 using Multiplayer.Client.Saving;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
@@ -25,13 +26,8 @@ public class AsyncWorldTimeComp : IExposable, ITickable
 
     public float TickRateMultiplier(TimeSpeed speed)
     {
-        if (Multiplayer.GameComp.asyncTime)
-        {
-            var enforcePause = Multiplayer.WorldComp.sessionManager.IsAnySessionCurrentlyPausing(null);
-
-            if (enforcePause)
-                return 0f;
-        }
+        if (PausedBySession())
+            return 0f;
 
         return speed switch
         {
@@ -43,6 +39,11 @@ public class AsyncWorldTimeComp : IExposable, ITickable
             _ => -1f
         };
     }
+
+    // Whether a pausing world session stops the world clock: only while async time is on. TickRateMultiplier decides with
+    // this and so does the speed reason of the interface, so the two cannot disagree.
+    public bool PausedBySession() =>
+        Multiplayer.GameComp.asyncTime && Multiplayer.WorldComp.sessionManager.IsAnySessionCurrentlyPausing(null);
 
     // Run at the speed of the fastest map or at chosen speed if there are no maps
     public TimeSpeed DesiredTimeSpeed
@@ -195,6 +196,9 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         AutoCatchUp.BeforeWorldCommand(cmd);
         TickPatch.currentExecutingCmdIssuedBySelf = cmd.IsIssuedBySelf() && !TickPatch.Simulating;
         TickPatch.currentExecutingCmdType = cmdType;
+        // The command's own faction id for the session owner checks (SessionIssuer). The previous value is taken here and
+        // the id is entered as the first statement of the try, so the finally puts it back even if the setup throws
+        var previousIssuer = SessionIssuer.executingFactionId;
 
         int randDepth = Rand.stateStack.Count;
         PreContext();
@@ -208,6 +212,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
 
         try
         {
+            SessionIssuer.EnterCommand(cmd.factionId);
             if (cmdType == CommandType.Sync)
             {
                 var handler = SyncUtil.HandleCmd(data);
@@ -298,6 +303,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
             PostContext();
             TickPatch.currentExecutingCmdIssuedBySelf = false;
             TickPatch.currentExecutingCmdType = null;
+            SessionIssuer.LeaveCommand(previousIssuer);
 
             Multiplayer.game.sync.TryAddCommandRandomState(randState);
 

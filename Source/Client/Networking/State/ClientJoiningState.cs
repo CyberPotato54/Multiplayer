@@ -247,7 +247,10 @@ namespace Multiplayer.Client
         {
             if (info.specialButtonTranslated != null || planned is not { } list) return;
 
-            var items = GetModsOffer.Missing(GetModsOffer.ItemsOf(list.mods), JoinData.IsModInstalledCached);
+            // A mod downloaded earlier this session is in no list the game has read yet, so a mod that reads as missing is
+            // checked once more after the installed mods are read again. Nothing missing costs no rebuild (P2).
+            var items = GetModsOffer.MissingRechecked(GetModsOffer.ItemsOf(list.mods), JoinData.IsModInstalledCached,
+                () => SteamManager.Initialized && list.verified && JoinData.RefreshInstalledMods());
             if (GetModsOffer.ForRefusal(SteamManager.Initialized, list.verified, GetModsOffer.WithWorkshopId(items)) != GetModsMode.DownloadOnly) return;
 
             AppendLine(ref info, GetModsTexts.RefusalLine);
@@ -373,6 +376,7 @@ namespace Multiplayer.Client
         // loaded, then connect. At the entry scene (a T12 during loading) it connects at once.
         internal static void ReconnectFromGame(IConnector connector)
         {
+            ViewRecallClient.NoteReconnect();
             if (Current.ProgramState == ProgramState.Entry && Current.Game == null)
             {
                 ClientUtil.TryConnectWithWindow(connector, false);
@@ -500,18 +504,21 @@ namespace Multiplayer.Client
                     if (GetModsOffer.ForCleanJoin(SteamManager.Initialized, planned?.verified == true, plannedWithId, offered))
                     {
                         offered = true;
-                        Find.WindowStack.Add(new Dialog_MessageBox(
-                            GetModsTexts.CleanJoinOffer(plannedWithId),
-                            GetModsTexts.CleanJoinDownload,
-                            () =>
-                            {
-                                GetModsWindow.RequestDownloads(plannedItems);
-                                Messages.Message(GetModsTexts.CleanJoinStarted(plannedWithId), MessageTypeDefOf.PositiveEvent, false);
-                                OfferFreezeOrJoin();
-                            },
-                            GetModsTexts.CleanJoinNotNow,
-                            OfferFreezeOrJoin,
-                            GetModsTexts.Title));
+                        // Both offers apply: one box holds them. Otherwise the single download box stays.
+                        if (!CleanJoinOffer.ShowMerged(remoteInfo, connector, plannedItems, plannedWithId,
+                                ProvedBootstrap is { Enabled: true }, StartDownloading))
+                            Find.WindowStack.Add(new Dialog_MessageBox(
+                                GetModsTexts.CleanJoinOffer(plannedWithId),
+                                GetModsTexts.CleanJoinDownload,
+                                () =>
+                                {
+                                    GetModsWindow.RequestDownloads(plannedItems);
+                                    Messages.Message(GetModsTexts.CleanJoinStarted(plannedWithId), MessageTypeDefOf.PositiveEvent, false);
+                                    OfferFreezeOrJoin();
+                                },
+                                GetModsTexts.CleanJoinNotNow,
+                                OfferFreezeOrJoin,
+                                GetModsTexts.Title));
                     }
                     else
                         OfferFreezeOrJoin();

@@ -23,6 +23,14 @@ public sealed class NotesCommand(MailboxService service) : ChatCommand
     public override void Execute(ChatCommandContext context) => service.Notes(context);
 }
 
+/// <summary>The <c>seen</c> command: lists each account's last visit. Everyone may use it.</summary>
+public sealed class SeenCommand(MailboxService service) : ChatCommand
+{
+    public override CommandAccess Access => CommandAccess.Everyone;
+    public override bool RaisesRunEvent(ChatCommandContext context) => false;
+    public override void Execute(ChatCommandContext context) => service.Seen(context);
+}
+
 /// <summary>The <c>mail</c> command: leaves mail for one account, or lists the caller's mail.</summary>
 public sealed class MailCommand(MailboxService service) : ChatCommand
 {

@@ -12,6 +12,9 @@ public static class ForkIds
     public const string OldFolderName = "Multiplayer";
     public const string BuildFileName = "BUILD.txt";
 
+    /// <summary>The fork's Steam Workshop item. About/PublishedFileId.txt holds the same number (AboutFolderTest).</summary>
+    public const ulong WorkshopItemId = 3845506957;
+
     // RimHUD finds Multiplayer by this display name, so About.xml keeps it; the Workshop title is separate.
     public const string ModName = "Multiplayer";
     public const string WorkshopTitle = "Multiplayer (LordRevan)";

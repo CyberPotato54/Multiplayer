@@ -215,14 +215,16 @@ public class VisitLinkWiringTest
     {
         var rate = ClientSource.Method(AsyncTimeFile, "AsyncTimeComp", "TickRateMultiplier");
         var statements = rate.Body!.Statements;
-        Assert.That(statements.Take(3).Select(Squash), Is.EqualTo(new[]
+        // The session test is the shared PausedBySession (the speed reason reads it too); its body is the same test.
+        Assert.That(statements.Take(1).Select(Squash), Is.EqualTo(new[] { "if(PausedBySession())return0f;" }));
+        var pausedBy = ClientSource.Method(AsyncTimeFile, "AsyncTimeComp", "PausedBySession");
+        Assert.That(pausedBy.Body!.Statements.Select(Squash), Is.EqualTo(new[]
         {
             "varcomp=map.MpComp();",
-            "varenforcePause=comp.sessionManager.IsAnySessionCurrentlyPausing(map)||" +
+            "returncomp.sessionManager.IsAnySessionCurrentlyPausing(map)||" +
             "Multiplayer.WorldComp.sessionManager.IsAnySessionCurrentlyPausing(map);",
-            "if(enforcePause)return0f;",
         }));
-        var sessionEnd = statements[2].Span.End;
+        var sessionEnd = statements[0].Span.End;
 
         // The own rate, then the group's rule over it and the others' own rates.
         var own = Local(rate, "OwnRate(speed)");
@@ -290,7 +292,7 @@ public class VisitLinkWiringTest
             SyntaxKind.IfStatement, SyntaxKind.SwitchStatement,
         }));
         Assert.That(Squash(ownRate.Body.Statements[0]),
-            Is.EqualTo("if(mapTicks<slower.forceNormalSpeedUntil)returnspeed==TimeSpeed.Paused?0:1;"));
+            Is.EqualTo("if(IsForcedNormal)returnspeed==TimeSpeed.Paused?0:1;"));
         Assert.That(ClientSource.Calls(ownRate), Is.Empty);
     }
 

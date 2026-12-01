@@ -4,9 +4,12 @@ using System.Linq;
 
 namespace Multiplayer.Common;
 
-/// <summary>One stored generation as retention sees it. Tiers lists the letters present, space separated.</summary>
+/// <summary>
+/// One stored generation as retention sees it. Tiers lists the letters present, space separated. Keep holds the names
+/// the sidecar history/keeps.toml gives it, space separated, sorted: auto-* names are tier A, owner names count in K.
+/// </summary>
 public sealed record GenerationInfo(string Id, int Seq, string Kind, DateTime CreatedUtc, int Tick, long Bytes,
-    string Issuer, string IssuerState, string ModsHash, string Tiers);
+    string Issuer, string IssuerState, string ModsHash, string Tiers, string Label = "", string Keep = "");
 
 public sealed record RetentionPlan(bool CanWrite, bool KeepNext, IReadOnlyList<string> DeleteFirst,
     IReadOnlyList<string> DeleteAfter, string Reason);
@@ -15,12 +18,12 @@ public static class GenerationRetention
 {
     private const string PrerestoreKind = "prerestore";
 
-    private sealed record Member(string Id, int Seq, string Kind, DateTime Utc, long Bytes);
+    private sealed record Member(string Id, int Seq, string Kind, DateTime Utc, long Bytes, string Label, string Keep = "");
 
     private static List<Member> Members(IReadOnlyList<GenerationInfo> all) =>
-        all.Select(g => new Member(g.Id, g.Seq, g.Kind, g.CreatedUtc.ToUniversalTime(), g.Bytes)).ToList();
+        all.Select(g => new Member(g.Id, g.Seq, g.Kind, g.CreatedUtc.ToUniversalTime(), g.Bytes, g.Label, g.Keep)).ToList();
 
-    /// <summary>The tier letters of every member, in the order R H D P. A member with no tier maps to "".</summary>
+    /// <summary>The tier letters of every member, in the order R H D P K A. A member with no tier maps to "".</summary>
     public static IReadOnlyDictionary<string, string> Tiers(IReadOnlyList<GenerationInfo> all, HistoryOptions s) =>
         TiersOf(Members(all), s);
 
@@ -31,19 +34,30 @@ public static class GenerationRetention
         var daily = FirstOfEach(set, m => m.Utc.Date, s.KeepDaily);
         var restore = new HashSet<string>(set.Where(m => m.Kind == PrerestoreKind).OrderByDescending(m => m.Seq)
             .Take(HistoryLimits.RestorePointsKept).Select(m => m.Id));
+        var labelled = new HashSet<string>(set.Where(m => m.Label.Length > 0 || OwnerKeep(m)).OrderByDescending(m => m.Seq)
+            .Take(HistoryLimits.LabelledKept).Select(m => m.Id));
 
         var result = new Dictionary<string, string>();
         foreach (var m in set)
         {
-            var letters = new List<string>(4);
+            var letters = new List<string>(6);
             if (recent.Contains(m.Id)) letters.Add("R");
             if (hourly.Contains(m.Id)) letters.Add("H");
             if (daily.Contains(m.Id)) letters.Add("D");
             if (restore.Contains(m.Id)) letters.Add("P");
+            if (labelled.Contains(m.Id)) letters.Add("K");
+            if (AutoKeep(m)) letters.Add("A");
             result[m.Id] = string.Join(" ", letters);
         }
         return result;
     }
+
+    private static IEnumerable<string> KeepNames(Member m) =>
+        m.Keep.Length == 0 ? Enumerable.Empty<string>() : m.Keep.Split(' ');
+
+    private static bool AutoKeep(Member m) => KeepNames(m).Any(CheckpointLabel.IsAuto);
+
+    private static bool OwnerKeep(Member m) => KeepNames(m).Any(k => !CheckpointLabel.IsAuto(k));
 
     private static HashSet<string> FirstOfEach(List<Member> set, Func<Member, DateTime> bucket, int keep)
     {
@@ -55,7 +69,7 @@ public static class GenerationRetention
     }
 
     public static RetentionPlan Plan(IReadOnlyList<GenerationInfo> all, long? nextBytes, DateTime nextUtc,
-        HistoryOptions s, long otherBytes, long? freeBytes, string nextKind = "joinpoint")
+        HistoryOptions s, long otherBytes, long? freeBytes, string nextKind = "joinpoint", string nextLabel = "")
     {
         var members = Members(all);
 
@@ -68,14 +82,15 @@ public static class GenerationRetention
 
         var b = nextBytes.Value;
         var seq = members.Count == 0 ? 1 : members.Max(m => m.Seq) + 1;
-        var next = new Member(GenerationId.Format(seq, nextUtc), seq, nextKind, nextUtc.ToUniversalTime(), b);
+        var next = new Member(GenerationId.Format(seq, nextUtc), seq, nextKind, nextUtc.ToUniversalTime(), b, nextLabel);
         var t = TiersOf(new List<Member>(members) { next }, s);
 
         var candidates = new List<Member>();
         candidates.AddRange(members.Where(m => t[m.Id].Length == 0).OrderBy(m => m.Seq));
         candidates.AddRange(members.Where(m => t[m.Id] == "R").OrderBy(m => m.Seq));
         candidates.AddRange(members.Where(m => HasLetter(t[m.Id], "H") && !HasLetter(t[m.Id], "D") &&
-                                               !HasLetter(t[m.Id], "P")).OrderBy(m => m.Seq));
+                                               !HasLetter(t[m.Id], "P") && !HasLetter(t[m.Id], "K") &&
+                                               !HasLetter(t[m.Id], "A")).OrderBy(m => m.Seq));
 
         var used = members.Sum(m => m.Bytes) + otherBytes;
         long freed = 0;

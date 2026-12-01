@@ -21,8 +21,11 @@ public sealed class LoginRound
     public ScramVerifier? Server { get; }
     public ServerLoginChallengePacket Challenge { get; }
 
+    /// <summary>True when Server is an invite's verifier, not the server password's (Q7).</summary>
+    public bool ServerIsInvite { get; }
+
     private LoginRound(string name, LoginIntent intent, byte[] clientNonce, ScramVerifier? account,
-        ScramVerifier? server, int protocol, int newIterations)
+        ScramVerifier? server, int protocol, int newIterations, bool serverIsInvite)
     {
         Name = name;
         Intent = intent;
@@ -31,6 +34,7 @@ public sealed class LoginRound
         Server = server;
         this.protocol = protocol;
         this.newIterations = newIterations;
+        ServerIsInvite = serverIsInvite;
         Challenge = new ServerLoginChallengePacket
         {
             serverNonce = Scram.RandomBytes(Scram.NonceBytes),
@@ -45,7 +49,8 @@ public sealed class LoginRound
     /// is not sent: the game uses the same constant.
     /// </summary>
     public static LoginRound Begin(string name, LoginIntent intent, byte[] clientNonce, ScramVerifier? account,
-        ScramVerifier? server, int protocol = MpVersion.Protocol, int newIterations = PasswordHash.Iterations)
+        ScramVerifier? server, int protocol = MpVersion.Protocol, int newIterations = PasswordHash.Iterations,
+        bool serverIsInvite = false)
     {
         if (name == null) throw new ArgumentNullException(nameof(name));
         if (Encoding.UTF8.GetByteCount(name) > byte.MaxValue)
@@ -60,7 +65,8 @@ public sealed class LoginRound
         if (newIterations < PasswordHash.MinIterations || newIterations > PasswordHash.MaxIterations)
             throw new ArgumentOutOfRangeException(nameof(newIterations));
 
-        return new LoginRound(name, intent, (byte[])clientNonce.Clone(), account, server, protocol, newIterations);
+        return new LoginRound(name, intent, (byte[])clientNonce.Clone(), account, server, protocol, newIterations,
+            serverIsInvite);
     }
 
     /// <summary>

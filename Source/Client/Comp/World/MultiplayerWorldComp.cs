@@ -23,6 +23,8 @@ public class MultiplayerWorldComp : IHasSessionData
     public SessionManager sessionManager = new(null);
     public VisitLinkComp visitLinks = new();
     public QuestOwnerComp questOwners = new();
+    public QuestHandOffComp questHandOffs = new();
+    public PawnClaimComp pawnClaims = new();
 
     // The spectator-only marks (spec 6.8, W5), written by ArchiveRouting.TryRedirect inside ticks and commands.
     public SpectatorNewsMarks spectatorOnlyNews = new();
@@ -54,6 +56,8 @@ public class MultiplayerWorldComp : IHasSessionData
         questOwners.Expose();
         ExposeSpectatorOnlyNews();
         ExposeAnsweredLetters();
+        questHandOffs.Expose();
+        pawnClaims.Expose();
 
         sessionManager.ExposeSessions();
         // Ensure a pause lock session exists if there's any pause locks registered

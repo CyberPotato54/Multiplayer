@@ -4,9 +4,11 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using Multiplayer.Client.Factions;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using Multiplayer.Common.Multifaction;
+using Multiplayer.Common.Presence;
 using Multiplayer.Client.Persistent;
 using RimWorld;
 using RimWorld.Planet;
@@ -24,7 +26,7 @@ public static class TimeControlPatch
 
     private static bool ShouldReset => Event.current.shift && Multiplayer.GameComp.IsLowestWins;
 
-    private static ITickable Tickable =>
+    internal static ITickable Tickable =>
         !WorldRendererUtility.WorldSelected && Multiplayer.GameComp.asyncTime
             ? Find.CurrentMap.AsyncTime()
             : Multiplayer.AsyncWorldTime;
@@ -125,6 +127,11 @@ public static class TimeControlPatch
         else if (normalSpeed == fastSpeed) // Slowed down
             Widgets.DrawLineHorizontal(rect.width * 2f, rect.height / 2f, rect.width * 2f);
 
+        HeldLockUi.Mark(new Rect(0f, 0f, TimeControls.TimeButSize.x * GameSpeeds.Length, TimeControls.TimeButSize.y), ViewedMap);
+        var speedReason = SpeedReason.Of(SpeedFactsReader.Read(Tickable));
+        if (speedReason != null)
+            TooltipHandler.TipRegion(new Rect(0f, 0f, TimeControls.TimeButSize.x * GameSpeeds.Length, TimeControls.TimeButSize.y),
+                new TipSignal(speedReason, 774230));
         Widgets.EndGroup();
         GenUI.AbsorbClicksInRect(timerRect);
         UIHighlighter.HighlightOpportunity(timerRect, "TimeControls");
@@ -355,6 +362,7 @@ public static class ColonistBarTimeControl
                 if (entry.map != null)
                 {
                     MpTimeControls.TimeControlButton(button, bgColor, entryTickable);
+                    HeldLockUi.Mark(button, entry.map);
                     drawXPos += TimeControls.TimeButSize.x;
                 }
                 else if (entryTickable.ActualRateMultiplier(TimeSpeed.Normal) == 0f)

@@ -232,7 +232,7 @@ public class LoginJoinTest
 
         Assert.That(WaitRefusal(client).Reason, Is.EqualTo(MpDisconnectReason.Protocol));
         Assert.That(client.State!.Received, Does.Not.Contain(Packets.Server_LoginChallenge));
-        Assert.That(Lines.Any(l => l.Contains("client protocol 5709, this server uses 5710")), Is.True);
+        Assert.That(Lines.Any(l => l.Contains("client protocol 5709, this server uses 5711")), Is.True);
     }
 
     [Test]

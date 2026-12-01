@@ -5,6 +5,8 @@ using System.Linq;
 using Ionic.Zlib;
 using Multiplayer.Client.Desyncs;
 using Multiplayer.Client.Saving;
+using Multiplayer.Client.Social;
+using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using Multiplayer.Common.Networking.Packet;
 using RimWorld;
@@ -96,8 +98,15 @@ namespace Multiplayer.Client
         public void HandleChat(ServerChatPacket packet)
         {
             VisitLinkPanel.NoteServerChat(packet.msg);
+            InviteCapture.NoteServerChat(packet.msg);
+            ServerBanner.Note(packet.msg);
+            AwayCollector.Note(packet.msg);
             Multiplayer.session.AddMsg(packet.msg, rawMessage: packet.rawMessage);
         }
+
+        /// <summary>A page the server sends after a request (S1, F4). It only fills the cache; windows read it from there.</summary>
+        [TypedPacketHandler]
+        public void HandlePage(ServerPagePacket packet) => PageCache.OnPage(packet);
 
         [TypedPacketHandler]
         public void HandleCursor(ServerCursorPacket packet)

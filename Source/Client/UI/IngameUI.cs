@@ -1,5 +1,7 @@
 using HarmonyLib;
 using Multiplayer.Common;
+using Multiplayer.Common.Presence;
+using Multiplayer.Client.AsyncTime;
 using RimWorld;
 using System;
 using System.Collections.Generic;
@@ -20,6 +22,9 @@ namespace Multiplayer.Client
         public static List<Func<float, float>> upperRightDrawers =
         [
             DoChatAndTicksBehind,
+            ServerBanner.Draw,
+            ViewRecallClient.Tick,
+            AwayCollector.Tick,
             IngameDebug.DoDevInfo,
             IngameDebug.DoDebugModeLabel,
             IngameDebug.DoTimeDiffLabel
@@ -65,7 +70,9 @@ namespace Multiplayer.Client
             if (TickPatch.Simulating)
             {
                 IngameModal.DrawModalWindow(
-                    TickPatch.simulating.simTextKey.Translate(),
+                    JoinTimer.CatchingUp && TickPatch.simulating.targetIsTickUntil
+                        ? JoinProgress.CatchUpText(JoinTimer.CatchUpDone(TickPatch.Timer), JoinTimer.CatchUpTotal(TickPatch.tickUntil))
+                        : TickPatch.simulating.simTextKey.Translate(),
                     () => TickPatch.Simulating,
                     TickPatch.simulating.onCancel,
                     TickPatch.simulating.cancelButtonKey.Translate()
@@ -122,7 +129,7 @@ namespace Multiplayer.Client
 
             var btnRect = new Rect(x, y, BtnWidth, BtnHeight);
             var chatColor = session.players.Any(p => p.status == PlayerStatus.Desynced) ? "#ff5555" : "#dddddd";
-            var hasUnread = session.hasUnread ? "*" : "";
+            var hasUnread = (session.hasUnread ? "*" : "") + (session.unreadServer > 0 ? "!" : "");
             var chatLabel = $"{"MpChatButton".Translate()} <color={chatColor}>({session.players.Count})</color>{hasUnread}";
 
             TooltipHandler.TipRegion(btnRect, "MpChatHotkeyInfo".Translate() + " " + MultiplayerStatic.ToggleChatDef.MainKeyLabel);
@@ -173,6 +180,10 @@ namespace Multiplayer.Client
 
             if (!WorldRendererUtility.WorldSelected)
                 text += $"\n\nCurrent map avg TPS: {tps:0.00}";
+
+            var speedReason = SpeedReason.Of(SpeedFactsReader.ReadViewed());
+            if (speedReason != null)
+                text += $"\n\n{speedReason}";
         }
 
         private static void HandleUiEventsWhenSimulating()

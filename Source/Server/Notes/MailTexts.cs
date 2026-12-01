@@ -53,6 +53,13 @@ public static class MailTexts
     public static string MoreMail(int count) => $"{count} more: type /mail.";
     public static string MailListHeader(int total, int unread) => $"Your mail ({total}, {unread} unread):";
 
+    public const string NobodyJoined = "Nobody has joined yet.";
+    public const string SeenDescription = "Lists every account with its last visit and whether it is online now.";
+    public static string SeenHeader(int n) => n == 1 ? "Seen (1 account):" : $"Seen ({n} accounts):";
+    public static string SeenOnline(string name) => $"- {name}: online now";
+    public static string SeenAway(string name, string ago, string utc) => $"- {name}: {ago} ({utc})";
+    public static string SeenMore(int n) => $"{n} more not shown.";
+
     public static string NotePostedEvent(string author, string text) => $"{author} left a note: {text}";
     public static string MailSentEvent(string from, string to) => $"{from} left mail for {to}.";
 }

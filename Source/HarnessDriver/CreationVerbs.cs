@@ -87,6 +87,55 @@ namespace Multiplayer.Harness.Driver
         }
     }
 
+    /// <summary>pawn-read pawnId: the pawn's id, full name and whether it lives, as one read event (what=pawn).
+    /// Both roles run it as a tick step at one timer, so the verdict compares the two names (Verdict.ReadDifferences).
+    /// Writes no game state.</summary>
+    internal sealed class PawnReadVerb : Verb
+    {
+        private readonly PlanRunner runner;
+
+        public PawnReadVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (Current.Game == null)
+                throw new InvalidOperationException("pawn-read needs a game");
+            var id = VerbArgs.Int("pawn id", args[0]);
+            var pawn = DlcReads.FindAnyThing(id) as Pawn;
+            Reads.Write(runner, "pawn", DlcChecks.PawnReadText(pawn != null, id,
+                pawn == null || pawn.Name == null ? null : pawn.Name.ToStringFull, pawn != null && pawn.Dead));
+        }
+    }
+
+    /// <summary>bind-newborn name mapId: binds $name to the id of the one spawned pawn of the map that still awaits a
+    /// name (a naming deadline of 0 or more) and writes bind. Throws when none does, or when several do, naming the
+    /// count. Writes no game state.</summary>
+    internal sealed class BindNewbornVerb : Verb
+    {
+        private readonly PlanRunner runner;
+
+        public BindNewbornVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (Current.Game == null)
+                throw new InvalidOperationException("bind-newborn needs a game");
+            if (DlcChecks.CheckDrive("bind-newborn", args) is { } refusal)
+                throw new ArgumentException(refusal);
+            var pawns = DlcReads.AwaitingName(VerbArgs.Int("map id", args[1]));
+            if (pawns.Count != 1)
+                throw new InvalidOperationException("bind-newborn: " + Reads.Num(pawns.Count) +
+                                                    " pawns of map " + args[1] + " await a name, not one");
+            runner.Bind(args[0], Reads.Num(pawns[0].thingIDNumber));
+        }
+    }
+
     /// <summary>static-read name: a static the game sets once per process (audit R20). Reading it runs its class
     /// constructor when no code of the process has, as the game's own first read would.</summary>
     internal sealed class StaticReadVerb : Verb

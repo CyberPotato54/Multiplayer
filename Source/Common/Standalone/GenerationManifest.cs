@@ -46,7 +46,7 @@ public sealed record ManifestFile(string Path, long Bytes, string Sha256);
 
 public sealed record GenerationManifest(int Format, string Id, int Seq, string Kind, bool Staged, DateTime CreatedUtc,
     int Tick, string Issuer, string IssuerState, string ServerVersion, string ModsHash, string Request, long Bytes,
-    IReadOnlyList<ManifestFile> Files)
+    IReadOnlyList<ManifestFile> Files, string Label = "")
 {
     public const string FileName = "generation.toml";
 
@@ -70,6 +70,7 @@ public sealed record GenerationManifest(int Format, string Id, int Seq, string K
         sb.Append("modsHash = ").Append(TomlText.Quote(ModsHash)).Append('\n');
         sb.Append("request = ").Append(TomlText.Quote(Request)).Append('\n');
         sb.Append("bytes = ").Append(Bytes.ToString(inv)).Append('\n');
+        if (Label.Length > 0) sb.Append("label = ").Append(TomlText.Quote(Label)).Append('\n');
         foreach (var file in Files)
         {
             sb.Append("\n[[file]]\n");
@@ -167,8 +168,14 @@ public sealed record GenerationManifest(int Format, string Id, int Seq, string K
             return false;
         }
 
+        // Optional (v0.1.2). A value that is not a label reads as no label, so a damaged line never loses a generation.
+        var label = root.TryGetValue("label", out var labelValue) && labelValue is string labelText
+            ? CheckpointLabel.Normalize(labelText) ?? ""
+            : "";
+        if (CheckpointLabel.IsReserved(label)) label = "";
+
         manifest = new GenerationManifest(1, id, (int)seq, kind, staged, created, (int)tick, issuer, issuerState,
-            serverVersion, modsHash, request, bytes, files);
+            serverVersion, modsHash, request, bytes, files, label);
         return true;
     }
 

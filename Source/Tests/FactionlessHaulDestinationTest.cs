@@ -159,6 +159,74 @@ public class FactionlessHaulDestinationTest
         Assert.That(Holds(A, sarcophagus), Is.True);
     }
 
+    // ---- The haul source list (Q3 follow-up) ----
+
+    [Test]
+    public void AFactionlessSource_RegisteredUnderA_RemovedUnderB_LeavesNoEntryAndNoError()
+    {
+        var stand = Call("NewSource", "OutfitStand1")!;
+        Call("RegisterSource", A, stand);
+
+        Call("RemoveSource", B, stand);
+
+        Assert.That(Errors(), Is.Empty);
+        Assert.That(Call("HoldsSource", A, stand), Is.False);
+        Assert.That(Call("Removals"), Is.EqualTo($"OutfitStand1@{A}"));
+        Assert.That(Call("CurrentFaction"), Is.EqualTo(B), "the context is back");
+        Assert.That(Call("Depth"), Is.EqualTo(0), "every push has its pop");
+    }
+
+    [Test]
+    public void ASourceInTheCurrentList_IsRemovedFromItAlone()
+    {
+        var stand = Call("NewSource", "OutfitStand1")!;
+        Call("RegisterSource", A, stand);
+        Call("RegisterSource", B, stand);
+
+        Call("RemoveSource", B, stand);
+
+        Assert.That(Errors(), Is.Empty);
+        Assert.That(Call("HoldsSource", B, stand), Is.False);
+        Assert.That(Call("HoldsSource", A, stand), Is.True, "vanilla removes from the current list");
+    }
+
+    [Test]
+    public void ASourceNoListHolds_KeepsVanillasError()
+    {
+        var stand = Call("NewSource", "OutfitStand1")!;
+
+        Call("RemoveSource", B, stand);
+
+        Assert.That(Errors(), Has.Count.EqualTo(1));
+        Assert.That(Errors()[0], Does.StartWith("Removing haul source that isn't registered"));
+    }
+
+    [Test]
+    public void AStorageBuilding_RegisteredUnderA_RemovedUnderB_LeavesNoEntryInEitherList()
+    {
+        var bookcase = Call("NewStorage", "Bookcase1")!;
+        Call("RegisterStorage", A, bookcase);
+
+        Call("RemoveStorage", B, bookcase);
+
+        Assert.That(Errors(), Is.Empty);
+        Assert.That(Call("HoldsStorage", A, bookcase), Is.False);
+        Assert.That(Call("HoldsSource", A, bookcase), Is.False);
+    }
+
+    [Test]
+    public void WithoutMultiplayer_TheSourceRemovalIsVanilla()
+    {
+        var stand = Call("NewSource", "OutfitStand1")!;
+        Call("RegisterSource", A, stand);
+        Call("SetClient", false);
+
+        Call("RemoveSource", B, stand);
+
+        Assert.That(Errors(), Has.Count.EqualTo(1));
+        Assert.That(Call("HoldsSource", A, stand), Is.True);
+    }
+
     // ---- Driving the stand-in map ----
 
     // Spawn: a destination without a pushed faction registers in the faction data current then.
@@ -204,7 +272,10 @@ public class FactionlessHaulDestinationTest
             public class FactionDef { public bool isPlayer; }
             public class Faction { public int loadID; public FactionDef def = new FactionDef(); }
             public class FactionManager { public List<Faction> all = new List<Faction>(); }
+            public interface IHaulSource { }
             public class HaulBuilding : Verse.Thing, IHaulDestination { }
+            public class SourceBuilding : Verse.Thing, IHaulSource { }
+            public class StorageBuilding : Verse.Thing, IHaulDestination, IHaulSource { }
             public class Zone : IHaulDestination { public string label; public override string ToString() => label; }
 
             // Vanilla's add and remove (decompile HaulDestinationManager.cs) for a destination without a slot group.
@@ -236,6 +307,29 @@ public class FactionlessHaulDestinationTest
                     }
                     allHaulDestinationsInOrder.Remove(haulDestination);
                     Probe.World.removals.Add(haulDestination + "@" + Probe.World.current?.loadID);
+                }
+
+                private readonly List<IHaulSource> allHaulSourcesInOrder = new List<IHaulSource>();
+                public List<IHaulSource> AllHaulSourcesListForReading => allHaulSourcesInOrder;
+
+                public void AddHaulSource(IHaulSource source)
+                {
+                    if (allHaulSourcesInOrder.Contains(source))
+                    {
+                        Verse.Log.Error("Double-added haul source " + source);
+                        return;
+                    }
+                    allHaulSourcesInOrder.Add(source);
+                }
+
+                public void RemoveHaulSource(IHaulSource source)
+                {
+                    if (!allHaulSourcesInOrder.Remove(source))
+                    {
+                        Verse.Log.Error("Removing haul source that isn't registered " + source);
+                        return;
+                    }
+                    Probe.World.removals.Add(source + "@" + Probe.World.current?.loadID);
                 }
             }
         }
@@ -351,6 +445,42 @@ public class FactionlessHaulDestinationTest
                     Set(map, ById(factionId));
                     map.haulDestinationManager.RemoveHaulDestination(building);
                 }
+
+                public static RimWorld.SourceBuilding NewSource(string label) => new RimWorld.SourceBuilding { label = label };
+                public static RimWorld.StorageBuilding NewStorage(string label) => new RimWorld.StorageBuilding { label = label };
+
+                public static void RegisterSource(int factionId, RimWorld.IHaulSource source)
+                {
+                    Set(map, ById(factionId));
+                    map.haulDestinationManager.AddHaulSource(source);
+                }
+
+                public static void RemoveSource(int factionId, RimWorld.IHaulSource source)
+                {
+                    Set(map, ById(factionId));
+                    map.haulDestinationManager.RemoveHaulSource(source);
+                }
+
+                public static void RegisterStorage(int factionId, RimWorld.StorageBuilding building)
+                {
+                    Set(map, ById(factionId));
+                    map.haulDestinationManager.AddHaulDestination(building);
+                    map.haulDestinationManager.AddHaulSource(building);
+                }
+
+                // Thing.DeSpawn removes the destination first, then the source.
+                public static void RemoveStorage(int factionId, RimWorld.StorageBuilding building)
+                {
+                    Set(map, ById(factionId));
+                    map.haulDestinationManager.RemoveHaulDestination(building);
+                    map.haulDestinationManager.RemoveHaulSource(building);
+                }
+
+                public static bool HoldsSource(int factionId, RimWorld.IHaulSource source) =>
+                    map.mpComp.factionData[factionId].haulDestinationManager.AllHaulSourcesListForReading.Contains(source);
+
+                public static bool HoldsStorage(int factionId, RimWorld.StorageBuilding b) =>
+                    map.mpComp.factionData[factionId].haulDestinationManager.AllHaulDestinationsListForReading.Contains(b);
 
                 public static void Claim(RimWorld.HaulBuilding building, int factionId) => building.Faction = ById(factionId);
 

@@ -105,7 +105,7 @@ public class RestoreRequestTest
         Assert.That(copy.Request, Is.EqualTo("2026-11-14T21:05:44Z " + T));
         AssertSame(before, GenerationWorld(copy.Id));
         var index = info.FindIndex(l => l.StartsWith("Rollback: kept the replaced state as generation " + copy.Id));
-        var applied = info.FindIndex(l => l == $"Rollback: applied generation {T}. The world is at tick 90.");
+        var applied = info.FindIndex(l => l == $"Rollback: applied generation {T}. The world is at tick 90, 0 game days 0 hours before the state it replaced.");
         Assert.That(index, Is.GreaterThanOrEqualTo(0));
         Assert.That(applied, Is.GreaterThan(index));
         var ev = run.History.StartEvents.Single(e => e.Kind == "rollback.applied");
@@ -209,7 +209,9 @@ public class RestoreRequestTest
         Assert.That(Prerestores().Count, Is.EqualTo(1));
         var ev = run.History.StartEvents.Single(e => e.Kind == "rollback.applied");
         Assert.That(ev.Data["tick"], Is.EqualTo("90"));
-        Assert.That(info, Does.Contain($"Rollback: applied generation {T}. The world is at tick 90."));
+        Assert.That(info, Does.Contain($"Rollback: applied generation {T}. The world is at tick 90, 0 game days 0 hours before the state it replaced."));
+        Assert.That(ev.Data["lostTicks"], Is.EqualTo("60"), "the replaced state is at tick 150");
+        Assert.That(ev.Text, Is.EqualTo($"Rollback: applied generation {T}. The world is at tick 90, 0 game days 0 hours before the state it replaced."));
     }
 
     [Test]
@@ -223,7 +225,10 @@ public class RestoreRequestTest
 
         Assert.That(Prerestores(), Is.Empty);
         Assert.That(info.Any(l => l.StartsWith("Rollback: kept the replaced state")), Is.False);
-        Assert.That(run.History.StartEvents.Single(e => e.Kind == "rollback.applied").Data["prerestore"], Is.EqualTo(""));
+        var applied = run.History.StartEvents.Single(e => e.Kind == "rollback.applied");
+        Assert.That(applied.Data["prerestore"], Is.EqualTo(""));
+        Assert.That(applied.Data.ContainsKey("lostTicks"), Is.False, "no restore point, so no loss is known");
+        Assert.That(applied.Text, Is.EqualTo($"Rollback: applied generation {T}. The world is at tick 90."));
         AssertSame(GenerationWorld(T), SavedWorld());
     }
 
@@ -374,7 +379,7 @@ public class RestoreRequestTest
         Generations.Start(dir.Path, envRestore: "136", utc: Worlds.Now.AddHours(1));
 
         Assert.That(info, Has.None.Contains("is ignored because restore.request exists"));
-        Assert.That(info, Does.Contain($"Rollback: applied generation {T}. The world is at tick 90."));
+        Assert.That(info, Does.Contain($"Rollback: applied generation {T}. The world is at tick 90, 0 game days 0 hours before the state it replaced."));
         Assert.That(HandledValue(), Is.EqualTo("136"));
         info.Clear();
 
@@ -536,7 +541,7 @@ public class RestoreRequestTest
         {
             Assert.That(info.Count(l => l.StartsWith("Rollback: applied")), Is.EqualTo(1), "applied lines");
             Assert.That(info, Does.Contain($"Rollback: kept the replaced state as generation {copy.Id} (prerestore, tick 150)."));
-            Assert.That(info, Does.Contain($"Rollback: applied generation {T}. The world is at tick 90."));
+            Assert.That(info, Does.Contain($"Rollback: applied generation {T}. The world is at tick 90, 0 game days 0 hours before the state it replaced."));
             Assert.That(run.History.StartEvents.Where(x => x.Kind == "rollback.applied").Select(x => x.Data["prerestore"]),
                 Is.EqualTo(new[] { copy.Id }), "rollback.applied");
             Assert.That(HandledValue(), Is.EqualTo("136"));
@@ -602,7 +607,9 @@ public class RestoreRequestTest
 
     // ---- Hardening round 3: a rollback that step 3 finishes, and a marker that cannot be deleted ----
 
-    private static readonly string Applied = $"Rollback: applied generation {T}. The world is at tick 90.";
+    private static readonly string Applied = $"Rollback: applied generation {T}. The world is at tick 90, 0 game days 0 hours before the state it replaced.";
+    // A rollback whose restore point is unknown keeps the short words.
+    private static readonly string AppliedUnknown = $"Rollback: applied generation {T}. The world is at tick 90.";
 
     private static string H11(string copy) => $"Rollback: kept the replaced state as generation {copy} (prerestore, tick 150).";
 
@@ -955,7 +962,7 @@ public class RestoreRequestTest
             Assert.That(second.Stop, Is.Null);
             Assert.That(info, Has.None.StartWith("Rollback: kept the replaced state"));
             Assert.That(info, Has.None.EqualTo(UnknownRestorePoint));
-            Assert.That(info.Count(l => l == Applied), Is.EqualTo(1), "applied lines");
+            Assert.That(info.Count(l => l == AppliedUnknown), Is.EqualTo(1), "applied lines");
             Assert.That(AppliedRestorePoints(second.History), Is.EqualTo(new[] { "" }), "rollback.applied");
             AssertSame(GenerationWorld(T), SavedWorld());
         });
@@ -973,7 +980,7 @@ public class RestoreRequestTest
         Assert.Multiple(() =>
         {
             Assert.That(run.Stop, Is.Null);
-            Assert.That(info.Take(2), Is.EqualTo(new[] { UnknownRestorePoint, Applied }));
+            Assert.That(info.Take(2), Is.EqualTo(new[] { UnknownRestorePoint, AppliedUnknown }));
             Assert.That(AppliedRestorePoints(run.History), Is.EqualTo(new[] { "" }), "rollback.applied");
             AssertSame(GenerationWorld(T), SavedWorld());
         });
@@ -1054,7 +1061,7 @@ public class RestoreRequestTest
             Assert.That(second.Stop, Is.Null);
             Assert.That(info, Has.None.StartWith("Rollback: kept the replaced state"));
             Assert.That(info, Has.None.Contains(older));
-            Assert.That(info, Does.Contain(Applied));
+            Assert.That(info, Does.Contain(AppliedUnknown));
             Assert.That(AppliedRestorePoints(second.History), Is.EqualTo(new[] { "" }), "rollback.applied");
             AssertSame(GenerationWorld(T), SavedWorld());
         });
@@ -1197,7 +1204,7 @@ public class RestoreRequestTest
     public void HandledMpRestore_IsNotAppliedAgain_WhenStateTomlIsDamaged(string damage)
     {
         Generations.Start(dir.Path, envRestore: "136", utc: Worlds.Now.AddHours(1));
-        Assert.That(info, Does.Contain($"Rollback: applied generation {T}. The world is at tick 90."));
+        Assert.That(info, Does.Contain($"Rollback: applied generation {T}. The world is at tick 90, 0 game days 0 hours before the state it replaced."));
         Assert.That(HandledValue(), Is.EqualTo("136"));
         File.WriteAllBytes(SavedPath("state.bin"), BitConverter.GetBytes(95));
         info.Clear();
@@ -1286,7 +1293,7 @@ public class RestoreRequestTest
 
         Generations.Start(dir.Path, utc: Worlds.Now.AddHours(3));
 
-        Assert.That(info, Does.Contain($"Rollback: applied generation {T}. The world is at tick 90."));
+        Assert.That(info, Does.Contain($"Rollback: applied generation {T}. The world is at tick 90, 0 game days 0 hours before the state it replaced."));
     }
 
     [Test]
@@ -1607,7 +1614,7 @@ public class RestoreRequestTest
             {
                 $"Rollback: the restore point of this rollback, generation {copy.Id}, is no longer a generation in history/. " +
                 "saves lists the prerestore generations.",
-                Applied,
+                AppliedUnknown,
             }));
             Assert.That(AppliedRestorePoints(second.History), Is.EqualTo(new[] { "" }), "rollback.applied");
             AssertSame(GenerationWorld(T), SavedWorld());

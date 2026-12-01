@@ -16,6 +16,9 @@ public sealed class WebhookCommand(MultiplayerServer server, WebhookSender sende
 
     private DateTime? lastTestUtc;
 
+    /// <summary>The last result of the Discord status message while it is on, else null. Set by the runtime.</summary>
+    public Func<string?>? StatusMessageResult { get; init; }
+
     public override CommandAccess Access => CommandAccess.Local;
 
     public override void Execute(ChatCommandContext context)
@@ -50,6 +53,12 @@ public sealed class WebhookCommand(MultiplayerServer server, WebhookSender sende
 
         context.Source.SendMsg(
             $"Webhook: {c.Format} to {c.Host}, {c.Kinds} kinds, queued {c.Queued}, sent {c.Sent}, failed {c.Failed}, dropped {c.Dropped}, last {last}.");
+        var kinds = sender.Settings.WebhookEvents;
+        context.Source.SendMsg(kinds.Count == 0
+            ? "Webhook events: none."
+            : "Webhook events: " + string.Join(", ", kinds) + ".");
+        if (StatusMessageResult?.Invoke() is { } statusMessage)
+            context.Source.SendMsg("Status message: " + statusMessage + ".");
     }
 
     private void Test(ChatCommandContext context)

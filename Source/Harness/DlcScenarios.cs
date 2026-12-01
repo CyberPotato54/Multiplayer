@@ -30,11 +30,21 @@ public static class DlcScenarios
 
     public static readonly IReadOnlyList<string> Names =
     [
-        SeedMaker, Day6Maker, "dlc-timejump", "dlc-bio1", "dlc-bio2", "dlc-ano4", "dlc-ano6", "dlc-mono1", "dlc-mono2",
+        SeedMaker, Day6Maker, "dlc-timejump", "dlc-bio1", BioOneReturnRow, "dlc-bio2", "dlc-ano4", "dlc-ano6", "dlc-mono1", "dlc-mono2",
         "dlc-mono3", "dlc-mono-end", "dlc-ri2", "dlc-quest1", "dlc-hold2", "dlc-hold3", "dlc-anim", "dlc-fish",
         "dlc-ransom", Save1, "dlc-save2", "dlc-guard-off", "dlc-guard-on", UnsafeForged, UnsafeReload,
-        IncidentOwnTick, IncidentHeld, IncidentRoute,
+        IncidentOwnTick, IncidentHeld, IncidentRoute, TradeRowName, BabyRowName,
     ];
+
+    /// BABY, backlog D1 (v0.1.2, plan-harness-ext Task 10): a baby whose naming deadline passes gets the same real name on
+    /// both PCs, applied by the simulation (BabyNamingDeadline).
+    public const string BabyRowName = "dlc-baby";
+
+    /// R-TRADE (v0.1.2, plan-harness-ext Task 9): a trader's quest is given when the trade is cancelled (TRADE-1).
+    public const string TradeRowName = "dlc-trade";
+
+    /// R-BIO1's return half (v0.1.2, plan-harness-ext Task 8): the child leaves on a caravan and comes back.
+    public const string BioOneReturnRow = "dlc-bio1-return";
 
     /// The rows of plan U Task 6 (S-design section 7, rows 1 and 2): forged unsafe actions while the server forbids
     /// them, from the start (forged) and after a live reload turned the flag off (reload).
@@ -78,19 +88,15 @@ public static class DlcScenarios
     /// The longest collapse of a pit gate (PitGate.CollapseDurationTicks 25,000 to 27,500 ticks).
     public const int PitCollapseMaxTicks = 27500;
 
-    /// The timers after ActAt plus PitEmergeMaxTicks by which dlc-mono3's A has sent pit-collapse: the incident at
-    /// 300, the bind 600 timers after the latest emergence (PitBindAt), with room for the frames before the send.
+    /// The timers after ActAt plus PitEmergeMaxTicks by which dlc-mono3's A has sent pit-collapse: the incident at 300,
+    /// then the emergence signal, the bind and the send in the next frames, inside the gate's 450-tick cooldown
+    /// (PitGate.IsCoolingDown), with room for the frames before the send.
     public const int PitCollapseBeginBy = 1200;
 
     /// The latest emergence of the pit gate after the PitGate incident: the incident spawns a PitGateSpawner whose
     /// gate comes groundSpawnerSpawnDelay (5,000 to 20,000 ticks) later. Ticks count as timers here (a map plays at
     /// least one tick per timer while it runs).
     public const int PitEmergeMaxTicks = 20000;
-
-    /// The deadline of dlc-mono3's bind: 600 timers after the latest emergence. Both roles bind the gate at this timer,
-    /// so a gate that never emerges fails the bind (`error plan`, "bind-thing: no spawned PitGate on map ...") long
-    /// before the run's slow limit.
-    public const int PitBindAt = ActAt + 300 + PitEmergeMaxTicks + 600;
 
     // The rig operator confirms these on the first run ([unsure] in plan-L7).
     public const string SightstealerLetter = "ThreatBig", RitualDef = "SummonAnimals";
@@ -136,6 +142,7 @@ public static class DlcScenarios
             [Day6Maker] = Base,
             ["dlc-timejump"] = Base,
             ["dlc-bio1"] = [.. Base, "child"],
+            [BioOneReturnRow] = [.. Base, "child"],
             ["dlc-bio2"] = [.. Base, "child"],
             ["dlc-ano4"] = Base,
             ["dlc-ano6"] = [.. Base, "aLandX", "aLandZ"],
@@ -159,6 +166,8 @@ public static class DlcScenarios
             [IncidentOwnTick] = Base,
             [IncidentHeld] = Base,
             [IncidentRoute] = Base,
+            [TradeRowName] = Base,
+            [BabyRowName] = Base,
         };
 
     /// The ticks a run of the row plays when --ticks is not given.
@@ -181,6 +190,13 @@ public static class DlcScenarios
         "dlc-mono3" => ActAt + PitCollapseBeginBy + PitEmergeMaxTicks + PitCollapseMaxTicks + 1800,
         IncidentHeld => 18000,
         IncidentRoute => 24000,
+        // The trip: the session, the form and the enter (about 4,000 timers), then the return reads.
+        BioOneReturnRow => ActAt + 9000,
+        // The trader arrives, walks in and meets the negotiator, the trade opens and is cancelled 300 timers later.
+        TradeRowName => ActAt + 9000,
+        // The deadline is 60,000 map ticks after the birth (PawnGenerator.GenerateRandomAge); the check reads 1,200 timers
+        // past it, and the row runs 4,800 more, so the second read and the end check fit.
+        BabyRowName => ActAt + BabyDeadlineTicks + 6000,
         Save1 => 9000,
         _ => 12000,
     };
@@ -194,12 +210,24 @@ public static class DlcScenarios
         scenario is "dlc-guard-on" or "dlc-mono-end" or UnsafeReload;
 
     /// A text when the launch modes cannot carry the row, else null: dlc-ano4's control reads A's camera, and a batch
-    /// camera's view rect holds no cell (the batch display is 0x0), so A is windowed (`--mixed`, or `--windowed`).
-    /// `run` refuses the other modes; the builder does not read the mode.
-    public static string? ModeRefusal(string scenario, LaunchMode a, LaunchMode b) =>
-        scenario == "dlc-ano4" && a != LaunchMode.Windowed
-            ? "dlc-ano4 needs a windowed A (a batch camera's view rect holds no cell): run it with --mixed"
-            : null;
+    /// camera's view rect holds no cell (the batch display is 0x0), so A is windowed (`--mixed`, or `--windowed`). The
+    /// four monolith gizmo rows (dlc-guard-off, dlc-guard-on, dlc-mono-end, dlc-unsafe-reload) read or click the
+    /// Activate command, and vanilla's gizmo code needs textures a batch instance lacks (the batch tries ended
+    /// `error plan` on a null terrain texture). dlc-bio1-return's caravan-enter builds the map parent's float menu
+    /// options, which need the game's GUI text, so a batch A threw in rig round 1 (A8) and the row is windowed-only. `run`
+    /// refuses the other modes; the builder does not read the mode.
+    public static string? ModeRefusal(string scenario, LaunchMode a, LaunchMode b) => scenario switch
+    {
+        "dlc-ano4" when a != LaunchMode.Windowed =>
+            "dlc-ano4 needs a windowed A (a batch camera's view rect holds no cell): run it with --mixed",
+        "dlc-bio1-return" when a != LaunchMode.Windowed =>
+            "dlc-bio1-return clicks the caravan's Enter option, which builds float menu options, and a batch instance " +
+            "has no GUI text (Verse.Text throws: only call GUI functions from inside OnGUI): run it with --mixed or --windowed",
+        "dlc-guard-off" or "dlc-guard-on" or "dlc-mono-end" or UnsafeReload when a != LaunchMode.Windowed =>
+            scenario + " reads or clicks the monolith's Activate command, and vanilla's gizmo code needs textures that " +
+            "a batch instance lacks: run it with --mixed or --windowed",
+        _ => null,
+    };
 
     /// The seed the row runs on; null for dlc-save1, which takes second-colony's (a multifaction seed).
     public static string? SeedOf(string scenario) => scenario switch
@@ -212,6 +240,11 @@ public static class DlcScenarios
         _ => DlcSeed,
     };
 
+    /// The seed a DLC row takes when the command gives none: the row's own seed. Null for a scenario that is no DLC row and
+    /// for dlc-save1, which takes second-colony's seed. A row refused after one second in rig round 1 (A4, dlc-quest1) had
+    /// been started with the seed of the other rows, dlc-two-colony, while it runs on dlc-day6.
+    public static string? DefaultSeed(string scenario) => Names.Contains(scenario) ? SeedOf(scenario) : null;
+
     /// A text when the seed cannot carry the row, else null; null for a scenario that is no DLC row.
     public static string? Refusal(string scenario, SeedInfo seed)
     {
@@ -219,7 +252,9 @@ public static class DlcScenarios
             return null;
         if (!seed.Multifaction || !seed.AsyncTime || seed.Colonies is not { Count: >= 2 })
             return $"{scenario} needs a seed with async time, multifaction and two colonies";
-        return seed.Name == wanted ? null : $"{scenario} runs on the seed {wanted}, not {seed.Name}";
+        return seed.Name == wanted
+            ? null
+            : $"{scenario} runs on the seed {wanted}, not {seed.Name}: leave out --seed (the row takes its own) or pass --seed {wanted}";
     }
 
     /// The first fact the row reads that the facts lack, else null; null for a scenario that is no DLC row.
@@ -258,6 +293,7 @@ public static class DlcScenarios
             Day6Maker => DaySix(o),
             "dlc-timejump" => TimeJump(o),
             "dlc-bio1" => BioOne(o),
+            BioOneReturnRow => BioOneReturn(o),
             "dlc-bio2" => BioTwo(o),
             "dlc-ano4" => AnoFour(o),
             "dlc-ano6" => AnoSix(o),
@@ -278,6 +314,8 @@ public static class DlcScenarios
             IncidentOwnTick => IncidentOwnMapTick(o),
             IncidentHeld => IncidentHeldMap(o),
             IncidentRoute => IncidentRouteRow(o),
+            TradeRowName => TradeRow(o),
+            BabyRowName => BabyRow(o),
             _ => Guard(o, o.Scenario == "dlc-guard-on"),
         });
         // L6's server key: true only for the rows that need a guarded action live (I-1).
@@ -335,17 +373,19 @@ public static class DlcScenarios
 
     private static PlanStep At(int timer, string verb, params string[] args) => Timer(timer, verb, args);
 
-    // The plain row: A runs its steps from ActAt, B keeps its view; both end with the error check.
+    // The plain row: A runs its steps from ActAt, B keeps its view; both end with the error check. A row that sets the
+    // anomaly level to Waking ends with `expect-no-error unknown`: the level set logs the known `6da804d6` error after
+    // the start mark (known-errors.txt).
     private static ScenarioPlan Plain(ScenarioOptions o, View view, IEnumerable<PlanStep> aSteps,
-        IEnumerable<PlanStep>? bSteps = null, List<RigAction>? actions = null)
+        IEnumerable<PlanStep>? bSteps = null, List<RigAction>? actions = null, bool unknownOnly = false)
     {
         var a = AFrame(o, view);
         a.AddRange(aSteps);
-        End(a, o.Ticks);
+        End(a, o.Ticks, unknownOnly);
         var b = BFrame(o, view);
         if (bSteps != null)
             b.AddRange(bSteps);
-        End(b, o.Ticks);
+        End(b, o.Ticks, unknownOnly);
         return Finish(o, a, b, actions);
     }
 
@@ -424,6 +464,159 @@ public static class DlcScenarios
             Event("gone", "mark", "kidnap"),
             After(2500, "expect-read", "growth-session", "$child", "0"),
         ]);
+
+    // R-BIO1, the return half (v0.1.2): the child of A leaves on a caravan, as the design's trip does, and enters the map
+    // again. GrowthMomentSession is active only while the child's MapHeld is the session's map; Tick drops an inactive
+    // session, GetSessionFor skips a child that left, and nothing starts a session when the child returns (TryAddSession
+    // runs from the letter's receipt only). So both roles read no session while the child is away and none after the
+    // return, and the end check (the counting form: no level is set here, so no known error) holds from the `away` mark.
+    // The child is the only pawn with a count, so the forming session sends it alone (DebugTryFormCaravanInstantly needs a
+    // colonist: the first run shows whether a child counts as one). The count is a buffered synced field that goes out 200
+    // ms after the last change, so the instant form waits BioReturnFormDelay timers behind it. The row needs the server's
+    // debug mode (DebugTryFormCaravanInstantly is debug-only) and the dev mode the frame turns on.
+    public const int BioReturnFormDelay = 600, BioReturnAwayRead = 2500, BioReturnEnterDelay = 300;
+    public const int BioReturnBackBy = ActAt + 6000;
+
+    private static ScenarioPlan BioOneReturn(ScenarioOptions o) =>
+        Plain(o, View.Map,
+        [
+            At(ActAt, "devaction", "forcebirthday", "pawn", "$child"),
+            When(Playing(), "wait-read", "growth-session", "$child", "1", "grown"),
+            Event("grown", "mark", "away"),
+            When(Playing(), "form-open", "$aMap"),
+            When(Playing(), "transfer-count", "$child", "1"),
+            When(Playing(), "wait-read", "transfer-count", "$child", "1", "counted"),
+            Event("counted", "expect-read", "transfer-count", "$child", "1"),
+            After(BioReturnFormDelay, "form-instant", "$aMap"),
+            When(Playing(), "wait-read", "map-held", "$child", "none", "gone"),
+            After(BioReturnAwayRead, "expect-read", "growth-session", "$child", "0"),
+            When(Playing(), "expect-read", "caravan-of", "$child", DlcChecks.BindPrefix + "trip"),
+            When(Playing(), "expect-read", "map-held", "$child", "none"),
+            After(BioReturnEnterDelay, "caravan-enter", "$trip", "$aMap"),
+            When(Playing(), "wait-read", "map-held", "$child", "$aMap", "back"),
+            At(BioReturnBackBy, "expect-read", "map-held", "$child", "$aMap"),
+            Event("back", "expect-read", "growth-session", "$child", "0"),
+            Event("back", "expect-read", "caravan-of", "$child", "none"),
+        ],
+        [
+            When(Playing(), "wait-read", "map-held", "$child", "none", "gone"),
+            Event("gone", "mark", "away"),
+            After(BioReturnAwayRead, "expect-read", "growth-session", "$child", "0"),
+            When(Playing(), "wait-read", "map-held", "$child", "$aMap", "back"),
+            At(BioReturnBackBy, "expect-read", "map-held", "$child", "$aMap"),
+            Event("back", "expect-read", "growth-session", "$child", "0"),
+            Event("back", "expect-read", "caravan-of", "$child", "none"),
+        ]);
+
+    // R-TRADE (v0.1.2): vanilla's Dialog_Trade.Close gives a quest-carrying trader's quest, and the fork's dialog never
+    // closes that way, so the synced commands that end the session give it (MpTradeSession.GiveTraderQuest from
+    // TradingWindow.CancelTradeSession and TryExecute). A trade caravan arrives (Do incident TraderCaravanArrival) and
+    // both roles bind its trader. Nothing but the game's random chance sets Pawn.mindState.hasQuest, so both roles write
+    // it with the TEST-ONLY verb set-has-quest, on the signal, before the trade starts; each write is a testwrite event.
+    // The verb refuses without the server's debug mode, without Odyssey (ReceiveQuestFromTrader returns at once without
+    // it, so the flag would stay 1 and read as a product failure) and for a pawn that is no trader. A's colonist trades
+    // with the trader (TradeWithPawn). Both roles check that the trade is open at TradeOpenCheck, a known timer, so a
+    // trade that never opens ends the row with a failed check that says so (the steps before it are timer steps, none
+    // waits for a signal). A cancels at TradeCancelAt, and both roles read hasQuest 0 at TradeCheckBy:
+    // TradeUtility.ReceiveQuestFromTrader clears the flag after it generated the quest. A product that gave the quest on
+    // the clicking PC only (the vanilla Close) leaves B at 1 and moves the random streams apart, which the digests show.
+    // The end check is the unknown-error form: the quest generation may log known errors.
+    public const int TradeOpenCheck = ActAt + 4900, TradeCancelAt = ActAt + 5000, TradeCheckBy = TradeCancelAt + 600;
+
+    private static ScenarioPlan TradeRow(ScenarioOptions o) =>
+        Plain(o, View.Map,
+        [
+            At(ActAt, "devaction", "doincident", "TraderCaravanArrival"),
+            When(Playing(), "wait-read", "traders", "$aMap", "1", "arrived"),
+            Event("arrived", "bind-trader", "trader", "$aMap"),
+            When(Playing(), "bind-thing", "colonist", "Human", "$aMap", "oldest"),
+            When(Playing(), "set-has-quest", "$trader", "1"),
+            When(Playing(), "expect-read", "has-quest", "$trader", "1"),
+            When(Playing(), "order-job", "$colonist", "TradeWithPawn", "$trader"),
+            At(TradeOpenCheck, "expect-read", "trade-sessions", "-", "1"),
+            At(TradeCancelAt, "trade-cancel"),
+            When(Playing(), "wait-read", "trade-sessions", "-", "0", "cancelled"),
+            At(TradeCheckBy, "expect-read", "has-quest", "$trader", "0"),
+            When(Playing(), "expect-read", "trade-sessions", "-", "0"),
+        ],
+        [
+            When(Playing(), "wait-read", "traders", "$aMap", "1", "arrived"),
+            Event("arrived", "bind-trader", "trader", "$aMap"),
+            When(Playing(), "set-has-quest", "$trader", "1"),
+            At(TradeOpenCheck, "expect-read", "trade-sessions", "-", "1"),
+            When(Playing(), "wait-read", "trade-sessions", "-", "0", "cancelled"),
+            At(TradeCheckBy, "expect-read", "has-quest", "$trader", "0"),
+            When(Playing(), "expect-read", "trade-sessions", "-", "0"),
+        ], unknownOnly: true);
+
+    // BABY / D1 (v0.1.2): a baby that nobody named gets the generated default name when its naming deadline passes, from
+    // the simulation (BabyNamingDeadline, Pawn.TickRare). A's mother is the colony's oldest colonist and the debug tool
+    // "T: Give birth" (Hediff_Pregnant.DoBirthSpawn) generates the newborn: its name is the placeholder triple
+    // ("Baby", last) and its babyNamingDeadline is 60,000 map ticks away (PawnGenerator.GenerateRandomAge, a newborn).
+    // The tool sends no birth letter, and the product's rule reads no letter (it reads the pawn's name, its deadline and
+    // the map clock), so the row judges the real code path: nothing in the plan names the baby, answers a letter or
+    // sets a field.
+    //
+    // Binding. Both roles wait for the read key newborns (the spawned pawns of A's map that still await a name) to read 1
+    // and bind that pawn with bind-newborn, so they bind the same pawn whatever else spawns; the first pawn-read writes
+    // its id with its name, and the verdict compares the two texts, so a different id on the two roles shows as a read
+    // difference.
+    //
+    // Reads. The name is due on the first TickRare after the deadline on the baby's map clock, and a map plays at least
+    // one tick per timer but can play several (12 on a fast map), so a read placed at a fixed timer cannot say how near
+    // the deadline it is. The read key naming-near gives it from the map clock: far, near (600 ticks or fewer left),
+    // due, cleared (the product cleared the deadline when it named the baby), none. The row reads the name state
+    // `placeholder` at ActAt + 1,200 and again when naming-near first reads near, so a product that names the baby early
+    // fails; at ActAt + 4,000 timers (at most 48,000 ticks even at 12 ticks a timer) it first checks that naming-near
+    // still reads far and the name is still the placeholder, which fails a product that names the baby early. A product
+    // that names it between that read and near makes the deadline read cleared before it ever reads near, so the plan
+    // stays at the near step and the run ends inconclusive (too slow); the `named` readmatch event then shows when it
+    // happened. The row reads `named` at ActAt + 60,600 timers, which is past the deadline at any speed with room for the 250
+    // ticks of the rare tick, and writes the name again at the tick step ActAt + 61,500. A baby that died reads `dead`
+    // (DlcChecks.NameState), so the check text says so; such a run proves nothing about the product and is run again.
+    // The end check is the unknown-error form: the generation of a newborn may log known errors.
+    public const int BabyDeadlineTicks = 60000, BabyBornBy = ActAt + 1200, BabyBornNameTick = ActAt + 1500;
+    public const int BabyEarlyRead = ActAt + 4000;
+    public const int BabyNamedRead = ActAt + BabyDeadlineTicks + 600, BabyNamedNameTick = ActAt + BabyDeadlineTicks + 900;
+
+    private static PlanStep PawnReadAt(int tick) =>
+        new(new PlanCondition(ConditionKind.TickEquals, tick), "pawn-read", ["$baby"]);
+
+    private static List<PlanStep> BabyTail() =>
+    [
+        At(BabyEarlyRead, "expect-read", "naming-near", "$baby", "far"),
+        When(Playing(), "expect-read", "name-state", "$baby", "placeholder"),
+        When(Playing(), "wait-read", "naming-near", "$baby", "cleared", "named"),
+        When(Playing(), "wait-read", "naming-near", "$baby", "near", "near"),
+        Event("near", "expect-read", "name-state", "$baby", "placeholder"),
+        At(BabyNamedRead, "expect-read", "name-state", "$baby", "named"),
+        PawnReadAt(BabyNamedNameTick),
+    ];
+
+    private static ScenarioPlan BabyRow(ScenarioOptions o)
+    {
+        var a = new List<PlanStep>
+        {
+            When(Playing(), "bind-thing", "mother", "Human", "$aMap", "oldest"),
+            At(ActAt, "devaction", "givebirth", "pawn", "$mother"),
+            When(Playing(), "wait-read", "newborns", "$aMap", "1", "born"),
+            At(BabyBornBy, "expect-read", "newborns", "$aMap", "1"),
+            Event("born", "bind-newborn", "baby", "$aMap"),
+            When(Playing(), "expect-read", "name-state", "$baby", "placeholder"),
+            PawnReadAt(BabyBornNameTick),
+        };
+        a.AddRange(BabyTail());
+        var b = new List<PlanStep>
+        {
+            When(Playing(), "wait-read", "newborns", "$aMap", "1", "born"),
+            At(BabyBornBy, "expect-read", "newborns", "$aMap", "1"),
+            Event("born", "bind-newborn", "baby", "$aMap"),
+            When(Playing(), "expect-read", "name-state", "$baby", "placeholder"),
+            PawnReadAt(BabyBornNameTick),
+        };
+        b.AddRange(BabyTail());
+        return Plain(o, View.Map, a, b, unknownOnly: true);
+    }
 
     // R-BIO2: B's colonist visits A's map; the growth window is for A only. The machine check comes once the session
     // exists (`grown`): `growth-option $child`, the colonist bar's option to open the window
@@ -558,25 +751,25 @@ public static class DlcScenarios
         return Plain(o, View.Map, a, Checks(viewer: false));
     }
 
-    // R-MONO3: level Waking and a pit gate on A's map; A binds it and begins its collapse with pit-collapse (the synced,
-    // debug-only PitGate.BeginCollapsing). A stays on its own map view through the collapse, so stage 2 (the last 3,600
-    // ticks before collapseTick, which come 25,000 to 27,500 ticks after the begin) runs with A viewing the gate's map
-    // and B on its own. The digests compare the map's random state. The control is the build without the camera shake
-    // draw patch (PitGateShakeDraw): the map Rand differs, which the digest verdict shows; the pass read below holds on
-    // that build too, and the control is not run by the harness itself. The machine check is the pass read: each role
-    // starts a watcher for `pit-stage` 2 (wait-read does not block, so the mark on its signal gates the next steps) (PitGate.CollapseStage, the state the viewing clients drew the shake for) and reads 2
-    // again 300 timers later, so a gate that never reaches stage 2 fails the row. The row is unproven until a rig run.
-    // The incident spawns a PitGateSpawner and the gate emerges 5,000 to 20,000 ticks later (the v0.1.1 run bound it
-    // 300 timers after the incident and found none), so each role binds the gate at PitBindAt, 600 timers after the
-    // latest emergence; A then begins the collapse. The bind is a timer step, so a gate that never emerges ends the run
-    // at that timer with the bind's error. Each role also watches for the gate (`thing-count <aMap>:PitGate 1`), whose
-    // signal logs the emergence; no step waits for it.
+    // R-MONO3: level Waking and a pit gate on A's map; A binds it and begins its collapse with pit-collapse (the
+    // synced, debug-only PitGate.BeginCollapsing). A stays on its own map view through the collapse, so stage 2 (the
+    // last 3,600 ticks before collapseTick, which come 25,000 to 27,500 ticks after the begin) runs with A viewing the
+    // gate's map and B on its own. The digests compare the map's random state. The control is the build without the
+    // camera shake draw patch (PitGateShakeDraw): the map Rand differs, which the digest verdict shows; the pass read
+    // below holds on that build too, and the control is not run by the harness itself. The machine check is the pass
+    // read: each role starts a watcher for `pit-stage` 2 (wait-read does not block, so the mark on its signal gates the
+    // next steps) (PitGate.CollapseStage, the state the viewing clients drew the shake for). Each role reads 2 again
+    // 300 timers later, so a gate that never reaches stage 2 fails the row. The row is unproven until a rig run. The
+    // incident spawns a PitGateSpawner and the gate emerges 5,000 to 20,000 ticks later. Each role watches for the gate
+    // (`thing-count <aMap>:PitGate 1`) and binds it on the `emerged` signal; A sends pit-collapse right after its bind,
+    // inside the gate's cooldown, so the gate fires no incident before the collapse. A gate that never emerges leaves
+    // the plan waiting for the slow limit.
     private static ScenarioPlan MonoThree(ScenarioOptions o)
     {
         List<PlanStep> Emerged() =>
         [
             When(Playing(), "wait-read", "thing-count", "$aMap:PitGate", "1", "emerged"),
-            At(PitBindAt, "bind-thing", "pitgate", "PitGate", "$aMap", "newest"),
+            Event("emerged", "bind-thing", "pitgate", "PitGate", "$aMap", "newest"),
         ];
         List<PlanStep> StageChecks() =>
         [
@@ -594,7 +787,7 @@ public static class DlcScenarios
         a.AddRange(StageChecks());
         var b = Emerged();
         b.AddRange(StageChecks());
-        return Plain(o, View.Map, a, b);
+        return Plain(o, View.Map, a, b, unknownOnly: true);
     }
 
     // R-MONO-END (windowed, operator-driven, ruling A236 Q2): allowUnsafeActions on; A sets level Waking, discovers the
@@ -615,7 +808,7 @@ public static class DlcScenarios
             When(Playing(), "wait-read", "anomaly-level", "-", "Disrupted", "disrupted"),
             Event("disrupted", "mark", "disrupted"),
             After(120, "expect-read", "window", Credits, "0"),
-        ]);
+        ], unknownOnly: true);
 
     // R-RI2 on dlc-two-colony-ri2, which tools/harness/derive-ri2-seed.ps1 derives from dlc-two-colony: the
     // colonies' shared ideo (Ideo_8) has its festival "Dutiful Immolation" on day 21 (isAnytime False), and the world
@@ -907,7 +1100,7 @@ public static class DlcScenarios
             At(ActAt, "devaction", "setanomalylevel...", "Waking"),
             After(300, "devaction", "discoverallentities"),
             After(600, "expect-gizmo", "$monolith", DlcChecks.TargeterWord, on ? "enabled" : "guarded"),
-        ]);
+        ], unknownOnly: true);
 
     // ---- R1 lane I's rows: a queued map incident runs in its own map's tick ----
 
@@ -956,14 +1149,18 @@ public static class DlcScenarios
         a.Add(When(Playing(), "expect-read", "map-ticks", "$bMap", "*"));
         a.Add(QueueStep(ActAt) with { Condition = Playing() });
         a.AddRange(StillWaits(ActAt + 300));
+        a.Add(When(Playing(), "expect-read", "queue-fire", QueueCount, "*>fireAt"));   // F, on both roles
         a.AddRange(later);
+        a.Add(When(Playing(), "expect-read", "map-ticks", "$aMap", ">$fireAt"));   // A's clock is past F: the row tests the skip
         a.AddRange(WaitForTheFire());
         End(a, o.Ticks);
 
         var b = BFrame(o, View.None);
         b.Add(At(ActAt - 1200, "speed", "0", "$bMap"));
         b.AddRange(StillWaits(ActAt + 300));
+        b.Add(When(Playing(), "expect-read", "queue-fire", QueueCount, "*>fireAt"));
         b.AddRange(later);
+        b.Add(When(Playing(), "expect-read", "map-ticks", "$bMap", "<$fireAt"));   // B's clock is paused below F
         b.Add(At(ActAt + 3300, "speed", Num(o.Speed), "$bMap"));
         b.AddRange(WaitForTheFire());
         End(b, o.Ticks);

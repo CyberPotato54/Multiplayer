@@ -51,6 +51,18 @@ public class PlanParserTest
     [TestCase("when playing do quit-window", "quit-window", 0)]
     [TestCase("when playing do leavecheck", "leavecheck", 0)]
     [TestCase("when playing do split-open 21", "split-open", 1)]
+    [TestCase("when playing do split-accept", "split-accept", 0)]
+    [TestCase("when playing do form-open $aMap", "form-open", 1)]
+    [TestCase("when playing do set-has-quest $trader 1", "set-has-quest", 2)]
+    [TestCase("when playing do bind-trader trader $aMap", "bind-trader", 2)]
+    [TestCase("when playing do trade-cancel", "trade-cancel", 0)]
+    [TestCase("when playing do pawn-read $baby", "pawn-read", 1)]
+    [TestCase("when playing do bind-newborn baby $aMap", "bind-newborn", 2)]
+    [TestCase("when tick == 5000 do pawn-read $baby", "pawn-read", 1)]
+    [TestCase("when playing do form-instant 0", "form-instant", 1)]
+    [TestCase("when playing do caravan-enter $trip $aMap", "caravan-enter", 2)]
+    [TestCase("when playing do transfer-count $mover 1", "transfer-count", 2)]
+    [TestCase("when playing do bind-caravan-pawn mover $caravan last", "bind-caravan-pawn", 3)]
     [TestCase("when playing do fault-trace", "fault-trace", 0)]
     [TestCase("when playing do fault-count", "fault-count", 0)]
     [TestCase("when playing do stall 40", "stall", 1)]
@@ -94,6 +106,8 @@ public class PlanParserTest
     [TestCase("when playing do stockpile $bMap 40,50,44,53", "stockpile", 2)]
     [TestCase("when playing do deconstruct 3 VanometricPowerCell", "deconstruct", 2)]
     [TestCase("when playing do deconstruct $aMap VanometricPowerCell", "deconstruct", 2)]
+    [TestCase("when playing do wait-stock 16 1 0 9000", "wait-stock", 4)]
+    [TestCase("when playing do fault-count-later 8000", "fault-count-later", 1)]
     [TestCase("when playing do expect-stock 16 1 0", "expect-stock", 3)]
     [TestCase("when playing do expect-stock $aFaction 1 1", "expect-stock", 3)]
     [TestCase("when playing do expect-stock $aFaction 1 1 1", "expect-stock", 4)]
@@ -170,7 +184,7 @@ public class PlanParserTest
     [TestCase("when playing do yard-build 3 Wall Steel nowait optional extra",
         "yard-build takes 3 to 5 arguments, got 6")]
     [TestCase("when playing do bind-spectators x", "bind-spectators takes 0 arguments, got 1")]
-    [TestCase("when playing do launch-pods 812 5120 4", "launch-pods takes 4 arguments, got 3")]
+    [TestCase("when playing do launch-pods 812 5120 4", "launch-pods takes 4 to 5 arguments, got 3")]
     [TestCase("when playing do caravan-goto 812", "caravan-goto takes 2 arguments, got 1")]
     [TestCase("when playing do wait-caravan 812 5120", "wait-caravan takes 3 arguments, got 2")]
     [TestCase("when playing do wait-thing 3 901", "wait-thing takes 3 arguments, got 2")]
@@ -179,6 +193,7 @@ public class PlanParserTest
     [TestCase("when playing do stockpile 3", "stockpile takes 2 arguments, got 1")]
     [TestCase("when playing do stockpile 3 7002 1", "stockpile takes 2 arguments, got 3")]
     [TestCase("when playing do deconstruct 3", "deconstruct takes 2 arguments, got 1")]
+    [TestCase("when playing do wait-stock 16 1 0", "wait-stock takes 4 arguments, got 3")]
     [TestCase("when playing do expect-stock 16 1", "expect-stock takes 3 to 4 arguments, got 2")]
     [TestCase("when playing do expect-stock 16 1 0 1 1", "expect-stock takes 3 to 4 arguments, got 5")]
     [TestCase("when playing do expect-archive 16 message any", "expect-archive takes 4 to 8 arguments, got 3")]
@@ -205,6 +220,17 @@ public class PlanParserTest
     [TestCase("when playing do view-map 0 52", "view-map: the cell must be x,z, got '52'")]
     [TestCase("when playing do bind-thing a Gorilla 0 middle",
         "bind-thing: the order must be newest or oldest, got 'middle'")]
+    [TestCase("when playing do bind-caravan-pawn mover $caravan middle",
+        "bind-caravan-pawn: the end must be first or last, got 'middle'")]
+    [TestCase("when playing do transfer-count $mover many",
+        "transfer-count: the count must be a whole number of 0 or more, got 'many'")]
+    [TestCase("when playing do set-has-quest $trader 3", "set-has-quest: the value must be 0 or 1, got '3'")]
+    [TestCase("when playing do pawn-read baby", "pawn-read: the pawn must be a thing id or a $name, got 'baby'")]
+    [TestCase("when playing do pawn-read", "pawn-read takes 1 arguments, got 0")]
+    [TestCase("when playing do trade-cancel now", "trade-cancel takes 0 arguments, got 1")]
+    [TestCase("when playing do caravan-enter 5", "caravan-enter takes 2 arguments, got 1")]
+    [TestCase("when playing do form-open map", "form-open: the map must be a map id or a $name, got 'map'")]
+    [TestCase("when playing do split-accept now", "split-accept takes 0 arguments, got 1")]
     [TestCase("when playing do animal-column fly 5 on", "animal-column: the column must be forage or dig, got 'fly'")]
     [TestCase("when playing do expect-option 5 6 Pilot", "expect-option takes 4 arguments, got 3")]
     [TestCase("when playing do expect-gizmo 5 Activate maybe",
@@ -316,7 +342,11 @@ public class PlanParserTest
             "expect-quest", "quest-clock", "expect-no-error", "expect-read", "wait-read", "view-map", "bind-thing",
             "animal-column", "fish-zone", "fish-tab", "save-menu", "order-job", "gizmo-click", "dialog-option",
             "expect-gizmo", "expect-option", "psychic-ritual", "forge-pilot", "forge-activate", "queue-incident", "pit-collapse",
-            "harbinger-check");
+            "harbinger-check", "bind-caravan-pawn", "transfer-count", "split-accept",
+            "form-open", "form-instant", "caravan-enter", "set-has-quest", "bind-trader", "trade-cancel", "pawn-read", "bind-newborn",
+            "quest-handoff", "forge-quest-handoff", "forge-quest-accept", "quest-generate", "expect-generated", "allow-violent-quests",
+            "forge-launch-pods", "forge-launch-other", "claim", "release", "take-over", "forge-claim", "forge-order", "order-pawn",
+            "presence-read", "view-recall", "wait-stock", "fault-count-later");
     }
 
     [Test]
@@ -451,6 +481,7 @@ public class PlanParserTest
     [TestCase("expect-stock", "16 -1 1", "expect-stock: the least readout must be an integer of 0 or more, got '-1'")]
     [TestCase("expect-stock", "16 1 y", "expect-stock: the least groups must be an integer of 0 or more, got 'y'")]
     [TestCase("expect-stock", "16 1 1 z", "expect-stock: the least unpowered must be an integer of 0 or more, got 'z'")]
+    [TestCase("wait-stock", "16 1 1 z", "wait-stock: the wait must be an integer of 0 or more, got 'z'")]
     public void Parse_RefusesABadValueOfAnEconVerb(string verbAndLead, string rest, string reason)
     {
         var act = () => PlanParser.Parse(Header + "when playing do " + verbAndLead + " " + rest + "\n");
@@ -577,7 +608,7 @@ public class PlanParserTest
     public void PlanVerbs_TickVerbs()
     {
         PlanVerbs.TickVerbs.Should().BeEquivalentTo("mark", "quit", "fault-trace", "fault-count", "fault-state",
-            "savehash", "reload", "roundtrip", "link-read", "scenario-read", "ideo-read", "static-read");
+            "savehash", "reload", "roundtrip", "link-read", "scenario-read", "ideo-read", "static-read", "pawn-read");
         PlanVerbs.TickOnlyVerbs.Should().BeEquivalentTo("savehash", "reload", "roundtrip", "link-read");
     }
 

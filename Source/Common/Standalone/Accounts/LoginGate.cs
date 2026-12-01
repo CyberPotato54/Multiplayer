@@ -66,6 +66,9 @@ public sealed class LoginGate
 
     public LoginLimiter Limiter { get; }
 
+    /// <summary>The invites of the registry (Q7), or null when there is no book. Set once, before the first login.</summary>
+    public IInviteBook? Invites { get; set; }
+
     /// <summary>The iteration count of a new verifier. Tests lower it; the game uses PasswordHash.Iterations.</summary>
     internal int NewIterations { get; set; } = PasswordHash.Iterations;
 
@@ -98,8 +101,21 @@ public sealed class LoginGate
         var key = name.ToLowerInvariant();
         var account = accounts.Find(key);
         var accountVerifier = StoredVerifier(account) ?? secret.FakeVerifier(key, accounts.IterationCounts);
-        return LoginRound.Begin(name, intent, clientNonce, accountVerifier, serverVerifier,
-            newIterations: NewIterations);
+
+        // Q7: a listed, un-banned name that has no password yet and a live invite is challenged with the invite's
+        // verifier in place of the server password's, for a login and a set-up. The invite is one name's, one-time
+        // server password: it is proved, and its new-password seal is made, exactly like the server password.
+        var serverSet = serverVerifier;
+        var viaInvite = false;
+        if (intent != LoginIntent.ChangePassword && account is { Hash: null, Banned: false } &&
+            Invites?.FindLive(key) is { } invite)
+        {
+            serverSet = invite;
+            viaInvite = true;
+        }
+
+        return LoginRound.Begin(name, intent, clientNonce, accountVerifier, serverSet,
+            newIterations: NewIterations, serverIsInvite: viaInvite);
     }
 
     /// <summary>
@@ -124,7 +140,12 @@ public sealed class LoginGate
             && string.Equals(stored.Format(), round.Account.Format(), StringComparison.Ordinal);
         var accountKey = Array.Empty<byte>();
         var accountOk = accountCurrent && round.CheckAccountProof(proof, out accountKey);
-        var serverProofOk = round.CheckServerProof(proof, out var serverKey);
+        // An invite round holds only while the invite is still the live one for a name without a password. It may have
+        // been used, replaced, cancelled or expired since the challenge, or the account may have got a password.
+        var inviteGone = round.ServerIsInvite &&
+                         !(account is { Hash: null, Banned: false } && Invites?.IsLive(key, round.Server!) == true);
+        var serverKey = Array.Empty<byte>();
+        var serverProofOk = !inviteGone && round.CheckServerProof(proof, out serverKey);
 
         // The device key opens only with the client key of the proof the game made first, and only when that proof
         // holds, so a wrong password never names a device (ruling 11).
@@ -147,10 +168,11 @@ public sealed class LoginGate
         var locked = Limiter.IsLocked(recordKey);
         // The server password's answers are given only while neither the record that applies nor the server record
         // is locked (ruling A33a). A locked record turns them into the plain failure.
-        var serverOpen = !locked && !Limiter.IsLocked(LoginLimiter.ServerRecord);
+        var serverOpen = !locked && (round.ServerIsInvite || !Limiter.IsLocked(LoginLimiter.ServerRecord));
         var serverMatch = serverOpen && intent != LoginIntent.ChangePassword && serverProofOk;
         // A wrong Login or SetPassword is a guess at the server password as well as at the account's.
-        var guess = intent is LoginIntent.Login or LoginIntent.SetPassword;
+        // An invite round is no guess at the server password: it does not count on #server (Q7).
+        var guess = !round.ServerIsInvite && (intent is LoginIntent.Login or LoginIntent.SetPassword);
 
         if (account?.Hash != null)
         {
@@ -214,9 +236,17 @@ public sealed class LoginGate
         var first = round.OpenNewVerifier(proof, serverKey);
         if (first == null)
             return Refuse(name, key, "the new password breaks the rules", AccountTexts.PasswordNotAllowed);
-        var claimStatus = accounts.SetPassword(key, name, first.Format(), null, deviceHash);
+        // This round proved the invite when it ran on the invite's verifier: the book logs the use as "used" then.
+        var proved = round.ServerIsInvite ? Invites as IInviteProofMark : null;
+        proved?.MarkProved(key);
+        SetPasswordStatus claimStatus;
+        // The mark is cleared even when the write throws, so it never outlives this round.
+        try { claimStatus = accounts.SetPassword(key, name, first.Format(), null, deviceHash); }
+        finally { proved?.MarkProved(null); }
         var claimed = claimStatus == SetPasswordStatus.Stored ? accounts.Find(key) : null;
         if (claimed == null) return Text(AccountTexts.SaveFailed);
+        // The password is stored: the invite is used up (Q7). Consume never throws.
+        if (round.ServerIsInvite) Invites?.Consume(key);
         return Accept(name, key, claimed, round.Signature(round.Server!, proof));
     }
 

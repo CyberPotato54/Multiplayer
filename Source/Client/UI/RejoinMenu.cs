@@ -1,6 +1,7 @@
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using Multiplayer.Common.Accounts.Client;
+using Multiplayer.Common.Social;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -21,7 +22,11 @@ public static class RejoinMenu
         && !string.IsNullOrEmpty(Multiplayer.settings.rejoinConnect)
         && ConnectorRegistry.TryParse(Multiplayer.settings.rejoinConnect, out _);
 
-    public static float ExtraHeight => Shown ? EntryHeight : 0f;
+    /// <summary>The height the entry adds: the option, and the glance line under it when the target is a LiteNet address.</summary>
+    public static float ExtraHeight => Shown ? EntryHeight + GlanceHeight() : 0f;
+
+    private static float GlanceHeight() =>
+        GlanceRules.TryParseTarget(Multiplayer.settings.rejoinConnect, out _, out _) ? ServerGlance.LineHeight : 0f;
 
     /// <summary>Called when the join is clean. Keeps the connection string and the game name of a LiteNet server.</summary>
     public static void Remember(MultiplayerSession session)
@@ -53,7 +58,7 @@ public static class RejoinMenu
         var connect = Multiplayer.settings.rejoinConnect;
         var label = RejoinTexts.MenuLabel(RejoinTarget.MenuName(Multiplayer.settings.rejoinName, connect));
         var tooltip = RejoinTexts.Tooltip(ConnectionText.HostOf(connect) ?? connect);
-        return new RejoinOption(label, tooltip, Click);
+        return new RejoinOption(label, tooltip, Click, GlanceRules.TryParseTarget(connect, out _, out _) ? connect : null);
     }
 
     private static void Click()
@@ -68,12 +73,17 @@ public static class RejoinMenu
     }
 }
 
-class RejoinOption(string label, string tooltip, System.Action action) : ListableOption(label, action)
+class RejoinOption(string label, string tooltip, System.Action action, string glanceTarget)
+    : ListableOption(label, action)
 {
     public override float DrawOption(Vector2 pos, float width)
     {
         var height = base.DrawOption(pos, width);
         TooltipHandler.TipRegion(new Rect(pos.x, pos.y, width, height), tooltip);
-        return height;
+        if (glanceTarget == null) return height;
+
+        // The line under the option: what the server tells a stranger. It never waits for the answer.
+        ServerGlance.Draw(new Rect(pos.x, pos.y + height - 4f, width, ServerGlance.LineHeight), glanceTarget);
+        return height + ServerGlance.LineHeight;
     }
 }

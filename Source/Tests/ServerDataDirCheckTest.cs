@@ -340,6 +340,17 @@ public class ServerDataDirCheckTest
     }
 
     [Test]
+    public void UnreadableJournal_Fails()
+    {
+        RequireEnforcedPermissions();
+        var journal = Path.Combine(data, "journal.toml");
+        File.WriteAllBytes(journal, [1]);
+        File.SetUnixFileMode(journal, NoAccess);
+
+        Assert.That(ServerDataDirCheck.Check(data, User), Does.StartWith(Expected("read", journal)));
+    }
+
+    [Test]
     public void UnreadableRestoreRequest_Fails()
     {
         RequireEnforcedPermissions();

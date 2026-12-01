@@ -1,7 +1,9 @@
 ﻿using System;
+using Multiplayer.Common.Social;
 using System.Linq;
 using Multiplayer.Client.Util;
 using Multiplayer.Common.Networking.Packet;
+using Multiplayer.Common.Presence;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -21,6 +23,12 @@ public partial class FactionsWindow : Window
 
     public override void DoWindowContents(Rect inRect)
     {
+        if (Widgets.ButtonText(new Rect(inRect.x, inRect.y, 140f, 24f), PresenceTexts.Button))
+            Find.WindowStack.Add(new PresenceWindow());
+        if (Widgets.ButtonText(new Rect(inRect.x + 148f, inRect.y, 190f, 24f), AwayTexts.ShowAgainButton))
+            AwayCollector.OpenAgain();
+        inRect.yMin += 28f;
+
         var group = DragAndDropWidget.NewGroup();
 
         Layouter.BeginArea(inRect);
@@ -50,7 +58,7 @@ public partial class FactionsWindow : Window
                 Layouter.EndVertical();
 
                 using (MpStyle.Set(GameFont.Medium))
-                    Layouter.Label(faction.Name);
+                    Layouter.Label(PlayerText.Show(faction.Name));
 
                 var colorRect = Layouter.Rect(20f, 20f);
                 Widgets.DrawBoxSolid(colorRect.ContractedBy(2f), faction.Color);
@@ -106,6 +114,7 @@ public partial class FactionsWindow : Window
 
         DoPausingDialogs();
         DoExchangeSection();
+        DoBoardSection();
 
         Layouter.EndScroll();
         Layouter.EndArea();

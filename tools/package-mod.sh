@@ -10,6 +10,9 @@ set -euo pipefail
 
 fail() { echo "package-mod: $1" >&2; exit 1; }
 
+# MSBuild reads an environment variable as a property, so a leftover HarnessControl would carry a rig control into the package.
+[ -z "${HarnessControl:-}" ] || fail "HarnessControl is set (${HarnessControl}): a control build of the rig must never be packaged: unset HarnessControl and build again"
+
 [ $# -ge 1 ] && [ -n "$1" ] || fail "usage: bash tools/package-mod.sh <output directory>"
 # A relative output directory is relative to where the script was started.
 mkdir -p "$1"

@@ -12,6 +12,7 @@ using Multiplayer.Common.Networking.Packet;
 using RimWorld;
 using Steamworks;
 using Verse;
+using Verse.Steam;
 
 namespace Multiplayer.Client
 {
@@ -185,6 +186,26 @@ namespace Multiplayer.Client
         public static void ClearInstalledCache()
         {
             modInstalled.Clear();
+        }
+
+        /// Reads the installed mods again: the Workshop items, the mod list and what is cached from them. A mod that Steam
+        /// downloaded in the background is in none of them until this runs (P2). A step that throws is logged, the older
+        /// reads stay, and the result is false.
+        public static bool RefreshInstalledMods()
+        {
+            try
+            {
+                WorkshopItems.RebuildItemsList();
+                ModLister.RebuildModList();
+                ClearInstalledCache();
+                ModSyncClient.ForgetEntries();
+                return true;
+            }
+            catch (Exception e)
+            {
+                Log.Error($"Multiplayer: reading the installed mods again failed: {e}");
+                return false;
+            }
         }
 
         private static bool SteamModInstalled(ModMetaData mod) =>

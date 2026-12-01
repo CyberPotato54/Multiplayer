@@ -15,6 +15,11 @@ public static class HistoryLimits
     public const int MaxRestoreRequestBytes = 1024;
     public const int MaxPathSegments = 4;
     public const int RestorePointsKept = 3;                                  // tier P
+    public const int LabelledKept = 5;                                       // tier K
+    public const int AutoKept = 3;                                           // tier A: auto-heal, auto-pin, auto-upgrade
+    public const int KeepsFileMaxBytes = 16 * 1024;                          // history/keeps.toml
+    public const int ExportsKept = 3;                                        // archives in exports/
+    public const long MaxExportLiveFileBytes = 1 * MiB;                      // far beyond any live file cap
     public const int SaveRuleSeconds = 30;                                   // reason Save, spec 3.5
     public const long MaxOpinionPairBytes = 8 * MiB;                         // MaxOpinionBytes in spec 3.7
     public const long MaxIncidentCommandBytes = 4 * MiB;

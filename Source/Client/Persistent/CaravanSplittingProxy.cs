@@ -60,6 +60,13 @@ namespace Multiplayer.Client.Persistent
                     session.uiDirty = false;
                 }
 
+                // v0.1.2: only the caravan's own players change or accept the split (the session checks the same).
+                // Cancel stays for everyone: a split pauses every map.
+                var mayAct = session?.Caravan?.Faction == Multiplayer.RealPlayerFaction;
+                if (pawnsTransfer != null) pawnsTransfer.readOnly = !mayAct;
+                if (itemsTransfer != null) itemsTransfer.readOnly = !mayAct;
+                if (foodAndMedicineTransfer != null) foodAndMedicineTransfer.readOnly = !mayAct;
+
                 Rect rect = new Rect(0f, 0f, inRect.width, 35f);
                 Text.Font = GameFont.Medium;
                 Text.Anchor = TextAnchor.MiddleCenter;
@@ -86,7 +93,7 @@ namespace Multiplayer.Client.Persistent
                 inRect = inRect.ContractedBy(17f);
                 Widgets.BeginGroup(inRect);
                 Rect rect2 = inRect.AtZero();
-                DoBottomButtons(rect2);
+                DoBottomButtons(rect2, mayAct);
                 Rect inRect2 = rect2;
                 inRect2.yMax -= 59f;
                 bool flag = false;
@@ -119,16 +126,17 @@ namespace Multiplayer.Client.Persistent
         /// This is a copy of the original but with the handlers for the buttons pulled out into separate handlers.
         /// </summary>
         /// <param name="rect"></param>
-        private new void DoBottomButtons(Rect rect)
+        /// <param name="mayAct">Whether the local player's faction owns the caravan; Accept and Reset are inactive otherwise.</param>
+        private void DoBottomButtons(Rect rect, bool mayAct)
         {
             Rect acceptRect = new Rect(rect.width / 2f - BottomButtonSize.x / 2f, rect.height - 55f, BottomButtonSize.x, BottomButtonSize.y);
-            if (Widgets.ButtonText(acceptRect, "AcceptButton".Translate(), true, false))
+            if (Widgets.ButtonText(acceptRect, "AcceptButton".Translate(), true, false, mayAct))
             {
                 AcceptButtonClicked();
             }
 
             Rect resetRect = new Rect(acceptRect.x - 10f - BottomButtonSize.x, acceptRect.y, BottomButtonSize.x, BottomButtonSize.y);
-            if (Widgets.ButtonText(resetRect, "ResetButton".Translate(), true, false))
+            if (Widgets.ButtonText(resetRect, "ResetButton".Translate(), true, false, mayAct))
             {
                 ResetButtonClicked();
             }

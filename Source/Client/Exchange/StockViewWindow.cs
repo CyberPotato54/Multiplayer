@@ -1,4 +1,5 @@
 #nullable enable
+using Multiplayer.Common.Social;
 using Multiplayer.Client.Util;
 using Multiplayer.Common.Exchange;
 using RimWorld;
@@ -66,7 +67,7 @@ public class StockViewWindow : Window
     private static void DrawSnapshot(StockSnapshot snapshot)
     {
         using (MpStyle.Set(GameFont.Medium))
-            Layouter.Label(StockTexts.Title(snapshot.FactionName));
+            Layouter.Label(StockTexts.Title(PlayerText.Show(snapshot.FactionName)));
 
         if (snapshot.Settlements.Count == 0)
         {

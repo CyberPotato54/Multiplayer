@@ -137,7 +137,7 @@ t_dry_run_writes_content_vdf_and_command() {
   local v; v="$(vdf)"
   grep -qF "\"appid\"${TAB}\"294100\"" "$v" || return 1
   grep -qF "\"publishedfileid\"${TAB}\"0\"" "$v" || return 1
-  grep -qF "\"visibility\"${TAB}\"1\"" "$v" || return 1
+  grep -qF "\"visibility\"${TAB}\"0\"" "$v" || return 1
   grep -qF "\"title\"${TAB}\"Multiplayer (LordRevan)\"" "$v" || return 1
   grep -qF "\"changenote\"${TAB}\"Build 0.11.5+abc1234, protocol 5707\"" "$v" || return 1
   grep -qF "\"contentfolder\"${TAB}\"C:/out/content\"" "$v" || return 1
@@ -756,7 +756,7 @@ t_dry_run_prints_the_release_steps() {
   # the owner's first join, then the buildHint. No release prints a mods pin step.
   run_release --dry-run "$PKG" "$OUT"
   ok || return 1
-  grep -qF 'deploy the same build' "$T/stdout" || return 1
+  grep -qF 'the server moves first' "$T/stdout" || return 1
   grep -qF 'This is the switch release' "$T/stdout" || return 1
   grep -qF 'the owner joins first' "$T/stdout" && grep -qF 'refused until then' "$T/stdout" || return 1
   grep -qF '[onboarding] buildHint' "$T/stdout" && grep -qF 'Mod moved to Steam Workshop:' "$T/stdout" || return 1
@@ -768,7 +768,7 @@ t_dry_run_prints_the_release_steps() {
   rm -rf "$OUT"
   run_release --dry-run "$PKG" "$OUT"
   ok || return 1
-  grep -qF 'deploy the same build' "$T/stdout" && grep -qF 'the first verified admin join' "$T/stdout" || return 1
+  grep -qF 'the server moves first' "$T/stdout" && grep -qF 'the first verified admin join' "$T/stdout" || return 1
   ! grep -qF 'mods pin' "$T/stdout" || { echo "    a later release names mods pin"; return 1; }
   ! grep -qF 'This is the switch release' "$T/stdout" || return 1
 }

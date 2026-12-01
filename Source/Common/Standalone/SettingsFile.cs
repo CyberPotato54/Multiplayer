@@ -23,6 +23,10 @@ public static class SettingsFile
         if (tables.Problem != null)
             return new SettingsRead { Problem = tables.Problem };
 
+        var presetProblem = SettingsPresets.Apply(tables.Root, fileName);
+        if (presetProblem != null)
+            return new SettingsRead { Problem = presetProblem };
+
         var problem = TomlSettings.ReadFlat(tables.Root, fileName, out var flat);
         if (problem != null)
             return new SettingsRead { Problem = problem };

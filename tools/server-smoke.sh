@@ -817,7 +817,7 @@ if selected 21; then
   [ ! -e "$d21/restore.request" ] || fail 21 "restore.request is still there"
   grep -qF 'Rollback: kept the replaced state as generation ' "$d21/server.log" \
     || { cat "$d21/server.log" >&2; fail 21 "no H11 line"; }
-  grep -qF "Rollback: applied generation $adopted. The world is at tick 1234." "$d21/server.log" \
+  grep -qE "Rollback: applied generation $adopted\. The world is at tick 1234, [0-9]+ game days [0-9]+ hours before the state it replaced\.\$" "$d21/server.log" \
     || { cat "$d21/server.log" >&2; fail 21 "no H12 line"; }
   [ "$(grep -l 'kind = "prerestore"' "$d21"/history/*/generation.toml | wc -l)" -eq 1 ] \
     || fail 21 "history/ does not hold exactly one prerestore generation"
@@ -1144,7 +1144,7 @@ if selected 37; then
   seed_saved "$d" '\000\000\000\000'
   printf '[webhook]\nurl = "http://127.0.0.1:9/hook/SMOKESECRET"\n' >> "$d/settings.toml"
   c_start "$d" server.log '' 'Control channel listening on ' || { cat "$d/server.log" >&2; fail 37 "the control channel did not open within 30 seconds"; }
-  wait_for_line "$d/server.log" 'Webhook: json notifications to 127.0.0.1 for 13 event kinds.' 10 \
+  wait_for_line "$d/server.log" 'Webhook: json notifications to 127.0.0.1 for 17 event kinds.' 10 \
     || { cat "$d/server.log" >&2; fail 37 "the log lacks the webhook line"; }
   ctl "$d" --ctl webhook status
   { [ "$ctl_code" -eq 0 ] && grep -qF 'to 127.0.0.1' <<< "$ctl_out"; } \

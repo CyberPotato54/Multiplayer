@@ -5,7 +5,7 @@ namespace Multiplayer.Server.Modules;
 public static class ServerModules
 {
     /// <summary>
-    /// Calls the identity, history, ops, lag and notes module for the phase, in that order. onModule gets "name.Phase"
+    /// Calls the identity, history, ops, lag, notes, pages and social module for the phase, in that order. onModule gets "name.Phase"
     /// before each call, for example "identity.AfterLoad".
     /// </summary>
     public static void Run(ServerPhase phase, ServerHost host, Action<string>? onModule = null)
@@ -53,6 +53,24 @@ public static class ServerModules
             case ServerPhase.AfterLoad: NotesModule.AfterLoad(host); break;
             case ServerPhase.Started: NotesModule.Started(host); break;
             case ServerPhase.Stopped: NotesModule.Stopped(host); break;
+        }
+
+        onModule?.Invoke($"pages.{phase}");
+        switch (phase)
+        {
+            case ServerPhase.BeforeLoad: PageModule.BeforeLoad(host); break;
+            case ServerPhase.AfterLoad: PageModule.AfterLoad(host); break;
+            case ServerPhase.Started: PageModule.Started(host); break;
+            case ServerPhase.Stopped: PageModule.Stopped(host); break;
+        }
+
+        onModule?.Invoke($"social.{phase}");
+        switch (phase)
+        {
+            case ServerPhase.BeforeLoad: SocialModule.BeforeLoad(host); break;
+            case ServerPhase.AfterLoad: SocialModule.AfterLoad(host); break;
+            case ServerPhase.Started: SocialModule.Started(host); break;
+            case ServerPhase.Stopped: SocialModule.Stopped(host); break;
         }
     }
 }

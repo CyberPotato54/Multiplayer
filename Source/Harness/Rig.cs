@@ -37,11 +37,13 @@ public sealed record RigContext(RunLayout Layout, HarnessConfig Config, IProcess
 /// Create: the creation options of second-colony (--scenario, --ideo, --structure, --cancel-first).
 /// ServerAutosaveMinutes: the server's [history] autosaveMinutes (--server-autosave, item 8a); 0 writes no such key.
 /// CultureB: the culture instance B starts under (--culture-b, game argument -mpculture); null leaves the game as it is.
+/// DesyncTable: whether the server knows the [desync] table (--desync-table; auto scans the build's server folder).
 public sealed record RunRequest(string Scenario, string Seed, int Ticks, int Speed, StandaloneDesyncCheck Mode,
     LaunchMode ModeA, LaunchMode ModeB, bool Password, int Sample = 600, bool Digest = true,
     string OutSeed = "two-colony", int Checkpoints = 0, string? DevMode = null, bool DebugMode = false,
     SoloOptions? Solo = null, string? Build = null, bool Exclusive = false, string? ModSet = null,
-    CreateFactionArgs? Create = null, int ServerAutosaveMinutes = 0, string? CultureB = null);
+    CreateFactionArgs? Create = null, int ServerAutosaveMinutes = 0, string? CultureB = null,
+    DesyncTableChoice DesyncTable = DesyncTableChoice.Auto);
 
 /// The rig (spec 3.3, steps 1 to 6, and 3.7): one server and two instances for a scenario, then the verdict.
 /// It never blocks: every wait is a loop of non-blocking reads and Clock.Sleep(Loop).
@@ -130,6 +132,8 @@ public sealed class Rig(RigContext ctx)
 
     // The settings the run wrote into the server's settings.toml; ReloadSettingsAfterMark writes them again changed.
     private ServerSettingsSpec? serverSettings;
+    // Whether the installed build's server knows the [desync] table, decided once per run (ServerBuildProbe).
+    private bool desyncTableKnown;
     private int port;
     private ScenarioPlan? plan;
     private ServerProcess? server;
@@ -144,6 +148,9 @@ public sealed class Rig(RigContext ctx)
     private PlaySpans playSpans = new();
     private readonly List<string> serverErrors = new();
     private readonly List<string> serverLines = new();
+
+    // The server log lines the drift healing oracle reads (HealCheck.IsHealLine), in order.
+    private readonly List<string> healLines = new();
 
     /// <summary>The server's `Time control: dropped` lines (L421), which the visit link check reads for rows that
     /// expect none.</summary>
@@ -388,6 +395,7 @@ public sealed class Rig(RigContext ctx)
         playSpans = new PlaySpans();
         serverErrors.Clear();
         serverLines.Clear();
+        healLines.Clear();
         timeControlLines.Clear();
         offlineLines.Clear();
         worldSizes.Clear();
@@ -423,6 +431,7 @@ public sealed class Rig(RigContext ctx)
         actionsDone.Clear();
         eventFirstRead.Clear();
         serverSettings = null;
+        desyncTableKnown = false;
         foreignGameSeen = false;
         foreignDetail = null;
         lastForeignCheck = null;
@@ -456,6 +465,10 @@ public sealed class Rig(RigContext ctx)
                 seedFacts, request.DebugMode, request.ModeA, request.Solo, request.Create));
             if (EditPlan != null) plan = EditPlan(plan);
             comparer = DigestComparer.ForEnd(plan.EndTick);
+            desyncTableKnown = ServerBuildProbe.Knows(request.DesyncTable,
+                () => ServerBuildProbe.KnowsDesyncTable(Path.Combine(buildDir, "server")));
+            if (plan.Settings.DesyncHeal == true && !desyncTableKnown)
+                Finish(RigEnd.StartFailed, ServerBuildProbe.NeedsTableText);
         }
 
         if (end == RigEnd.ReachedEnd && plan != null)
@@ -541,11 +554,17 @@ public sealed class Rig(RigContext ctx)
             $"prepatcher={prepatcher}",
         };
         if (request.CultureB != null) lines.Add($"cultureB={request.CultureB}");
+        lines.Add($"desyncTable={(desyncTableKnown ? "known" : "absent")}");
+        lines.Add($"desyncTableChoice={request.DesyncTable.ToString().ToLowerInvariant()}");
         if (modSet != null) lines.AddRange(modSet.RunLines(request.ModeA, request.ModeB));
         lines.Add($"started={runStart.ToString("O", CultureInfo.InvariantCulture)}");
         File.WriteAllText(RunTxt, string.Join("\n", lines) + "\n", new UTF8Encoding(false));
 
-        var settings = plan!.Settings with { ServerAutosaveMinutes = request.ServerAutosaveMinutes };
+        var settings = plan!.Settings with
+        {
+            ServerAutosaveMinutes = request.ServerAutosaveMinutes,
+            DesyncHeal = ServerBuildProbe.EffectiveHeal(plan.Settings.DesyncHeal, desyncTableKnown, request.Mode)
+        };
         serverSettings = settings;
         File.WriteAllText(Path.Combine(serverDir, "settings.toml"), ServerSettingsWriter.Toml(settings),
             new UTF8Encoding(false));
@@ -755,11 +774,13 @@ public sealed class Rig(RigContext ctx)
             if (line.IsError)
             {
                 serverErrors.Add(ErrorKey.Normalize(text, serverDir));
+                if (text.StartsWith(HealTexts.HealPrefix, StringComparison.Ordinal)) healLines.Add(text);
                 continue;
             }
 
             if (text.Contains("Time control: dropped ", StringComparison.Ordinal)) timeControlLines.Add(text);
             if (ServerHours.Relevant(text)) timedServerLines.Add(new TimedLine(now, text));
+            if (HealCheck.IsHealLine(text)) healLines.Add(text);
 
             if (text.StartsWith(LoadedPrefix, StringComparison.Ordinal))
             {
@@ -790,7 +811,8 @@ public sealed class Rig(RigContext ctx)
             else if (text.StartsWith(DiffersPrefix, StringComparison.Ordinal) && text.Contains(DiffersMarker))
             {
                 serverLines.Add(text);
-                findingSeen = true;
+                // A heal row expects this line: the run goes on to the heal and the end (HealCheck judges it).
+                if (!ExpectsHeal) findingSeen = true;
             }
             else if (text.StartsWith(ReportedPrefix, StringComparison.Ordinal))
             {
@@ -860,8 +882,12 @@ public sealed class Rig(RigContext ctx)
         if (role.DigestTail == null) return;
         foreach (var line in role.DigestTail.ReadNew())
             comparer.Add(role.Role, line);
-        if (comparer.FirstDiff != null) findingSeen = true;
+        if (comparer.FirstDiff != null && !ExpectsHeal) findingSeen = true;
     }
+
+    /// A heal row: the first difference is the fault the row applied, and the run goes on to the heal and the end.
+    /// A client desync file (Desynced) still ends the run, so this changes no other row.
+    private bool ExpectsHeal => plan != null && plan.Heal != HealKind.None;
 
     private void Handle(RoleState role, HarnessEvent e, DateTime now)
     {
@@ -970,7 +996,7 @@ public sealed class Rig(RigContext ctx)
                 referenceChangedAt = Clock.UtcNow;
             }
 
-            if (poll.Players.Any(p => p.Diverged)) findingSeen = true;
+            if (poll.Players.Any(p => p.Diverged) && !ExpectsHeal) findingSeen = true;
         }
         catch (FormatException)
         {
@@ -1609,6 +1635,7 @@ public sealed class Rig(RigContext ctx)
             sampler == null ? null : ResourceSummary.Of(sampler, runStart), worldSizes.ToList());
         facts = WithHoldAndFeel(facts);
         facts = WithLink(facts);
+        facts = WithHeal(facts, request);
         LastFacts = facts;
         Say($"end {end}" + (endDetail != null ? " " + endDetail : ""));
 
@@ -1685,6 +1712,45 @@ public sealed class Rig(RigContext ctx)
 
     /// Visit link plan, Task 25a: a run whose plans hold a link-read step gets the link checks over each role's events,
     /// the names its plans (and its restarts' plans) planned and the scenario's expectations.
+    /// The drift healing oracle (HealCheck): R-HEAL1 for a heal row, the off switch for fault-count and fault-trace on a
+    /// Log row whose server knows the [desync] table (the rig then wrote heal = false). A run that ended before the heal
+    /// (a crash, a plan error) gets the same judgement, whose violations explain what is missing; the verdict reads the
+    /// end first when it is an error.
+    private RunFacts WithHeal(RunFacts facts, RunRequest request)
+    {
+        if (plan == null || roles.Length < 2) return facts;
+        var off = plan.Heal == HealKind.None && request.Mode == StandaloneDesyncCheck.Log && desyncTableKnown &&
+                  request.Scenario is "fault-count" or "fault-trace";
+        if (plan.Heal == HealKind.None && !off) return facts;
+
+        var a = roles.Single(r => r.Role == "a");
+        var b = roles.Single(r => r.Role == "b");
+        // The faults of the plan as the shifted steps hold them (a seed that starts late shifts every timer). A heal row's
+        // faults are relative to B's join, so the timers B wrote with the fault events decide (HealCheck.FaultTimersOf).
+        var faultNumbers = plan.PlanB.Steps.Where(s => s.Verb == "fault-count").Select(s => s.Condition.Number).Order().ToList();
+        var faultTimers = HealCheck.FaultTimersOf(b.Events.ToList(), faultNumbers);
+        var healFacts = new HealFacts(healLines.ToList(), a.Username, b.Username, a.Events.ToList(), b.Events.ToList(),
+            ReadWhole(plan.PlanA.DigestPath), ReadWhole(plan.PlanB.DigestPath), polls.ToList(),
+            ReadWhole(Path.Combine(serverDir, "status.json")), faultTimers.First, faultTimers.Second);
+        var result = off ? HealCheck.JudgeOff(healFacts)
+            : plan.Heal == HealKind.Twice ? HealCheck.JudgeTwice(healFacts) : HealCheck.Judge(healFacts);
+        return facts with { Heal = result };
+    }
+
+    // The text of a file another process wrote, null when it is absent or cannot be read.
+    private static string? ReadWhole(string? path)
+    {
+        if (path == null || !File.Exists(path)) return null;
+        try
+        {
+            return string.Join("\n", ReadLinesShared(path));
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
     private RunFacts WithLink(RunFacts facts)
     {
         if (plan == null) return facts;

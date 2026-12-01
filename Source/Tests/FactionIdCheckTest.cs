@@ -11,13 +11,19 @@ public class FactionIdCheckTest
 {
     private const int Host = 12;
     private const int Spectators = 9;
+    private const int Gap = FactionIdRules.MaxNewIdGap;
 
     private TempDataDir dir = null!;
     private MultiplayerServer server = null!;
+    private List<string> info = null!;
+    private Action<string>? previousInfo;
 
     [SetUp]
     public void SetUp()
     {
+        info = [];
+        previousInfo = ServerLog.info;
+        ServerLog.info = info.Add;
         dir = new TempDataDir();
         Directory.CreateDirectory(Path.Combine(dir.Path, "Saved"));
         server = TestServers.Standalone(dir.Path);
@@ -29,6 +35,7 @@ public class FactionIdCheckTest
     [TearDown]
     public void TearDown()
     {
+        ServerLog.info = previousInfo;
         MultiplayerServer.instance = null;
         dir.Dispose();
     }
@@ -42,6 +49,15 @@ public class FactionIdCheckTest
 
     private static void Move(ServerPlayer sender, ServerPlayer target, int faction) =>
         ((ServerPlayingState)sender.conn.StateObj!).HandleSetFaction(new ClientSetFactionPacket(target.id, faction));
+
+    private static IReadOnlyList<string> Chat(ServerPlayer p) => AccountTestPlayers.Conn(p).ChatMessages;
+
+    private FactionMemory Memory(FactionMemoryMode mode)
+    {
+        var memory = new FactionMemory(server, Path.Combine(dir.Path, "Saved"), mode);
+        server.factionMemory = memory;
+        return memory;
+    }
 
     private static int Broadcasts(ServerPlayer p) =>
         AccountTestPlayers.Conn(p).Sent.Count(x => x.Id == Packets.Server_SetFaction);
@@ -107,5 +123,130 @@ public class FactionIdCheckTest
 
         Assert.That(alice.FactionId, Is.EqualTo(40));
         Assert.That(memory.ClaimedBy(40), Is.EqualTo("alice"));
+    }
+
+    // ---- B2: an id far above the known ones is refused ----
+
+    [TestCase(Host + Gap + 1)]
+    [TestCase(int.MaxValue)]
+    public void FactionsOff_AnIdAboveTheCeiling_IsRefused(int faction)
+    {
+        var alice = Player("alice");
+        var bob = Player("bob");
+
+        Move(alice, alice, faction);
+
+        Assert.That(alice.FactionId, Is.EqualTo(Spectators));
+        Assert.That(Chat(alice), Is.EqualTo(new[] { FactionTexts.UnknownColony }));
+        Assert.That(AccountTestPlayers.Conn(alice).FactionPackets, Is.EqualTo(new[] { (alice.id, Spectators) }));
+        Assert.That(Broadcasts(bob), Is.Zero);
+        Assert.That(Chat(bob), Is.Empty);
+        Assert.That(info.Any(l => l.Contains("Refused: alice tried to move alice into faction " + faction)), Is.True);
+    }
+
+    [TestCase(FactionMemoryMode.Remember)]
+    [TestCase(FactionMemoryMode.Owned)]
+    public void FactionsRemember_AnIdAboveTheCeiling_IsRefused_AndNothingIsRecorded(FactionMemoryMode mode)
+    {
+        var memory = Memory(mode);
+        var alice = Player("alice");
+
+        Move(alice, alice, Host + Gap + 1);
+
+        Assert.That(alice.FactionId, Is.EqualTo(Spectators));
+        Assert.That(memory.FactionIds, Is.Empty);
+        Assert.That(memory.ClaimedBy(Host + Gap + 1), Is.Null);
+        Assert.That(Chat(alice), Is.EqualTo(new[] { FactionTexts.UnknownColony }));
+    }
+
+    [Test]
+    public void FactionsOwned_AnIdAtTheCeiling_IsStillAClaim()
+    {
+        var memory = Memory(FactionMemoryMode.Owned);
+        var alice = Player("alice");
+
+        Move(alice, alice, Host + Gap);
+
+        Assert.That(alice.FactionId, Is.EqualTo(Host + Gap));
+        Assert.That(memory.ClaimedBy(Host + Gap), Is.EqualTo("alice"));
+    }
+
+    [Test]
+    public void TheCeilingFollowsAColonyThatWasJustMade()
+    {
+        var alice = Player("alice");
+        var bob = Player("bob");
+
+        Move(bob, bob, Host + Gap);
+        Move(alice, alice, Host + 2 * Gap + 1);
+        Assert.That(alice.FactionId, Is.EqualTo(Spectators));
+
+        Move(alice, alice, Host + 2 * Gap);
+        Assert.That(alice.FactionId, Is.EqualTo(Host + 2 * Gap));
+    }
+
+    [Test]
+    public void AnAdmin_MovingAnotherPlayerAboveTheCeiling_IsRefused()
+    {
+        var dylan = Player("dylan", admin: true);
+        var alice = Player("alice");
+
+        Move(dylan, alice, Host + Gap + 1);
+
+        Assert.That(alice.FactionId, Is.EqualTo(Spectators));
+        Assert.That(Chat(dylan), Is.EqualTo(new[] { $"Unknown faction id {Host + Gap + 1}." }));
+        Assert.That(Chat(alice), Is.Empty);
+        Assert.That(AccountTestPlayers.Conn(alice).FactionPackets, Is.Empty);
+        Assert.That(AccountTestPlayers.Conn(dylan).FactionPackets, Is.Empty);
+        Assert.That(info.Any(l => l.Contains($"Refused: dylan tried to move alice into faction {Host + Gap + 1}")), Is.True);
+    }
+
+    [Test]
+    public void AnAdmin_MovingAnotherPlayerWithinTheCeiling_IsAccepted_WithFactionsOff()
+    {
+        var dylan = Player("dylan", admin: true);
+        var alice = Player("alice");
+
+        Move(dylan, alice, 40);
+
+        Assert.That(alice.FactionId, Is.EqualTo(40));
+    }
+
+    [Test]
+    public void BootstrapMode_SkipsTheCeiling()
+    {
+        server.BootstrapMode = true;
+        var alice = Player("alice");
+
+        Move(alice, alice, Host + Gap + 5000);
+
+        Assert.That(alice.FactionId, Is.EqualTo(Host + Gap + 5000));
+    }
+
+    [Test]
+    public void ARefusedMove_OpensNoNewColonyWindow()
+    {
+        var limiter = new JoinPointRequestLimiter(server);
+        server.joinPointLimiter = limiter;
+        var alice = Player("alice");
+
+        Move(alice, alice, Host + Gap + 1);
+        Assert.That(limiter.CreatedStateCount, Is.Zero);
+
+        Move(alice, alice, Host + Gap);
+        Assert.That(limiter.CreatedStateCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void TheRefusalIsLogged_AtMostTenLinesAMinute()
+    {
+        var alice = Player("alice");
+
+        for (var i = 0; i < 15; i++)
+            Move(alice, alice, Host + Gap + 1 + i);
+
+        var lines = info.Count(l => l.Contains("Refused:"));
+        Assert.That(lines, Is.GreaterThan(0).And.LessThanOrEqualTo(LimitLog.LinesPerMinute));
+        Assert.That(alice.FactionId, Is.EqualTo(Spectators));
     }
 }

@@ -27,6 +27,8 @@ public class EjectForbidWiringTest
     private static MethodDeclarationSyntax Bookcase() =>
         ClientSource.Method(SyncSource, "SyncMethods", "DoSyncBookcaseTryDrop");
 
+    private static string Squash(string text) => string.Concat(text.Where(c => !char.IsWhiteSpace(c)));
+
     private static MethodDeclarationSyntax Postfix() =>
         ClientSource.Method(PatchSource, "OutfitStandEjectForbids", "Postfix");
 
@@ -52,6 +54,11 @@ public class EjectForbidWiringTest
         var test = forbid.Ancestors().OfType<IfStatementSyntax>().First().Condition.ToString();
         Assert.That(test, Does.Contain("resultingThing != null"));
         Assert.That(test, Does.Contain("TryGetComp(out CompForbiddable"));
+        // The forbid runs only when the drop succeeded: the success flag is the first operand of the test, and the
+        // method returns that flag.
+        Assert.That(body, Does.Contain("bool dropped = owner.TryDrop("));
+        Assert.That(Squash(test), Does.StartWith("dropped&&"));
+        Assert.That(body, Does.Contain("return dropped;"));
     }
 
     [Test, Category(Wiring)]

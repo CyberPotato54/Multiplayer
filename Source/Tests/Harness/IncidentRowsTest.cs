@@ -125,6 +125,33 @@ public class IncidentRowsTest
             .BeGreaterThan(b.FindIndex(l => l.StartsWith($"timer >= {T(6900)} speed ")));
     }
 
+    // R6: both roles keep the entry's fire tick F, and at the end A's clock must be past F and B's below it, so a run in
+    // which A's clock is not past F fails its check instead of passing without testing the skip.
+    [Test]
+    public void OwnTick_BothRolesKeepTheFireTick_AndCompareTheirClocksWithIt()
+    {
+        var p = Build(OwnTick);
+        var a = Lines(p.PlanA);
+        var b = Lines(p.PlanB);
+        a.Should().ContainInOrder(
+            $"timer >= {T(3900)} expect-read queue {Count} 1",
+            $"playing expect-read queue-fire {Count} *>fireAt",
+            $"timer >= {T(6600)} expect-read queue {Count} 1",
+            "playing expect-read map-ticks 1 *",
+            "playing expect-read map-ticks 0 >$fireAt");
+        b.Should().ContainInOrder(
+            $"timer >= {T(3900)} expect-read queue {Count} 1",
+            $"playing expect-read queue-fire {Count} *>fireAt",
+            $"timer >= {T(6600)} expect-read queue {Count} 1",
+            "playing expect-read map-ticks 1 *",
+            "playing expect-read map-ticks 1 <$fireAt");
+        a.Should().NotContain(l => l.Contains("<$fireAt"));
+        b.Should().NotContain(l => l.Contains(">$fireAt"));
+        // B resumes its map only after its own compare, so its clock is still paused below F when it reads.
+        b.FindIndex(l => l.Contains("<$fireAt")).Should()
+            .BeLessThan(b.FindIndex(l => l.StartsWith($"timer >= {T(6900)} speed ")));
+    }
+
     // ---- R-INCIDENT-HELD ----
 
     [Test]

@@ -63,6 +63,7 @@ public partial class BootstrapConfiguratorWindow : Window, IConnectionStatusList
         Instance = this;
 
         settings = MpUtil.ShallowCopy(Multiplayer.settings.PreferredLocalServerSettings, new ServerSettings());
+        settings.preset = "";
         if (settings.gameName.NullOrEmpty())
             settings.gameName = $"{Multiplayer.username}'s Server";
 
@@ -244,6 +245,7 @@ public partial class BootstrapConfiguratorWindow : Window, IConnectionStatusList
             contentHeight += 24f;
 
         contentHeight += 140f;
+        contentHeight += 36f; // the Play style row
         contentHeight += Mathf.Max(GetActiveTabContentHeight(), 150f);
         contentHeight += 40f;
 

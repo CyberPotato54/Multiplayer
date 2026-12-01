@@ -184,9 +184,14 @@ namespace Multiplayer.Client.Persistent
             }
         }
 
+        // The interface always opens the session for its own player's faction (Faction.OfPlayer), on its own colony map or a
+        // map where it has colonists. A command that names another faction, or a map the faction is not on, is refused (v0.1.2).
         [SyncMethod]
         internal static void StartFormingCaravan(Faction faction, Map map, bool reform = false, IntVec3? designatedMeetingPoint = null, PlanetTile? routePlannerWaypoint = null)
         {
+            if (!SessionIssuer.Allows(faction, "Caravan forming")) return;
+            if (!CaravanFormingMapRule.Allows(faction, map)) return;
+
             var comp = map.MpComp();
             var session = comp.CreateCaravanFormingSession(faction, reform, null, false, designatedMeetingPoint);
 

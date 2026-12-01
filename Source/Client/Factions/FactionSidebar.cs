@@ -1,3 +1,4 @@
+using Multiplayer.Common.Social;
 using Multiplayer.Client.AsyncTime;
 using System.Collections.Generic;
 using System.Linq;
@@ -127,7 +128,7 @@ namespace Multiplayer.Client
                     Widgets.DrawAltRect(entryRect);
 
                 using (MpStyle.Set(TextAnchor.MiddleLeft))
-                    LabelWithIcon(entryRect, playerFaction.Name, playerFaction.def.FactionIcon, playerFaction.Color, 0.6f);
+                    LabelWithIcon(entryRect, PlayerText.Show(playerFaction.Name), playerFaction.def.FactionIcon, playerFaction.Color, 0.6f);
 
                 Rect joinButton = new Rect(entryRect.xMax - 75, entryRect.y + 5, 70, 40 - 10);
                 if (Widgets.ButtonText(joinButton, "MpJoin".Translate()))
@@ -459,7 +460,7 @@ namespace Multiplayer.Client
                         startingPawns.Add(pawns[i]);
                     }
 
-                factionCreationDto.factionName = factionNameTextField;
+                factionCreationDto.factionName = PlayerText.NewColonyName(factionNameTextField);
                 factionCreationDto.factionColor = factionColor;
                 factionCreationDto.startingTile = Find.WorldInterface.SelectedTile;
                 factionCreationDto.scenarioDef = chosenScenario;
@@ -559,7 +560,7 @@ namespace Multiplayer.Client
                 ShowRejectInputMessage("MpEmptyFactionName".Translate());
                 return false;
             }
-            else if (Find.FactionManager.AllFactions.Any(f => f.Name == factionNameTextField))
+            else if (Find.FactionManager.AllFactions.Any(f => PlayerText.Show(f.Name) == PlayerText.NewColonyName(factionNameTextField)))
             {
                 ShowRejectInputMessage("MpTakenFactionName".Translate());
                 return false;

@@ -33,13 +33,15 @@ public sealed record CheckpointFacts(bool Trusted, IReadOnlyList<CheckpointItem>
 /// feel figures, whose misses are `feel:` findings that leave the result as it is. Both are null on a run that holds no
 /// colony. Soak: the hourly table of a soak or another run of hours (SoakHours.Wanted), null on every other run.
 /// Link: the visit link checks (VisitLinkCheck; a violation is a `fail` with reason `link`, one finding per violation),
-/// null on a run whose plan holds no link-read step.
+/// null on a run whose plan holds no link-read step. Heal: the drift healing oracle's result (HealCheck); a heal that
+/// passed its checks makes the verdict skip the first `differs` line, the diverged flag and the first digest difference
+/// of the fault, which the row expects; a violation is a `heal:` finding (a `heal-off:` one for the off switch) and the verdict a `fail`.
 public sealed record RunFacts(string Scenario, StandaloneDesyncCheck Mode, int StartTick, RigEnd End, string? EndDetail,
     int Epochs, IReadOnlyList<string> Players, IReadOnlyList<SyncStatsPoll> Polls, IReadOnlyList<RunEvent> Events,
     IReadOnlyList<InstanceFacts> Instances, IReadOnlyList<string> ServerErrors, IReadOnlyList<string> ServerLines,
     DigestFacts? Digest = null, CheckpointFacts? Checkpoints = null, IReadOnlyList<PlaySpan>? Played = null,
     ResourceBlock? Resources = null, IReadOnlyList<WorldSizeLine>? WorldSizes = null, HoldResult? Hold = null,
-    FeelReport? Feel = null, SoakTable? Soak = null, LinkResult? Link = null);
+    FeelReport? Feel = null, SoakTable? Soak = null, LinkResult? Link = null, HealResult? Heal = null);
 
 /// The coverage rule (spec 3.2): the monitor compared enough windows of every player to say a pass means something.
 public static class Coverage
@@ -411,9 +413,12 @@ public static class Verdict
         var findings = new List<string>();
         var monitor = false;
         var client = false;
+        // A heal that passed its checks: the differences it names are the fault the row applied, not findings.
+        var accepted = facts.Heal is { AcceptedDiffers: > 0 } ? facts.Heal : null;
+        var acceptedLeft = accepted?.AcceptedDiffers ?? 0;
         foreach (var poll in facts.Polls)
             foreach (var p in poll.Players)
-                if (p.Diverged)
+                if (p.Diverged && !(accepted != null && p.At == accepted.AcceptedAt))
                 {
                     var text = $"{p.Player} diverged at tick {p.At}";
                     if (!findings.Contains(text))
@@ -428,6 +433,12 @@ public static class Verdict
                 lastJoinPoint = line;
             else if (line.StartsWith(DifferNamePrefix, StringComparison.Ordinal) && line.Contains(DiffersMarker))
             {
+                if (acceptedLeft > 0)
+                {
+                    acceptedLeft--;
+                    continue;
+                }
+
                 findings.Add(line);
                 if (lastJoinPoint != null)
                     findings.Add("after: " + lastJoinPoint);
@@ -451,7 +462,7 @@ public static class Verdict
             }
 
         var digest = false;
-        if (facts.Digest?.Summary.FirstDiff is { } diff)
+        if (facts.Digest?.Summary.FirstDiff is { } diff && accepted == null)
         {
             findings.Add("digest: " + DigestComparer.Describe(diff));
             digest = true;
@@ -462,6 +473,16 @@ public static class Verdict
             findings.AddRange(facts.Feel.Findings);
         if (facts.Hold != null)
             findings.AddRange(facts.Hold.Violations.Concat(facts.Hold.Missing).Select(v => "hold: " + v));
+        // A violation of a heal row is the row's own check failing: a `fail`, not a desync, unless a client desync file
+        // says the game itself broke, and only for a run that reached its end (or ended at the finding of the off row).
+        var healFails = false;
+        if (facts.Heal is { } healResult)
+        {
+            var prefix = healResult.Kind == HealKind.Off ? "heal-off: " : "heal: ";
+            findings.AddRange(healResult.Violations.Select(x => prefix + x));
+            healFails = healResult.Violations.Count > 0 && !client && facts.End is RigEnd.ReachedEnd or RigEnd.Finding;
+        }
+
         if (facts.Link != null)
         {
             findings.AddRange(facts.Link.Violations.Select(v => $"link: {v.Check} {v.Name}: {v.Detail}"));
@@ -490,7 +511,7 @@ public static class Verdict
         var reads = readDiffs.Count > 0;
 
         var checkpoint = checkpointDiffers && facts.Checkpoints!.Trusted;
-        if (monitor || client || digest || checkpoint || reads)
+        if (!healFails && (monitor || client || digest || checkpoint || reads))
         {
             var tokens = new List<string>();
             if (monitor) tokens.Add("monitor");
@@ -498,7 +519,18 @@ public static class Verdict
             if (digest) tokens.Add("digest");
             if (checkpoint) tokens.Add("checkpoint");
             if (reads) tokens.Add("reads");
-            return new VerdictResult("desync", string.Join(",", tokens), 1, null, findings, coverage, errors, endTick);
+            // fault-heal-twice reads as desync at the second fault, which is the row's expected result when the cap held.
+            var capDetail = facts.Heal is { Kind: HealKind.Twice, Healed: true } ? "cap held at second fault" : null;
+            return new VerdictResult("desync", string.Join(",", tokens), 1, capDetail, findings, coverage, errors, endTick);
+        }
+
+        // 1b. A heal row's own check failed (HealCheck): the violation texts are the detail.
+        if (healFails)
+        {
+            var heal = facts.Heal!;
+            return new VerdictResult("fail", heal.Kind == HealKind.Off ? "heal-off" : "heal", ExitCodes.Fail,
+                heal.Violations[0] + (heal.Violations.Count > 1 ? $" (and {heal.Violations.Count - 1} more)" : ""),
+                findings, coverage, errors, endTick);
         }
 
         // 2. The rig could not run the scenario.
@@ -565,6 +597,9 @@ public static class Verdict
         }
 
         // 5. Pass.
-        return new VerdictResult("pass", "", 0, null, findings, coverage, errors, endTick);
+        var passDetail = facts.Heal is { Kind: HealKind.Once, Healed: true, HealTick: { } healTick }
+            ? $"healed at join point {healTick}"
+            : null;
+        return new VerdictResult("pass", "", 0, passDetail, findings, coverage, errors, endTick);
     }
 }

@@ -156,8 +156,10 @@ public class BootstrapWindowWiringTest
         var shown = rules.Ancestors().OfType<IfStatementSyntax>().First();
         Assert.That(shown.Condition.ToString(), Is.EqualTo("ShouldShowGenerateMapControls()"));
 
-        var button = invocations.Single(i => i.Expression.ToString() == "Widgets.ButtonText");
-        Assert.That(button.ArgumentList.Arguments.Last().ToString(), Is.EqualTo("BootstrapTexts.CreateButton"));
+        var buttons = invocations.Where(i => i.Expression.ToString() == "Widgets.ButtonText").ToList();
+        Assert.That(buttons.Select(b => b.ArgumentList.Arguments.Last().ToString()),
+            Is.EqualTo(new[] { "BootstrapTexts.CreateButton", "BootstrapTexts.UseExistingSave" }));
+        var button = buttons[0];
         Assert.That(rules.SpanStart, Is.LessThan(button.SpanStart));
 
         var text = ClientSource.Method(Flow, Type, "WorldRulesText").ExpressionBody!.Expression.ToString();
@@ -202,5 +204,112 @@ public class BootstrapWindowWiringTest
         Assert.That(arms["LoginWindowMode.SetUp"], Is.EqualTo("\"Set up my login\""));
         Assert.That(arms["LoginWindowMode.Change"], Is.EqualTo("\"Change my password\""));
         Assert.That(arms["_"], Is.EqualTo("ClientLoginPolicy.LayoutFor(serverMode).Title"));
+    }
+
+    [Test]
+    public void TheWindowPicker_CallsApplyFlat_AndWritesNoRuleFromTheServersRules()
+    {
+        var calls = ClientSource.Root("Windows/BootstrapConfiguratorWindow.SettingsUi.cs")
+            .DescendantNodes().OfType<InvocationExpressionSyntax>().Select(i => i.Expression.ToString()).ToList();
+
+        Assert.That(calls, Does.Contain("SettingsPresets.ApplyFlat"));
+        Assert.That(ClientSource.Root("Windows/BootstrapConfiguratorWindow.SettingsUi.cs").ToString(),
+            Does.Not.Contain("serverRules"));
+    }
+
+    [Test]
+    public void TheSettingsStepHeight_CountsThePlayStyleRow()
+    {
+        var height = ClientSource.Method(Window, Type, "GetSettingsStepHeight").ToString();
+
+        Assert.That(height, Does.Contain("contentHeight += 36f"));
+        var draw = ClientSource.Method("Windows/BootstrapConfiguratorWindow.SettingsUi.cs", Type, "DrawSettings").ToString();
+        Assert.That(draw, Does.Contain("DrawPresetRow(entry.Height(30f))").And.Contain("entry.Down(36f)"));
+    }
+
+    // ---- starting the world from a single-player save (F5) ----
+
+    [Test]
+    public void DrawGenerateMap_DrawsTheSavePicker_InsideTheControlsBlock()
+    {
+        var method = ClientSource.Method(Flow, Type, "DrawGenerateMap");
+        var call = method.DescendantNodes().OfType<InvocationExpressionSyntax>().Single(i => i.Expression.ToString() == "DrawSavePicker");
+        var guard = call.Ancestors().OfType<IfStatementSyntax>().Select(i => i.Condition.ToString()).ToList();
+        Assert.That(guard, Does.Contain("ShouldShowGenerateMapControls()"));
+        Assert.That(ClientSource.Method(Flow, Type, "DrawSavePicker"), Is.Not.Null);
+    }
+
+    [Test]
+    public void StartExistingSaveFlow_LoadsTheSaveAsTheHostWindowDoes_AndTakesTheSameWaitingSteps()
+    {
+        var method = ClientSource.Method(Flow, Type, "StartExistingSaveFlow");
+        var calls = ClientSource.Calls(method);
+
+        Assert.That(calls, Does.Contain("ReloadDisposal.QueueDisposeCurrentGame"));
+        Assert.That(calls, Does.Contain("MemoryUtility.ClearAllMapsAndWorld"));
+        Assert.That(calls, Does.Contain("LongEventHandler.ExecuteWhenFinished"));
+        Assert.That(calls, Does.Not.Contain("PageUtility.StitchedPages"));
+
+        var creations = method.DescendantNodes().OfType<ObjectCreationExpressionSyntax>().Select(o => o.Type.ToString()).ToList();
+        Assert.That(creations, Does.Contain("Game"));
+        Assert.That(creations, Does.Contain("BootstrapCoordinator"));
+        var initializers = method.DescendantNodes().OfType<AssignmentExpressionSyntax>().Select(a => a.Left.ToString()).ToList();
+        Assert.That(initializers, Does.Contain("gameToLoad"));
+
+        var assignments = method.DescendantNodes().OfType<AssignmentExpressionSyntax>()
+            .ToDictionary(a => a.Left.ToString(), a => a.Right.ToString(), StringComparer.Ordinal);
+        Assert.That(assignments["AwaitingBootstrapMapInit"], Is.EqualTo("true"));
+        Assert.That(assignments["usingExistingSave"], Is.EqualTo("true"));
+        Assert.That(assignments["saveUploadStatus"], Is.EqualTo("BootstrapTexts.LoadingSave"));
+
+        // The coordinator is added after the load finishes, inside ExecuteWhenFinished.
+        var whenFinished = method.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(i => i.Expression.ToString() == "LongEventHandler.ExecuteWhenFinished");
+        var coordinator = method.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()
+            .Single(o => o.Type.ToString() == "BootstrapCoordinator");
+        Assert.That(whenFinished.Span.Contains(coordinator.Span), Is.True);
+        Assert.That(ClientSource.Method(Flow, Type, "StartExistingSaveFlow").ParameterList.Parameters.Single().Type!.ToString(),
+            Is.EqualTo("SaveFile"));
+    }
+
+    [Test]
+    public void StartVanillaNewColonyFlow_KeepsItsOwnSteps_AndSaysItIsNotAnExistingSave()
+    {
+        var method = ClientSource.Method(Flow, Type, "StartVanillaNewColonyFlow");
+        var calls = ClientSource.Calls(method);
+        Assert.That(calls, Does.Contain("PageUtility.StitchedPages"));
+        Assert.That(calls, Does.Not.Contain("ReloadDisposal.QueueDisposeCurrentGame"));
+        Assert.That(calls, Does.Not.Contain("LongEventHandler.QueueLongEvent"));
+        var assignments = method.DescendantNodes().OfType<AssignmentExpressionSyntax>()
+            .ToDictionary(a => a.Left.ToString(), a => a.Right.ToString(), StringComparer.Ordinal);
+        Assert.That(assignments["usingExistingSave"], Is.EqualTo("false"));
+        Assert.That(assignments["saveUploadStatus"], Is.EqualTo("\"Generating map...\""));
+    }
+
+    [Test]
+    public void TheColonistWait_SaysNoColonist_AfterThirtySeconds_OnlyForAnExistingSave()
+    {
+        var text = ClientSource.Method(Flow, Type, "WaitForControllableColonists").ToString();
+        Assert.That(text, Does.Contain("usingExistingSave && noColonistWaitSeconds >= NoColonistSeconds"));
+        Assert.That(text, Does.Contain("BootstrapTexts.NoColonist"));
+        Assert.That(File.ReadAllText(ClientSource.File(Flow)), Does.Contain("NoColonistSeconds = 30f"));
+    }
+
+    [Test]
+    public void ThePicker_UsesTheModCheckAndTheSaveReader()
+    {
+        var calls = ClientSource.Calls(ClientSource.Method(Flow, Type, "DrawSavePicker"));
+        Assert.That(calls, Does.Contain("SaveChoice.ModsDiffer"));
+        Assert.That(calls, Does.Contain("StartExistingSaveFlow"));
+        Assert.That(ClientSource.Calls(ClientSource.Method(Flow, Type, "DrawGenerateMap")), Does.Contain("saveReader.StartReading"));
+    }
+
+    // The flow file already sets the time speed once (it pauses a freshly loaded game), so the whole file cannot pass the
+    // guard. The members this feature added are held to it.
+    [Test]
+    public void TheNewMembers_AreInterfaceOnly()
+    {
+        foreach (var name in new[] { "StartExistingSaveFlow", "DrawSavePicker", "SavePickerHeight" })
+            Assert.That(InterfaceOnly.Violations(ClientSource.Method(Flow, Type, name).ToString()), Is.Empty, name);
     }
 }

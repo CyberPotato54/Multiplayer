@@ -73,8 +73,29 @@ public class WebhookCommandTest
     {
         var source = Run("webhook status");
         Assert.That(source.Lines, Is.EqualTo(new[]
-            { "Webhook: discord to 127.0.0.1, 13 kinds, queued 0, sent 0, failed 0, dropped 0, last none." }));
+            { "Webhook: discord to 127.0.0.1, 17 kinds, queued 0, sent 0, failed 0, dropped 0, last none.",
+              "Webhook events: server.*, player.joined, player.left, joinpoint.failed, desync.*, shutdown.*, rollback.requested, rollback.applied, rollback.refused, note.posted, commandlog.failed, commandlog.recovered, joinpoint.stuck, world.size, mods.planned, knock.sent, plan.*." }));
         Assert.That(string.Join("\n", source.Lines), Does.Not.Contain("SECRETPATH"));
+    }
+
+    [Test]
+    public void Status_ListsTheEventsAfterAddAndRemove()
+    {
+        Install(new OpsSettings(new Secret(hook.Url()), WebhookFormatKind.Discord, new[] { "server.*", "map.*" }));
+
+        var source = Run("webhook status");
+
+        Assert.That(source.Lines[1], Is.EqualTo("Webhook events: server.*, map.*."));
+    }
+
+    [Test]
+    public void Status_WithAnEmptyList_SaysNone()
+    {
+        Install(new OpsSettings(new Secret(hook.Url()), WebhookFormatKind.Discord, Array.Empty<string>()));
+
+        var source = Run("webhook status");
+
+        Assert.That(source.Lines[1], Is.EqualTo("Webhook events: none."));
     }
 
     // M5 of the hardening review (P3 T13 minor 3): the "last <result> <n> s ago" tail after a send.
@@ -89,7 +110,8 @@ public class WebhookCommandTest
         var source = Run("webhook status");
 
         Assert.That(source.Lines, Is.EqualTo(new[]
-            { "Webhook: discord to 127.0.0.1, 13 kinds, queued 0, sent 1, failed 0, dropped 0, last ok 5 s ago." }));
+            { "Webhook: discord to 127.0.0.1, 17 kinds, queued 0, sent 1, failed 0, dropped 0, last ok 5 s ago.",
+              "Webhook events: server.*, player.joined, player.left, joinpoint.failed, desync.*, shutdown.*, rollback.requested, rollback.applied, rollback.refused, note.posted, commandlog.failed, commandlog.recovered, joinpoint.stuck, world.size, mods.planned, knock.sent, plan.*." }));
     }
 
     [Test]

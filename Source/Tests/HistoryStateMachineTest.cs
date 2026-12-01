@@ -113,7 +113,7 @@ public class HistoryStateMachineTest
         ["P0"] = WorldFiles([14], [], 140),
     };
 
-    private static readonly Regex AppliedLine = new(@"^Rollback: applied generation (\S+)\. The world is at tick -?[0-9]+\.$");
+    private static readonly Regex AppliedLine = new(@"^Rollback: applied generation (\S+)\. The world is at tick -?[0-9]+(, [0-9]+ game days [0-9]+ hours before the state it replaced)?\.$");
     private static readonly Regex KeptLine = new(@"^Rollback: kept the replaced state as generation (\S+) \(prerestore, tick");
     private const string UnknownLine = "Rollback: the restore point of this rollback is unknown";
     // The ways on a stop line can name: an instruction, never the error it reports.

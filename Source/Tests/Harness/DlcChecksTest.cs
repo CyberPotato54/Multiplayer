@@ -75,18 +75,40 @@ public class DlcChecksTest
             .Be("quests of MechanoidSignal owned by any faction: expected 1 or more, found 2");
     }
 
-    [TestCase(1000, 1000, true)]
-    [TestCase(1000, 1002, true)]
-    [TestCase(1000, 998, true)]
-    [TestCase(1000, 1003, false)]
-    [TestCase(1000, 640, false)]
-    public void QuestClock_HoldsWithinTwoTicks(int expire, int end, bool holds) =>
-        DlcChecks.ClockHolds(expire, end).Should().Be(holds);
+    // expire, the last sample with the offer open, the sample that saw it ended, whether the bracket holds
+    [TestCase(466_815, 466_809, 466_821, true)]    // A502's candidate try: a 12-tick step around the expiry
+    [TestCase(1000, 988, 1000, true)]               // the sample lands exactly on the expiry tick
+    [TestCase(1000, 999, 1000, true)]
+    [TestCase(1000, 990, 1011, true)]
+    [TestCase(1000, 1000, 1012, false)]             // already expired at the previous sample: seen late
+    [TestCase(1000, 628, 640, false)]               // ended before its tick: the early expiry of a reader clock
+    [TestCase(1000, 1001, 1001, false)]
+    public void QuestClock_HoldsWhenTheExpiryFallsInsideOneSamplingStep(int expire, int lastOpen, int end,
+        bool holds) =>
+        DlcChecks.ClockHolds(expire, lastOpen, end).Should().Be(holds);
 
     [Test]
-    public void QuestClock_TextNamesTheQuestAndBothTicks() =>
-        DlcChecks.ClockText("ThreatReward_Raid_Joiner", 77, 1000, 640).Should()
-            .Be("quest 77 of ThreatReward_Raid_Joiner: offer expires at map tick 1000, expired at map tick 640");
+    public void QuestClock_TextNamesTheQuestAndTheThreeTicks() =>
+        DlcChecks.ClockText("ThreatReward_Raid_Joiner", 77, 1000, 628, 640).Should().Be(
+            "quest 77 of ThreatReward_Raid_Joiner: offer expires at map tick 1000, still open at map tick 628, " +
+            "expired at map tick 640");
+
+    [TestCase(10_000, 6_400, 1)]   // 3,600 ahead: still stage 1
+    [TestCase(10_000, 6_401, 2)]   // 3,599 ahead: stage 2
+    [TestCase(10_000, 9_999, 2)]
+    [TestCase(10_000, 10_000, 2)]
+    [TestCase(10_000, 0, 1)]
+    public void PitStage_IsVanillasRuleOnTheGivenClock(int collapseTick, int ticks, int stage) =>
+        DlcChecks.PitStage(collapseTick, ticks).Should().Be(stage);
+
+    // A502: the collapse began on map 0's clock at 495,677 and ends 25,000 ticks later, while the world read 453,840.
+    [Test]
+    public void PitStage_TheMapClockReadsStage2WhereTheWorldClockStillReadsStage1()
+    {
+        const int collapseTick = 495_677 + 25_000;
+        DlcChecks.PitStage(collapseTick, 453_840).Should().Be(1, "the world clock, the old read");
+        DlcChecks.PitStage(collapseTick, 518_000).Should().Be(2, "the map clock, inside the last 3,600 ticks");
+    }
 
     [TestCase("ThreatReward_Raid_Joiner 1 done", null)]
     [TestCase("ThreatReward_Raid_Joiner $bMap done", null)]
@@ -141,8 +163,8 @@ public class DlcChecksTest
     [TestCase("history-letters - 1", "expect-read: history-letters needs a letter def name, got '-'")]
     [TestCase("colour - red", "expect-read: the key must be one of anomaly-level, forage, dig, thing-cell, map-held, " +
                               "window, ransom-letters, goodwill, world-ticks, growth-session, fish-pause, ransom-target, " +
-                              "quests, unsafe-actions, cancels, job-count, queue, map-ticks, history-letters, pit-stage, route-cursor, " +
-                              "thing-count, archive-letters, growth-option, got 'colour'")]
+                              "quests, unsafe-actions, cancels, job-count, queue, queue-fire, map-ticks, history-letters, pit-stage, route-cursor, " +
+                              "thing-count, archive-letters, growth-option, caravans, caravan-of, transfer-count, has-quest, trade-sessions, traders, name-state, newborns, naming-near, quest-owner, quest-handed, quest-offer-left, quest-state, quest-verdict, claims, claim-reason, letter-text, letter-note, letter-from, got 'colour'")]
     public void ReadKeys_ValidateTheirSubjects(string args, string? reason) =>
         DlcChecks.CheckRead("expect-read", A(args)).Should().Be(reason);
 
@@ -207,6 +229,27 @@ public class DlcChecksTest
     public void Read_BindName_IsTheNameAfterStarArrow(string expected, string? name) =>
         DlcChecks.ReadBindName(expected).Should().Be(name);
 
+    // `~N/W` (or `~$name/W`): the read is a whole number from N - W up to N. A role keeps a reading, acts, and reads again.
+    [TestCase("~1000/600", "1000", true)]
+    [TestCase("~1000/600", "400", true)]
+    [TestCase("~1000/600", "399", false)]
+    [TestCase("~1000/600", "1001", false)]
+    [TestCase("~1000/600", "gone", false)]
+    public void Read_Within_HoldsFromTheLimitMinusTheWidthUpToTheLimit(string expected, string read, bool holds) =>
+        DlcChecks.ReadHolds(expected, read).Should().Be(holds);
+
+    [TestCase("quest-offer-left X ~$left/600", null)]
+    [TestCase("quest-offer-left X ~1000/600", null)]
+    [TestCase("quest-offer-left X ~$left", "expect-read: the text after ~ must be <whole number or $name>/<width>, got '~$left'")]
+    [TestCase("quest-offer-left X ~1000/-5", "expect-read: the text after ~ must be <whole number or $name>/<width>, got '~1000/-5'")]
+    public void Read_Within_IsChecked(string args, string? reason) =>
+        DlcChecks.CheckRead("expect-read", A(args)).Should().Be(reason);
+
+    [Test]
+    public void Read_Within_IsNotForWaitRead() =>
+        DlcChecks.CheckRead("wait-read", A("quest-offer-left X ~1000/600 sig"))
+            .Should().Be("wait-read: ~ is for expect-read, got '~1000/600'");
+
     [Test]
     public void Read_StarArrowHoldsForAnyValue_AndNamesItsBind()
     {
@@ -229,6 +272,59 @@ public class DlcChecksTest
         DlcChecks.ReadHolds(kept, "empty").Should().BeFalse();
         DlcChecks.ReadText("queue", "18", kept, "empty")
             .Should().Be("queue 18: expected ResourcePodCrash@1@204600, read empty");
+    }
+
+    // R6: `>N`, `>=N`, `<N` and `<=N` compare a read that is a whole number with N.
+    [TestCase(">5", "6", true)]
+    [TestCase(">5", "5", false)]
+    [TestCase(">=5", "5", true)]
+    [TestCase("<5", "4", true)]
+    [TestCase("<5", "5", false)]
+    [TestCase("<=5", "5", true)]
+    [TestCase(">5", "x", false)]
+    [TestCase(">x", "6", false)]
+    [TestCase("<5", "gone", false)]
+    public void ReadHolds_TheComparePrefixes(string expected, string read, bool holds) =>
+        DlcChecks.ReadHolds(expected, read).Should().Be(holds);
+
+    [TestCase("expect-read map-ticks 1 >$fireAt", null)]
+    [TestCase("expect-read map-ticks 1 >=12", null)]
+    [TestCase("expect-read map-ticks 1 <-3", null)]
+    [TestCase("expect-read map-ticks 1 >", "expect-read: the text after > must be a whole number or a $name, got '>'")]
+    [TestCase("expect-read map-ticks 1 >$", "expect-read: the text after > must be a whole number or a $name, got '>$'")]
+    [TestCase("expect-read map-ticks 1 >1.5", "expect-read: the text after > must be a whole number or a $name, got '>1.5'")]
+    [TestCase("expect-read map-ticks 1 >\u0661\u0662", "expect-read: the text after > must be a whole number or a $name, got '>\u0661\u0662'")]
+    [TestCase("expect-read map-ticks 1 >1234567890123456789", "expect-read: the text after > must be a whole number or a $name, got '>1234567890123456789'")]
+    [TestCase("expect-read map-ticks 1 >-1234567890123456789", "expect-read: the text after > must be a whole number or a $name, got '>-1234567890123456789'")]
+    [TestCase("expect-read map-ticks 1 >123456789012345678", null)]
+    [TestCase("expect-read map-ticks 1 <=-123456789012345678", null)]
+    [TestCase("wait-read map-ticks 1 >5 sig", "wait-read: > is for expect-read, got '>5'")]
+    public void CheckRead_ComparePrefix_Validation(string line, string? reason)
+    {
+        var parts = line.Split(' ');
+        DlcChecks.CheckRead(parts[0], parts.Skip(1).ToArray()).Should().Be(reason);
+    }
+
+    [Test]
+    public void QueueFireText_ReturnsTheFirstEntryOfTheDef()
+    {
+        var entries = new List<QueueEntry>
+        {
+            new("ThreatBig", "1", 500, false), new("ResourcePodCrash", "1", 700, false),
+            new("ResourcePodCrash", "1", 900, true),
+        };
+        DlcChecks.QueueFireText(entries, "ResourcePodCrash").Should().Be("700");
+        DlcChecks.QueueFireText(entries, "Eclipse").Should().Be("none");
+        DlcChecks.QueueFireText([], "Eclipse").Should().Be("none");
+    }
+
+    [Test]
+    public void QueueFire_SubjectNeedsAnIdAndADef()
+    {
+        DlcChecks.CheckRead("expect-read", A("queue-fire 3 *")).Should().Be("expect-read: queue-fire needs <factionId>:<IncidentDef>, got '3'");
+        DlcChecks.CheckRead("expect-read", A("queue-fire 3:ResourcePodCrash *>fireAt")).Should().BeNull();
+        DlcChecks.CheckRead("expect-read", A("queue-fire $bFaction:ResourcePodCrash *")).Should().BeNull();
+        DlcChecks.CheckRead("expect-read", A("queue-fire spectator:X *")).Should().Contain("needs <factionId>:<IncidentDef>");
     }
 
     // `!text` holds when the read differs from text; the plan names a kept reading (`!$corpseCell`), which the runner
@@ -312,6 +408,174 @@ public class DlcChecksTest
     public void BindThing_Order(string args, string? reason) =>
         DlcChecks.CheckBindThing(A(args)).Should().Be(reason);
 
+    // ---- the caravan verbs and read keys (split-owner) ----
+
+    [TestCase("mover $caravan last", null)]
+    [TestCase("stayer 21 first", null)]
+    [TestCase("Mover 21 last", "bind-caravan-pawn: the name must be a bind name, got 'Mover'")]
+    [TestCase("mover caravan last", "bind-caravan-pawn: the caravan must be a caravan id or a $name, got 'caravan'")]
+    [TestCase("mover 21 middle", "bind-caravan-pawn: the end must be first or last, got 'middle'")]
+    [TestCase("mover 21", "bind-caravan-pawn takes 3 arguments, got 2")]
+    public void CheckBindCaravanPawn_RefusesABadName_ABadCaravanAndAThirdWord(string args, string? reason)
+    {
+        DlcChecks.CheckBindCaravanPawn(A(args)).Should().Be(reason);
+        DlcChecks.CheckDrive("bind-caravan-pawn", A(args)).Should().Be(reason);
+    }
+
+    [TestCase("$mover 1", null)]
+    [TestCase("901 0", null)]
+    [TestCase("mover 1", "transfer-count: the thing must be a thing id or a $name, got 'mover'")]
+    [TestCase("$mover -1", "transfer-count: the count must be a whole number of 0 or more, got '-1'")]
+    [TestCase("$mover one", "transfer-count: the count must be a whole number of 0 or more, got 'one'")]
+    [TestCase("$mover", "transfer-count takes 2 arguments, got 1")]
+    public void CheckDrive_TransferCount_TakesAThingAndACount(string args, string? reason) =>
+        DlcChecks.CheckDrive("transfer-count", A(args)).Should().Be(reason);
+
+    // ---- the name reads (dlc-baby) ----
+
+    [Test]
+    public void NameState_NoName_IsNone() =>
+        DlcChecks.NameState(hasName: false, isTriple: false, first: "", placeholderFirst: "Baby").Should().Be("none");
+
+    [Test]
+    public void NameState_ATripleWithTheBabyWord_IsPlaceholder() =>
+        DlcChecks.NameState(true, true, "Baby", "Baby").Should().Be("placeholder");
+
+    [TestCase("Anna", "Baby")]
+    [TestCase("baby", "Baby")]
+    [TestCase("", "Baby")]
+    public void NameState_AnyOtherName_IsNamed(string first, string placeholder) =>
+        DlcChecks.NameState(true, true, first, placeholder).Should().Be("named");
+
+    [Test]
+    public void NameState_ASingleName_IsNamed()
+    {
+        // A NameSingle is never the placeholder, even when its text is the placeholder word.
+        DlcChecks.NameState(true, false, "", "Baby").Should().Be("named");
+        DlcChecks.NameState(true, false, "Baby", "Baby").Should().Be("named");
+    }
+
+    // A dead baby that still has the placeholder reads dead, so a run whose baby died before the deadline does not read as
+    // a product that kept the placeholder. A dead baby that has a real name reads named: the name was set while it lived
+    // (rig round 1, A15: the baby was named and died before the final read, and both builds ended "read dead"). A pawn
+    // without a name stays none.
+    [TestCase(true, true, "Baby", "dead")]
+    [TestCase(true, true, "Anna", "named")]
+    [TestCase(true, false, "", "named")]
+    public void NameState_ADeadPawn_IsDead(bool hasName, bool isTriple, string first, string expected) =>
+        DlcChecks.NameState(hasName, isTriple, first, "Baby", dead: true).Should().Be(expected);
+
+    [Test]
+    public void NameState_ADeadPawnWithoutAName_IsNone() =>
+        DlcChecks.NameState(false, false, "", "Baby", dead: true).Should().Be("none");
+
+    [TestCase(0, 0, "near")]
+    [TestCase(60000, 0, "far")]
+    [TestCase(60000, 59399, "far")]
+    [TestCase(60000, 59400, "near")]
+    [TestCase(60000, 60000, "near")]
+    [TestCase(60000, 60001, "due")]
+    [TestCase(-1, 70000, "cleared")]
+    [TestCase(60000, -1, "none")]
+    public void NamingNear_ReadsFarNearDueClearedOrNone(int deadline, int mapTicks, string expected) =>
+        DlcChecks.NamingNear(deadline, mapTicks).Should().Be(expected);
+
+    [Test]
+    public void NamingNear_ANamedBabyIsClearedWhateverTheClock_AndAMissingMapIsNone()
+    {
+        DlcChecks.NamingNear(-1, 0).Should().Be("cleared");
+        DlcChecks.NamingNear(-1, 59999).Should().Be("cleared");
+        DlcChecks.NamingNear(100, -1).Should().Be("none");
+        DlcChecks.NamingNearTicks.Should().Be(600);
+    }
+
+    [Test]
+    public void NewbornReadKeys_TakeAMapAndAThing()
+    {
+        DlcChecks.CheckRead("wait-read", A("newborns $aMap 1 born")).Should().BeNull();
+        DlcChecks.CheckRead("wait-read", A("newborns x 1 born")).Should().Be("wait-read: newborns needs a map id, got 'x'");
+        DlcChecks.CheckRead("wait-read", A("naming-near $baby near near")).Should().BeNull();
+        DlcChecks.CheckRead("expect-read", A("naming-near baby far"))
+            .Should().Be("expect-read: naming-near needs a thing id, got 'baby'");
+    }
+
+    [Test]
+    public void NameState_FollowsTheTranslatedWord_ThePlaceholderIsAParameter() =>
+        DlcChecks.NameState(true, true, "Bebe", "Bebe").Should().Be("placeholder");
+
+    [Test]
+    public void BabyNameKey_IsTheGamesTranslationKey() => DlcChecks.BabyNameKey.Should().Be("Baby");
+
+    [TestCase(false, null, false, "none")]
+    [TestCase(true, null, false, "id=901 unnamed (alive)")]
+    [TestCase(true, "", false, "id=901 unnamed (alive)")]
+    [TestCase(true, "Anna Smith", false, "id=901 Anna Smith (alive)")]
+    [TestCase(true, "Baby Smith", true, "id=901 Baby Smith (dead)")]
+    public void PawnReadText_NamesThePawnItsIdAndWhetherItLives(bool found, string? name, bool dead, string expected) =>
+        DlcChecks.PawnReadText(found, 901, name, dead).Should().Be(expected);
+
+    // The two roles' texts differ when they bound different pawns, which the verdict reports as a read difference.
+    [Test]
+    public void PawnReadText_DiffersForTwoPawnsWithTheSameName() =>
+        DlcChecks.PawnReadText(true, 901, "Baby Smith", false).Should()
+            .NotBe(DlcChecks.PawnReadText(true, 902, "Baby Smith", false));
+
+    // set-has-quest is a test-only write: the server's debug mode first, then Odyssey (without it the quest hand-over
+    // returns at once and the flag never clears, which would read as a product failure), then a trader.
+    [TestCase(true, true, true, null)]
+    [TestCase(false, true, true, "set-has-quest is test-only and needs the server's debug mode")]
+    [TestCase(false, false, false, "set-has-quest is test-only and needs the server's debug mode")]
+    [TestCase(true, false, true, "set-has-quest needs the Odyssey DLC: without it the trade gives no quest and hasQuest never clears")]
+    [TestCase(true, true, false, "set-has-quest: thing 4711 is no trader")]
+    public void SetHasQuestRefusal_NamesTheFirstMissingCondition(bool debug, bool odyssey, bool trader, string? expected) =>
+        DlcChecks.SetHasQuestRefusal(debug, odyssey, trader, "4711").Should().Be(expected);
+
+    [Test]
+    public void NameState_IsAReadKeyOnAThing()
+    {
+        DlcChecks.ReadKeys.Should().Contain(new KeyValuePair<string, DlcChecks.ReadSubject>(
+            "name-state", DlcChecks.ReadSubject.Thing));
+        DlcChecks.CheckRead("expect-read", A("name-state $baby placeholder")).Should().BeNull();
+        DlcChecks.CheckRead("expect-read", A("name-state baby named"))
+            .Should().Be("expect-read: name-state needs a thing id, got 'baby'");
+    }
+
+    [Test]
+    public void ReadKeys_HoldTheTradeKeys()
+    {
+        DlcChecks.ReadKeys.Should().Contain(new KeyValuePair<string, DlcChecks.ReadSubject>(
+            "has-quest", DlcChecks.ReadSubject.Thing));
+        DlcChecks.ReadKeys.Should().Contain(new KeyValuePair<string, DlcChecks.ReadSubject>(
+            "trade-sessions", DlcChecks.ReadSubject.None));
+        DlcChecks.ReadKeys.Should().Contain(new KeyValuePair<string, DlcChecks.ReadSubject>(
+            "traders", DlcChecks.ReadSubject.Map));
+        DlcChecks.CheckRead("expect-read", A("has-quest $trader 0")).Should().BeNull();
+        DlcChecks.CheckRead("expect-read", A("has-quest trader 0")).Should().Be("expect-read: has-quest needs a thing id, got 'trader'");
+        DlcChecks.CheckRead("wait-read", A("trade-sessions - 1 trading")).Should().BeNull();
+        DlcChecks.CheckRead("wait-read", A("traders $aMap 1 arrived")).Should().BeNull();
+        DlcChecks.CheckRead("wait-read", A("traders x 1 arrived")).Should().Be("wait-read: traders needs a map id, got 'x'");
+    }
+
+    [Test]
+    public void ReadKeys_HoldTheCaravanKeys()
+    {
+        DlcChecks.ReadKeys.Should().Contain(new KeyValuePair<string, DlcChecks.ReadSubject>(
+            "caravans", DlcChecks.ReadSubject.None));
+        DlcChecks.ReadKeys.Should().Contain(new KeyValuePair<string, DlcChecks.ReadSubject>(
+            "caravan-of", DlcChecks.ReadSubject.Thing));
+        DlcChecks.ReadKeys.Should().Contain(new KeyValuePair<string, DlcChecks.ReadSubject>(
+            "transfer-count", DlcChecks.ReadSubject.Thing));
+    }
+
+    [TestCase("caravans - 2", null)]
+    [TestCase("caravans 3 2", "expect-read: caravans takes - as its subject, got '3'")]
+    [TestCase("caravan-of $mover !$origin", null)]
+    [TestCase("caravan-of mover 1", "expect-read: caravan-of needs a thing id, got 'mover'")]
+    [TestCase("transfer-count $mover 1", null)]
+    [TestCase("transfer-count - 1", "expect-read: transfer-count needs a thing id, got '-'")]
+    public void CheckRead_CaravansTakesTheDashSubject(string args, string? reason) =>
+        DlcChecks.CheckRead("expect-read", A(args)).Should().Be(reason);
+
     [Test]
     public void BindThing_NewestIsTheHighestId() =>
         DlcChecks.PickThing(new[] { 7, 31, 12 }, newest: true).Should().Be(31);
@@ -356,8 +620,56 @@ public class DlcChecksTest
     [TestCase("forge-activate", "$colonist $monolith", null)]
     [TestCase("forge-activate", "5 x", "forge-activate: the monolith must be a thing id or a $name, got 'x'")]
     [TestCase("forge-activate", "5", "forge-activate takes 2 arguments, got 1")]
+    [TestCase("set-has-quest", "$trader 1", null)]
+    [TestCase("set-has-quest", "4711 0", null)]
+    [TestCase("set-has-quest", "trader 1", "set-has-quest: the pawn must be a thing id or a $name, got 'trader'")]
+    [TestCase("set-has-quest", "$trader 2", "set-has-quest: the value must be 0 or 1, got '2'")]
+    [TestCase("set-has-quest", "$trader true", "set-has-quest: the value must be 0 or 1, got 'true'")]
+    [TestCase("set-has-quest", "$trader", "set-has-quest takes 2 arguments, got 1")]
+    [TestCase("bind-trader", "trader $aMap", null)]
+    [TestCase("bind-trader", "trader 0", null)]
+    [TestCase("bind-trader", "Trader 0", "bind-trader: the name must be a bind name, got 'Trader'")]
+    [TestCase("bind-trader", "trader map", "bind-trader: the map must be a map id or a $name, got 'map'")]
+    [TestCase("bind-trader", "trader", "bind-trader takes 2 arguments, got 1")]
+    [TestCase("bind-newborn", "baby $aMap", null)]
+    [TestCase("bind-newborn", "Baby 0", "bind-newborn: the name must be a bind name, got 'Baby'")]
+    [TestCase("bind-newborn", "baby map", "bind-newborn: the map must be a map id or a $name, got 'map'")]
+    [TestCase("bind-newborn", "baby", "bind-newborn takes 2 arguments, got 1")]
+    [TestCase("form-open", "$aMap", null)]
+    [TestCase("form-open", "x", "form-open: the map must be a map id or a $name, got 'x'")]
+    [TestCase("form-open", "0 1", "form-open takes 1 arguments, got 2")]
+    [TestCase("form-instant", "0", null)]
+    [TestCase("form-instant", "map", "form-instant: the map must be a map id or a $name, got 'map'")]
+    [TestCase("caravan-enter", "$trip $aMap", null)]
+    [TestCase("caravan-enter", "21 0", null)]
+    [TestCase("caravan-enter", "trip 0", "caravan-enter: the caravan must be a caravan id or a $name, got 'trip'")]
+    [TestCase("caravan-enter", "21 map", "caravan-enter: the map must be a map id or a $name, got 'map'")]
+    [TestCase("caravan-enter", "21", "caravan-enter takes 2 arguments, got 1")]
     public void DriveVerbArgs(string verb, string args, string? reason) =>
         DlcChecks.CheckDrive(verb, A(args)).Should().Be(reason);
+
+    // caravan-enter takes the one option that starts with the Enter word. In dev mode the game adds "<label> (Dev:
+    // instantly)" for every caravan option, which is not the player's plain click.
+    [Test]
+    public void EnterOptionIndex_TakesThePlainEnterOption_AndLeavesTheDevOptionOut()
+    {
+        var labels = new[] { "Visit the camp", "Enter Colony A", "Enter Colony A (Dev: instantly)" };
+
+        DlcChecks.EnterOptionIndex(labels, out var refusal).Should().Be(1);
+        refusal.Should().BeNull();
+        DlcChecks.EnterOptionIndex(new[] { "enter colony a" }, out _).Should().Be(0);
+    }
+
+    [Test]
+    public void EnterOptionIndex_RefusesNoOption_AndTwo_WithTheLabels()
+    {
+        DlcChecks.EnterOptionIndex(new[] { "Visit Colony A", "Attack" }, out var none).Should().Be(-1);
+        none.Should().Be("no option starts with 'Enter'; labels: Visit Colony A, Attack");
+        DlcChecks.EnterOptionIndex(new[] { "Enter A", "Enter B" }, out var two).Should().Be(-1);
+        two.Should().Be("2 options start with 'Enter'; labels: Enter A, Enter B");
+        DlcChecks.EnterOptionIndex(new string[0], out var empty).Should().Be(-1);
+        empty.Should().Contain("no option starts with 'Enter'");
+    }
 
     [TestCase(false, false, "absent")]
     [TestCase(true, true, "disabled")]
@@ -472,5 +784,60 @@ public class DlcChecksTest
     {
         DlcChecks.PickThing(new[] { 7, 31, 12 }, newest: false).Should().Be(7);
         DlcChecks.PickThing(Array.Empty<int>(), newest: true).Should().BeNull();
+    }
+
+    // ---- letter-note (rig round 2: the read kept a leading quote and dropped the closing one) ----
+
+    private const string NoteFormat = "Their note: \"{0}\"";
+
+    [Test]
+    public void LetterNote_IsTheTextBetweenTheQuotes()
+    {
+        DlcChecks.LetterNote("A gift.\n\nContents.\n\nTheir note: \"thanks\"", NoteFormat).Should().Be("thanks");
+        DlcChecks.LetterNote("Their note: \"" + new string('x', 120) + "\"", NoteFormat).Should().Be(new string('x', 120));
+    }
+
+    [Test]
+    public void LetterNote_KeepsAQuoteTheNoteItselfHolds()
+    {
+        DlcChecks.LetterNote("x\n\nTheir note: \"say \"hi\" now\"", NoteFormat).Should().Be("say \"hi\" now");
+        DlcChecks.LetterNote("Their note: \"\"quoted\"\"", NoteFormat).Should().Be("\"quoted\"");
+    }
+
+    [Test]
+    public void LetterNote_IsNoneWithoutANote()
+    {
+        DlcChecks.LetterNote("A gift.\n\nContents.", NoteFormat).Should().Be("none");
+        DlcChecks.LetterNote("Their note: \"", NoteFormat).Should().Be("none");
+    }
+
+    // ---- quest-verdict names the quest's part types (G5) ----
+
+    [Test]
+    public void QuestPartNames_AreShortSortedAndDistinct()
+    {
+        DlcChecks.QuestPartNames(["RimWorld.QuestPart_SpawnWorldObject", "RimWorld.QuestPart_Delay",
+            "RimWorld.QuestPart_SpawnWorldObject", "Verse.QuestPart_Alpha"]).Should()
+            .Be("QuestPart_Alpha,QuestPart_Delay,QuestPart_SpawnWorldObject");
+        DlcChecks.QuestPartNames(["QuestPart_Delay"]).Should().Be("QuestPart_Delay");
+        DlcChecks.QuestPartNames([]).Should().Be("none");
+    }
+
+    [Test]
+    public void TheQuestVerdictRead_WritesAQuestPartsEventLine()
+    {
+        var verbs = File.ReadAllText(Path.Combine(SourceRoot(), "Source/HarnessDriver/DevActionVerbs.cs"));
+        verbs.Should().Contain("\"quest-parts\"").And.Contain("Mp.QuestPartsText");
+        File.ReadAllText(Path.Combine(SourceRoot(), "Source/HarnessDriver/QuestHandOffVerbs.cs")).Should()
+            .Contain("DlcChecks.QuestPartNames");
+        File.ReadAllText(Path.Combine(SourceRoot(), "docs/harness.md")).Should().Contain("`quest-parts`");
+    }
+
+    private static string SourceRoot()
+    {
+        var dir = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "Source", "Multiplayer.sln")))
+            dir = dir.Parent;
+        return dir!.FullName;
     }
 }

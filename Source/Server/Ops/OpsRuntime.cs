@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Multiplayer.Common;
 using Multiplayer.Common.ChatCommands;
+using Multiplayer.Server.Modules;
 
 namespace Multiplayer.Server.Ops;
 
@@ -97,10 +98,55 @@ public sealed class OpsRuntime
     private WebhookQueue? webhookQueue;
     private WebhookSender? sender;
     private Thread? webhookThread;
+    private DiscordStatusMessage? statusMessage;
+    private Thread? statusMessageThread;
+    private volatile StatusBoardSnapshot? statusBoard;
 
     public WebhookSender? Webhook => sender;
+    public DiscordStatusMessage? StatusMessage => statusMessage;
 
-    private StatusWebhook? WebhookStatus() => sender == null ? null : ToStatus(sender.Counters);
+    /// <summary>A test replaces the HTTP handler of the Discord status message. Set before <see cref="Started"/>.</summary>
+    public HttpMessageHandler? StatusMessageHandler { get; set; }
+
+    private StatusWebhook? WebhookStatus()
+    {
+        if (sender == null) return null;
+        var status = ToStatus(sender.Counters);
+        return statusMessage is { IsOn: true } m ? status with { StatusMessage = m.LastResult } : status;
+    }
+
+    /// <summary>
+    /// Once a second on the server thread, while the Discord status message is on: the immutable snapshot that its
+    /// thread reads. The thread never touches the server.
+    /// </summary>
+    private void CaptureStatusBoard()
+    {
+        var settings = server.standaloneSettings;
+        if (!settings.Social.StatusMessage || settings.Ops.WebhookUrl == null)
+        {
+            statusBoard = null;
+            return;
+        }
+
+        var spectators = server.worldData.spectatorFactionId;
+        var labels = new Dictionary<int, string>();
+        var players = new List<StatusBoardPlayer>();
+        foreach (var p in server.PlayingPlayers)
+        {
+            if (p.IsArbiter) continue;
+            string? colony = null;
+            if (p.FactionId != spectators)
+            {
+                if (!labels.TryGetValue(p.FactionId, out colony))
+                    labels[p.FactionId] = colony = ColonyLabel.Of(server, p.FactionId).Colony;
+            }
+
+            players.Add(new StatusBoardPlayer(p.Username, colony));
+        }
+
+        statusBoard = new StatusBoardSnapshot(server.settings.gameName, startedUtc, server.UtcNow(), MpVersion.Version,
+            players);
+    }
 
     /// <summary>The one mapping from the sender's counters to the status file's webhook object.</summary>
     public static StatusWebhook ToStatus(WebhookCounters c) =>
@@ -114,7 +160,7 @@ public sealed class OpsRuntime
             LogWebhookState();
         }
 
-        sender!.OnEvent(e, server.settings.gameName, server.Stopping);
+        sender!.OnEvent(e, server.settings.gameName, server.Stopping, SocialModule.For(server) is { } social ? social.Mentions : null);
     }
 
     private void LogWebhookState()
@@ -169,8 +215,13 @@ public sealed class OpsRuntime
             webhookQueue = new WebhookQueue();
             sender = new WebhookSender(webhookQueue, server.standaloneSettings.Ops, log, utcNow: server.UtcNow);
             server.events.Raised += log.Guard<ServerEvent>("sink", OnWebhookEvent);
-            Register("webhook", new WebhookCommand(server, sender), "Show the webhook's state or send a test notification.",
-                "webhook status | webhook test");
+            statusMessage = new DiscordStatusMessage(dataDir, () => server.standaloneSettings.Ops,
+                () => server.standaloneSettings.Social, () => statusBoard, log, server.UtcNow, handler: StatusMessageHandler);
+            server.EverySecond += log.Guard("status-message", CaptureStatusBoard);
+            Register("webhook", new WebhookCommand(server, sender)
+                {
+                    StatusMessageResult = () => statusMessage is { IsOn: true } m ? m.LastResult : null
+                }, "Show the webhook's state or send a test notification.", "webhook status | webhook test");
             server.hostStatusExtras = () =>
             {
                 var c = sender!.Counters;
@@ -206,6 +257,13 @@ public sealed class OpsRuntime
             LogWebhookState();
             webhookThread = OpsThread.Start("webhook", sender!.Step, stop.Token, log);
         });
+        Run("module", () =>
+        {
+            // The ids of the last run are read here, off the registration phase. With the message off the thread only
+            // waits: it makes no HTTP call and writes no file.
+            statusMessage!.Load();
+            statusMessageThread = OpsThread.Start("status-message", statusMessage.Step, stop.Token, log);
+        });
         #endregion
     }
 
@@ -235,6 +293,15 @@ public sealed class OpsRuntime
             var budget = TimeSpan.FromSeconds(1.5) - stoppedSince.Elapsed;
             sender.Stop(budget < TimeSpan.Zero ? TimeSpan.Zero : budget);
             webhookThread?.Join(TimeSpan.FromMilliseconds(100));
+        });
+        Run("module", () =>
+        {
+            // The stopped text goes out inside what is left of the same budget, and never past a second.
+            if (statusMessage == null) return;
+            var left = TimeSpan.FromSeconds(1.5) - stoppedSince.Elapsed;
+            if (left > TimeSpan.FromSeconds(1)) left = TimeSpan.FromSeconds(1);
+            statusMessage.Stop(left < TimeSpan.Zero ? TimeSpan.Zero : left);
+            statusMessageThread?.Join(TimeSpan.FromMilliseconds(100));
         });
         #endregion
     }

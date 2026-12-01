@@ -1057,11 +1057,11 @@ public sealed class FuzzHarness : IDisposable
             var cmd = new ServerCommandPacket();
             cmd.Bind(new PacketReader(new ByteReader(raw[1..])));
 
-            // Command types only the server issues, undefined ones, and the vote values only the server sends (a client
-            // votes a speed or resets its own or a tickable's vote). When the attacker leaves, the server itself resets
-            // its votes with PlayerResetGlobal under the attacker's id, so that value counts only while it stays.
-            var serverOnly = cmd.type is CommandType.PauseAll or CommandType.CreateJoinPoint or CommandType.InitPlayerData ||
-                             (byte)cmd.type > (byte)CommandType.PlayerCount ||
+            // The command types only the server issues (CommandGate.IsServerOnly), undefined ones, and the vote values
+            // only the server sends (a client votes a speed or resets its own or a tickable's vote). When the attacker
+            // leaves, the server itself resets its votes with PlayerResetGlobal under the attacker's id, so that value
+            // counts only while it stays.
+            var serverOnly = CommandGate.IsServerOnly(cmd.type) || !Enum.IsDefined(cmd.type) ||
                              cmd.type == CommandType.TimeSpeedVote && cmd.data.Length > 0 &&
                              (cmd.data[0] == (byte)TimeVote.ResetGlobal ||
                               cmd.data[0] == (byte)TimeVote.PlayerResetGlobal && !attackerLeft);

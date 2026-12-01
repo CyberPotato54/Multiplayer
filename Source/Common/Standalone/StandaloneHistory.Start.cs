@@ -333,7 +333,7 @@ public sealed partial class StandaloneHistory
                           $"{point.Tick.ToString(CultureInfo.InvariantCulture)}).");
         else if (noPointLine != null)
             ServerLog.Log(noPointLine);
-        RaiseApplied(id, point?.Id ?? "", knownTick);
+        RaiseApplied(id, point?.Id ?? "", knownTick, point?.Tick);
     }
 
     // The prerestore generation an attempt of the request with this key kept (restore step 2), the newest when a clock
@@ -343,13 +343,22 @@ public sealed partial class StandaloneHistory
             .OrderByDescending(m => m.Seq).FirstOrDefault();
 
     /// <summary>H12 and rollback.applied.</summary>
-    internal void RaiseApplied(string id, string prerestore, int? knownTick = null)
+    internal void RaiseApplied(string id, string prerestore, int? knownTick = null, int? replacedTick = null)
     {
         var tick = knownTick ?? (index.TryGetValue(id, out var m) ? m.Tick : 0);
         var text = $"Rollback: applied generation {id}. The world is at tick {tick.ToString(CultureInfo.InvariantCulture)}.";
+        var data = new List<(string, string)>
+        {
+            ("generation", id), ("tick", tick.ToString(CultureInfo.InvariantCulture)), ("prerestore", prerestore),
+        };
+        if (replacedTick is { } replaced)
+        {
+            var lost = (long)replaced - tick;
+            text = OwnerSafetyTexts.RollbackApplied(id, tick, lost);
+            data.Add(("lostTicks", lost.ToString(CultureInfo.InvariantCulture)));
+        }
         ServerLog.Log(text);
-        AddStartEvent("rollback.applied", text, ("generation", id), ("tick", tick.ToString(CultureInfo.InvariantCulture)),
-            ("prerestore", prerestore));
+        AddStartEvent("rollback.applied", text, data.ToArray());
     }
 
     /// <summary>

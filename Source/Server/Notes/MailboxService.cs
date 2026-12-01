@@ -1,3 +1,4 @@
+using System.Globalization;
 using Multiplayer.Common;
 using Multiplayer.Common.ChatCommands;
 
@@ -11,20 +12,29 @@ namespace Multiplayer.Server.Notes;
 /// </summary>
 public sealed class MailboxService
 {
-    public const int PostLimit = 6, PostWindowSeconds = 600, ShownAtJoin = 5, ListLength = 10, PruneEverySeconds = 60;
+    public const int PostLimit = 6, PostWindowSeconds = 600, ShownAtJoin = 5, SeenRows = 20, ListLength = 10, PruneEverySeconds = 60;
 
     private readonly MultiplayerServer server;
     private readonly HashSet<ServerPlayer> served = [];
+    private readonly Dictionary<ServerPlayer, DateTime> awaySince = new();
     private readonly Dictionary<string, List<long>> posts = new();
     private int pruneCountdown;
 
-    public MailboxService(MultiplayerServer server, MailboxStore store)
+    public MailboxService(MultiplayerServer server, MailboxStore store, JournalStore journal)
     {
         this.server = server;
         Store = store;
+        Journal = journal;
     }
 
+    /// <summary>
+    /// The time of the previous visit of a connected player (the "since" of the colony summary), at most 30 days back, or null
+    /// at a first visit or before the player was served.
+    /// </summary>
+    public DateTime? AwaySince(ServerPlayer player) => awaySince.TryGetValue(player, out var since) ? since : null;
+
     public MailboxStore Store { get; }
+    public JournalStore Journal { get; }
 
     /// <summary>Seconds counted by OnSecond, the clock of the rate limit.</summary>
     public long Seconds { get; private set; }
@@ -33,6 +43,7 @@ public sealed class MailboxService
     {
         Seconds++;
         Store.OnSecond();
+        Journal.OnSecond();
         if (++pruneCountdown >= PruneEverySeconds)
         {
             pruneCountdown = 0;
@@ -40,6 +51,55 @@ public sealed class MailboxService
         }
 
         Deliver();
+    }
+
+    // ---- Journal ----
+
+    /// <summary>
+    /// Feeds the journal from the server events. This does no file work: Add and NoteLeft only change memory and mark
+    /// the file for the next countdown write. The journal records also while the notes are off.
+    /// </summary>
+    public void OnEvent(ServerEvent e)
+    {
+        switch (e.Kind)
+        {
+            case "player.joined": Journal.Add("joined", e.Player ?? ""); break;
+            case "player.left": Store.NoteLeft(e.Player ?? ""); break;
+            case "server.started":
+                Journal.Add("started", text: BuildCheck.Clean(e.Data.TryGetValue("build", out var build) ? build : ""));
+                break;
+            // Raised at the start that applied a restore (StandaloneHistory.RaiseApplied), not when one is asked for,
+            // so a refused or failed rollback is never reported as done.
+            case "rollback.applied":
+                // NumberStyles.None rejects a negative lostTicks: a rollback that moves the world forward writes an entry with
+                // no text, and its [Back] line keeps the old wording without "(... of play went back)".
+                Journal.Add("rollback", text: e.Data.TryGetValue("lostTicks", out var lost) &&
+                                              long.TryParse(lost, NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
+                    ? OwnerSafetyTexts.GameSpan(ticks)
+                    : "");
+                break;
+            case "mods.pinned": Journal.Add("mods"); break;
+        }
+    }
+
+    // ---- /seen ----
+
+    public void Seen(ChatCommandContext context)
+    {
+        var source = context.Source;
+        if (!Store.Enabled) { CommandReply.Fail(context, MailTexts.Off); return; }
+        if (Store.Accounts.Count == 0) { source.SendMsg(MailTexts.NobodyJoined); return; }
+
+        var now = server.UtcNow();
+        var online = server.PlayingPlayers.Select(KeyOf).ToHashSet();
+        var rows = Store.Accounts.OrderBy(a => online.Contains(a.Key) ? 0 : 1).ThenByDescending(a => a.LastSeenUtc)
+            .ThenBy(a => a.Name, StringComparer.Ordinal).ToList();
+        source.SendMsg(MailTexts.SeenHeader(rows.Count));
+        foreach (var a in rows.Take(SeenRows))
+            source.SendRawMsg(online.Contains(a.Key)
+                ? MailTexts.SeenOnline(a.Name)
+                : MailTexts.SeenAway(a.Name, RelativeTime.Ago(now, a.LastSeenUtc), HistoryText.Utc(a.LastSeenUtc)));
+        if (rows.Count > SeenRows) source.SendMsg(MailTexts.SeenMore(rows.Count - SeenRows));
     }
 
     // ---- /note ----
@@ -197,7 +257,7 @@ public sealed class MailboxService
     /// The account a name stands for. With accounts on: a listed account that is not banned. With accounts off: a name
     /// this server has served before, or one that is playing now.
     /// </summary>
-    private (string Key, string Name)? Resolve(string typed)
+    internal (string Key, string Name)? Resolve(string typed)
     {
         var key = Account.KeyOf(typed);
         if (server.accounts is { } registry)
@@ -212,7 +272,7 @@ public sealed class MailboxService
 
     // ---- Rate limit ----
 
-    private bool OverLimit(IChatSource source)
+    internal bool OverLimit(IChatSource source)
     {
         if (source is not ServerPlayer player) return false;
         if (!posts.TryGetValue(KeyOf(player), out var times)) return false;
@@ -220,7 +280,7 @@ public sealed class MailboxService
         return times.Count >= PostLimit;
     }
 
-    private void CountPost(IChatSource source)
+    internal void CountPost(IChatSource source)
     {
         if (source is not ServerPlayer player) return;
         var key = KeyOf(player);
@@ -248,6 +308,7 @@ public sealed class MailboxService
     private void Deliver()
     {
         served.RemoveWhere(p => !server.playerManager.Players.Contains(p));
+        foreach (var gone in awaySince.Keys.Where(p => !server.playerManager.Players.Contains(p)).ToList()) awaySince.Remove(gone);
 
         // While the notes are off nobody is served, so /notes on serves every player who is waiting at the next pass.
         if (!Store.Enabled) return;
@@ -275,8 +336,14 @@ public sealed class MailboxService
         if (!Store.Enabled) return;
 
         var key = KeyOf(player);
-        var account = Store.Touch(key, player.Username, out _);
+        var before = Store.Account(key)?.LastSeenUtc;
+        var account = Store.Touch(key, player.Username, out var isNew);
         var now = server.UtcNow();
+
+        // The summary of the colonies reads from the viewer's own previous visit, kept while the player is connected: at most
+        // 30 days back, and none at a first visit.
+        if (before is { } previousVisit) awaySince[player] = ColonySummaries.ClampSince(previousVisit, now);
+        else awaySince.Remove(player);
 
         var unseen = Store.Notes.Where(n => n.Id > account.NotesMark && n.AuthorKey != key).ToList();
         account.NotesMark = Math.Max(account.NotesMark, Store.LastId);
@@ -301,6 +368,19 @@ public sealed class MailboxService
             if (unread.Count > ShownAtJoin) player.SendMsg(MailTexts.MoreMail(unread.Count - ShownAtJoin));
         }
 
+        if (!isNew && before is { } seen) SendDigest(player, seen, now);
+
+        // The play dates of the friends, after the [Back] lines. The social module is found through the server, so this
+        // service holds no reference to it.
+        try
+        {
+            Modules.SocialModule.For(server)?.SendJoinLines(player);
+        }
+        catch (Exception e)
+        {
+            ServerLog.Error($"Notes: could not send the play dates: {e.GetType().Name}.");
+        }
+
         if (!account.HintGiven)
         {
             player.SendMsg(MailTexts.Hint);
@@ -310,9 +390,30 @@ public sealed class MailboxService
         Store.MarkDirty(MailboxStore.MarkWriteSeconds);
     }
 
+    /// <summary>How Serve builds the welcome lines. A test replaces it to make the digest throw.</summary>
+    public Func<IReadOnlyList<JournalEntry>, DateTime, DateTime, string, IReadOnlyList<(string Text, bool Raw)>>
+        Digest { get; set; } = JournalDigest.Lines;
+
+    /// <summary>The welcome lines. A failure is logged by type and never costs the hint or the join.</summary>
+    private void SendDigest(ServerPlayer player, DateTime seen, DateTime now)
+    {
+        try
+        {
+            foreach (var (text, raw) in Digest(Journal.Entries, seen, now, player.Username))
+            {
+                if (raw) player.SendRawMsg(text);
+                else player.SendMsg(text);
+            }
+        }
+        catch (Exception e)
+        {
+            ServerLog.Error($"Notes: could not build the welcome lines: {e.GetType().Name}.");
+        }
+    }
+
     // ---- Who ----
 
-    private static string KeyOf(ServerPlayer player) => JoinPointRequestLimiter.IssuerKey(player);
+    internal static string KeyOf(ServerPlayer player) => JoinPointRequestLimiter.IssuerKey(player);
 
     private static (string Key, string Name) Who(IChatSource source) =>
         source is ServerPlayer p ? (KeyOf(p), p.Username) : (MailboxStore.ConsoleKey, MailboxStore.ConsoleName);

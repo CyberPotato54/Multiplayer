@@ -1,5 +1,8 @@
 #!/bin/bash
 
+# A leftover HarnessControl would build a rig control into the mod (MSBuild reads the variable as a property).
+[ -z "${HarnessControl:-}" ] || { echo "workshop_bundler: HarnessControl is set (${HarnessControl}): a control build of the rig must never be packaged: unset HarnessControl and build again" >&2; exit 1; }
+
 VERSION=$(grep -Po '(?<=SimpleVersion = ")[0-9\.]+' Source/Common/Version.cs)
 
 git submodule update --init --recursive || { echo 'git submodule update FAILED' ; exit 1; }

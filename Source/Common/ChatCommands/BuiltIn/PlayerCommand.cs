@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 
 namespace Multiplayer.Common.ChatCommands;
@@ -63,14 +64,14 @@ internal static class AccountCommandReplies
     }
 }
 
-[ChatCommand("player", Description = "List, add, remove, reset or unlock player accounts.", Usage = "player list | player add <name> | player remove <name> | player reset <name> | player unlock <name>")]
+[ChatCommand("player", Description = "List, add, remove, reset or unlock player accounts.", Usage = "player list | player add <name> | player remove <name> | player reset <name> | player unlock <name> | player invite <name> [hours] | player invite <name> cancel")]
 public class PlayerCommand : ChatCommand
 {
     public const CommandAccess ResetAccess = CommandAccess.Local;
     public const CommandAccess RemoveAccess = CommandAccess.Local;
     public const CommandAccess UnlockProtectedAccess = CommandAccess.Local;
 
-    private const string UsageLine = "Usage: player list | player add <name> | player remove <name> | player reset <name> | player unlock <name>";
+    private const string UsageLine = "Usage: player list | player add <name> | player remove <name> | player reset <name> | player unlock <name> | player invite <name> [hours] | player invite <name> cancel";
 
     public override CommandAccess Access => CommandAccess.Admin;
 
@@ -88,6 +89,12 @@ public class PlayerCommand : ChatCommand
         if (sub == "list" && args.Count == 1)
         {
             List(context, registry);
+            return;
+        }
+
+        if (sub == "invite")
+        {
+            PlayerInviteCommand.Run(this, context, registry, args);
             return;
         }
 
@@ -177,6 +184,8 @@ public class PlayerCommand : ChatCommand
             {
                 var parts = new List<string>();
                 if (account.Hash == null) parts.Add("no password yet");
+                if (account.Hash == null && registry.Invites.ExpiresOf(account.Key) is { } inviteEnds)
+                    parts.Add("invite until " + inviteEnds.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC");
                 if (account.Admin) parts.Add("admin");
                 if (registry.IsOnline(account.Key)) parts.Add("online");
                 else if (registry.IsOnlineWithoutLogin(account.Key)) parts.Add("online without a login");
@@ -185,5 +194,9 @@ public class PlayerCommand : ChatCommand
 
             context.Source.SendMsg(line.ToString());
         }
+
+        // The invites are read by the lines above. A file that cannot be used hides every invite, so say so.
+        if (registry.Invites.ReadProblem != null)
+            context.Source.SendMsg(PlayerInviteCommand.UnreadableText(registry.Invites));
     }
 }

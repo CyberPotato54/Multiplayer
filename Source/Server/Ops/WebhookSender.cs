@@ -84,13 +84,15 @@ public sealed class WebhookSender
     }
 
     /// <summary>The sink, on the server thread.</summary>
-    public void OnEvent(ServerEvent e, string serverName, bool stopping)
+    public void OnEvent(ServerEvent e, string serverName, bool stopping,
+        Func<ServerEvent, IReadOnlyList<string>?>? resolveMentions = null)
     {
         var s = settings;
         if (s.WebhookUrl == null || !s.WantsEvent(e.Kind)) return;
         if (stopping && e.Kind == "player.left") return;
 
-        Queue.Add(WebhookMessage.From(e, serverName));
+        // The Discord ids are looked up here, on the server thread, and travel only in the message.
+        Queue.Add(WebhookMessage.From(e, serverName, resolveMentions?.Invoke(e)));
 
         long count;
         lock (dropGate)

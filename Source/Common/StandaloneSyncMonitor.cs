@@ -392,8 +392,44 @@ public class StandaloneSyncMonitor(MultiplayerServer server)
     /// <summary>Whether a desync report from this player was handled since it last joined or rejoined.</summary>
     public bool IsReported(ServerPlayer player) => reported.Contains(player.id);
 
+    /// <summary>Whether this player was marked as differing from the current reference and has not rejoined.</summary>
+    public bool IsDiverged(int playerId) => diverged.Contains(playerId);
+
+    /// <summary>
+    /// The other players that have sent opinions (the reference and arbiters not counted), and how many of them differ
+    /// from the reference. The drift healer reads it to see whether most players differ, which points at the reference.
+    /// </summary>
+    public (int Others, int Diverged) Census()
+    {
+        var others = server.PlayingPlayers
+            .Where(p => p.id != ReferenceId && !p.IsArbiter && senders.Contains(p.id))
+            .Select(p => p.id)
+            .ToList();
+        return (others.Count, others.Count(diverged.Contains));
+    }
+
+    private readonly Dictionary<string, DateTime> hookFailureLoggedAt = new();
+
+    // The healer must never break detection or Forget's clean-up. A failure is logged with its type, at most once a
+    // minute for each call site.
+    private void HealerHook(string site, Action call)
+    {
+        try
+        {
+            call();
+        }
+        catch (Exception e)
+        {
+            var now = server.UtcNow();
+            if (hookFailureLoggedAt.TryGetValue(site, out var last) && now - last < TimeSpan.FromMinutes(1)) return;
+            hookFailureLoggedAt[site] = now;
+            ServerLog.Error($"Desync heal: {site} failed with {e.GetType().Name}; the desync check goes on.");
+        }
+    }
+
     public void Forget(ServerPlayer player)
     {
+        HealerHook("OnForgotten", () => server.driftHealer.OnForgotten(player));
         reported.Remove(player.id);
         senders.Remove(player.id);
         if (pending.TryGetValue(player.id, out var waiting))
@@ -517,6 +553,7 @@ public class StandaloneSyncMonitor(MultiplayerServer server)
                     ["evidence"] = admission?.Data ?? "skipped: evidence is turned off"
                 },
                 attachment: admission?.Evidence);
+            HealerHook("OnDiverged", () => server.driftHealer.OnDiverged(player, referencePlayer, tick, mismatch));
         }
         else if (matched.Add(player.id))
         {

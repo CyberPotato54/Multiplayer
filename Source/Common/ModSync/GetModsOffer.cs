@@ -50,6 +50,19 @@ public static class GetModsOffer
         return result;
     }
 
+    /// <summary>
+    /// <see cref="Missing"/>, read again once when the first read finds a mod with a Workshop id missing. A cached read can
+    /// only say "missing" too often (a mod downloaded since), so only that answer is worth the rebuild. reread returns
+    /// true when the installed mods were read again; the list is then recomputed from the fresh reads.
+    /// </summary>
+    public static List<GetModsItem> MissingRechecked(IReadOnlyCollection<GetModsItem> listed,
+        Func<string, bool> installed, Func<bool> reread)
+    {
+        var missing = Missing(listed, installed);
+        if (WithWorkshopId(missing) == 0) return missing;
+        return reread() ? Missing(listed, installed) : missing;
+    }
+
     public static int WithWorkshopId(IEnumerable<GetModsItem> items) => items.Count(i => i.WorkshopId != 0);
 
     /// <summary>

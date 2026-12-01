@@ -370,6 +370,67 @@ public class WastepackGoodwillOwnerTest
         Assert.That(patchErrors, Is.Empty);
     }
 
+    private static List<CodeInstruction> TwoComparisonsAfter(CodeInstruction pushed)
+    {
+        var ofPlayer = Asm.GetType("RimWorld.Faction")!.GetProperty("OfPlayer")!.GetGetMethod()!;
+        var input = new List<CodeInstruction>();
+        for (int i = 0; i < 2; i++)
+        {
+            input.Add(new(pushed.opcode, pushed.operand));
+            input.Add(new(OpCodes.Call, ofPlayer));
+            input.Add(new(OpCodes.Beq_S, default(Label)));
+        }
+        input.Add(new(OpCodes.Ldc_I4_0));
+        input.Add(new(OpCodes.Ret));
+        return input;
+    }
+
+    private static List<CodeInstruction> RunTranspiler(List<CodeInstruction> input)
+    {
+        var transpiler = Asm.GetType("Multiplayer.Client.Factions.WastepackGoodwillSkipsPlayerSettlements")!
+            .GetMethod("Transpiler", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+        return ((IEnumerable<CodeInstruction>)transpiler.Invoke(null, [input.ToList()])!).ToList();
+    }
+
+    [Test]
+    public void TheTranspiler_WhenTheOtherOperandIsAnInt_LeavesTheMethodAndLogsOnce()
+    {
+        var tile = Asm.GetType("RimWorld.Planet.WorldObject")!.GetField("Tile")!;
+        var input = TwoComparisonsAfter(new CodeInstruction(OpCodes.Ldfld, tile));
+
+        var output = RunTranspiler(input);
+
+        Assert.That(output.Select(i => i.opcode), Is.EqualTo(input.Select(i => i.opcode)));
+        Assert.That(Call("Errors"), Is.EqualTo(1));
+        Assert.That(Call("LastError"), Does.Contain("not a Faction"));
+    }
+
+    [Test]
+    public void TheTranspiler_WhenTheOtherOperandIsACallReturningAnInt_LeavesTheMethodAndLogsOnce()
+    {
+        // A method that returns something else: Object.GetHashCode returns int.
+        var other = typeof(object).GetMethod(nameof(GetHashCode))!;
+        var input = TwoComparisonsAfter(new CodeInstruction(OpCodes.Callvirt, other));
+
+        var output = RunTranspiler(input);
+
+        Assert.That(output.Select(i => i.opcode), Is.EqualTo(input.Select(i => i.opcode)));
+        Assert.That(Call("Errors"), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void TheTranspiler_WhenTheOtherOperandIsAFactionCall_PatchesBothComparisons()
+    {
+        var getter = Asm.GetType("RimWorld.Planet.WorldObject")!.GetProperty("Faction")!.GetGetMethod()!;
+        var input = TwoComparisonsAfter(new CodeInstruction(OpCodes.Callvirt, getter));
+
+        var output = RunTranspiler(input);
+
+        Assert.That(output, Has.Count.EqualTo(input.Count + 2), "one Skips call inserted per comparison");
+        Assert.That(output.Count(i => i.opcode == OpCodes.Brtrue), Is.EqualTo(2));
+        Assert.That(Call("Errors"), Is.EqualTo(0));
+    }
+
     [Test]
     public void Clear_ForgetsTheOwners()
     {

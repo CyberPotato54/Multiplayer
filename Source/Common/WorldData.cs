@@ -19,6 +19,9 @@ public class WorldData
     public Dictionary<int, List<byte[]>>? tmpMapCmds;
     public int lastJoinPointAtTick = -1;
 
+    /// <summary>How many join points ended with an upload since the server started. The drift healer waits on it.</summary>
+    public int JoinPointsCompleted { get; private set; }
+
     public List<byte[]> syncInfos = new();
 
     public StandaloneWorldSnapshotState standaloneWorldSnapshot = new();
@@ -63,6 +66,7 @@ public class WorldData
     private long joinPointStartedMs;
     private int joinPointStartTick;
     private string joinPointIssuerName = "";
+    private string joinPointLabel = "";
 
     private bool LogsTimings => Server.IsStandaloneServer && Server.timings != null;
 
@@ -82,7 +86,7 @@ public class WorldData
     private int CurrentJoinPointTick => Server.IsStandaloneServer ? Server.gameTimer : Server.workTicks;
 
     public bool TryStartJoinPointCreation(bool force = false, ServerPlayer? sourcePlayer = null,
-        string cause = JoinPointCauses.Other)
+        string cause = JoinPointCauses.Other, string label = "")
     {
         int currentTick = CurrentJoinPointTick;
 
@@ -155,6 +159,7 @@ public class WorldData
         joinPointStuckRaised = false;
         dataSource = new TaskCompletionSource<WorldData>();
         JoinPointCause = cause;
+        joinPointLabel = label;
         joinPointStartedMs = TimingClock.NowMs();
         joinPointStartTick = currentTick;
         joinPointIssuerName = Server.IsStandaloneServer ? issuingPlayer!.Username : "";
@@ -179,10 +184,13 @@ public class WorldData
         mapCmds = tmpMapCmds!;
         tmpMapCmds = null;
         var issuer = JoinPointIssuerId is { } issuerId ? Server.GetPlayer(issuerId) : null;
+        var label = joinPointLabel;
+        joinPointLabel = "";
         var meta = new JoinPointMeta(issuer?.Identity?.Key ?? issuer?.Username?.ToLowerInvariant() ?? "",
-            Server.syncMonitor.StandingOf(JoinPointIssuerId));
+            Server.syncMonitor.StandingOf(JoinPointIssuerId), label);
         JoinPointIssuerId = null;
         lastJoinPointAtTick = currentTick;
+        JoinPointsCompleted++;
 
         bool? written = null;
         var generation = "";
@@ -220,6 +228,27 @@ public class WorldData
                     ServerLog.Error($"Failed to persist standalone join point at tick={currentTick}: {e}");
                 }
             }
+        }
+
+        if (label.Length > 0 && written != null && Server.history != null && HistorySettings.Of(Server).History.Enabled)
+        {
+            string line, chat;
+            if (written == true && generation.Length > 0 && GenerationId.TryParse(generation, out var keptSeq, out _))
+                line = chat = $"Server: checkpoint \"{label}\" saved as generation {keptSeq.ToString(CultureInfo.InvariantCulture)}.";
+            else if (written == true)
+                line = chat = $"Server: checkpoint \"{label}\" was not kept as a generation: {HistoryText.Clean(Server.history.LastStagedReason, 160)}.";
+            else
+            {
+                // The full reason can hold a path of the data folder, so only the log gets it. Players get the
+                // exception type, when the reason starts with one.
+                line = $"Server: checkpoint \"{label}\" could not be stored yet: {HistoryText.Clean(reason, 160)}. The server tries again.";
+                var colon = reason.IndexOf(':');
+                var type = colon > 0 ? reason.Substring(0, colon) : "";
+                var typed = type.Length > 0 && type.Length <= 64 && type.All(c => char.IsLetterOrDigit(c) || c == '.' || c == '_');
+                chat = $"Server: checkpoint \"{label}\" could not be stored yet{(typed ? " (" + type + ")" : "")}. The server tries again.";
+            }
+            ServerLog.Log(line);
+            Server.SendChat(chat);
         }
 
         if (LogsTimings)
@@ -329,6 +358,13 @@ public class WorldData
             ServerLog.Log(ServerTimingText.JoinPointAborted(joinPointStartTick, JoinPointCause, joinPointIssuerName,
                 TimingClock.NowMs() - joinPointStartedMs));
         JoinPointCause = "";
+        if (joinPointLabel.Length > 0)
+        {
+            var line = $"Server: checkpoint \"{joinPointLabel}\" was not made: the join point was aborted.";
+            joinPointLabel = "";
+            ServerLog.Log(line);
+            Server.SendChat(line);
+        }
         tmpMapCmds = null;
         JoinPointIssuerId = null;
         var source = dataSource;
@@ -415,6 +451,8 @@ public class WorldData
                 ["bytes"] = bytes.ToString(CultureInfo.InvariantCulture),
                 ["capBytes"] = cap.ToString(CultureInfo.InvariantCulture)
             });
+        // The 75 and 90 percent steps also start one audit; its event follows when it ends (50 percent starts none).
+        WorldAuditRunner.TryStartForSize(Server, step);
     }
 
     /// Called when the server has loaded Saved/ at start: the step the loaded world already stands at counts as raised,

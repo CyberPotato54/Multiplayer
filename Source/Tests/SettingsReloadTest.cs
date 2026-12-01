@@ -920,4 +920,50 @@ public class SettingsReloadTest
         Assert.That(hosted.chatCmdManager.TryGetCommandInfo("reload", out var found), Is.True);
         Assert.That(found.CanUse(host), Is.False);
     }
+
+    [Test]
+    public void Reload_AppliesAPresetChange()
+    {
+        Assert.That(server.standaloneSettings.Lag.WaitSeconds, Is.EqualTo(0));
+        Write(Text("preset = \"dropin\"", AccountsOn));
+
+        Reload();
+
+        Assert.That(server.standaloneSettings.Lag.WaitSeconds, Is.EqualTo(20));
+        Assert.That(server.settings.preset, Is.EqualTo("dropin"));
+        Assert.That(console.Messages, Has.Some.Contains("asyncTime changed in settings.toml"));
+    }
+
+    [Test]
+    public void Reload_OfAnUnknownPreset_KeepsTheOldSettings()
+    {
+        Write(Text("preset = \"rivals\"", AccountsOn));
+
+        Reload();
+
+        Assert.That(server.settings.preset, Is.EqualTo(""));
+        Assert.That(server.standaloneSettings.Lag.WaitSeconds, Is.EqualTo(0));
+        Assert.That(AllOutput(), Has.None.Contains("rivals"));
+    }
+
+    [Test]
+    public void Reload_AppliesAChangedEventsAdd_AndKeepsTheOldListOnABadOne()
+    {
+        Assert.That(server.standaloneSettings.Ops.WebhookEvents, Is.SameAs(OpsSettings.DefaultWebhookEvents));
+        Write(Text("", AccountsOn + "[webhook]\neventsAdd = [\"map.*\"]\n"));
+
+        Reload();
+
+        Assert.That(server.standaloneSettings.Ops.WebhookEvents, Does.Contain("map.*"));
+        Assert.That(server.standaloneSettings.Ops.WantsEvent("map.disputed"), Is.True);
+
+        console.Messages.Clear();
+        Write(Text("", AccountsOn + "[webhook]\neventsAdd = [\"Bad Entry\"]\n"));
+
+        Reload();
+
+        Assert.That(server.standaloneSettings.Ops.WebhookEvents, Does.Contain("map.*"));
+        Assert.That(server.standaloneSettings.Ops.WebhookEvents, Has.None.EqualTo("Bad Entry"));
+        Assert.That(console.Messages, Has.Some.Contains("webhook.eventsAdd"));
+    }
 }

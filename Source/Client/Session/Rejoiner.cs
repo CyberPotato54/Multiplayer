@@ -32,6 +32,9 @@ public static class Rejoiner
 
     public static void DoRejoin()
     {
+        // The view is read while the game still exists; the return to the entry disposes it.
+        ViewRecallClient.Capture();
+
         Multiplayer.Client.Send(Packets.Client_RequestRejoin);
 
         Multiplayer.Client.ChangeState(ConnectionStateEnum.ClientLoading);

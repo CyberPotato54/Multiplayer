@@ -136,6 +136,16 @@ public class StatusFileWriterTest
     }
 
     [Test]
+    public void Desync_WritesTheHealFields()
+    {
+        var s = Snapshot() with { Desync = new StatusDesync("Log", "alice", true, 2) };
+        using var doc = JsonDocument.Parse(StatusFileWriter.Serialize(s));
+        var desync = doc.RootElement.GetProperty("desync");
+        Assert.That(desync.GetProperty("heal").GetBoolean(), Is.True);
+        Assert.That(desync.GetProperty("healed").GetInt32(), Is.EqualTo(2));
+    }
+
+    [Test]
     public void IdleShutdown_WritesNulls()
     {
         var s = Snapshot() with { Shutdown = new StatusShutdown("idle", null, null, null) };
@@ -262,5 +272,29 @@ public class StatusFileWriterTest
         using var doc = JsonDocument.Parse(s);
         Assert.That(doc.RootElement.GetProperty("events").GetProperty("player.joined").GetProperty("lastText")
             .GetString(), Is.EqualTo(text));
+    }
+
+    [Test]
+    public void Status_HoldsThePresetName()
+    {
+        var s = Snapshot() with { Server = new StatusServer("Example Rim", "0.11.5+f1e2b37", 57, "running", T0, "dropin") };
+
+        using var doc = JsonDocument.Parse(StatusFileWriter.Serialize(s));
+
+        Assert.That(doc.RootElement.GetProperty("server").GetProperty("preset").GetString(), Is.EqualTo("dropin"));
+        Assert.That(StatusFileWriter.Serialize(s), Does.Contain("\"preset\": \"dropin\""));
+        using var none = JsonDocument.Parse(StatusFileWriter.Serialize(Snapshot()));
+        Assert.That(none.RootElement.GetProperty("server").GetProperty("preset").GetString(), Is.EqualTo(""));
+    }
+
+    [Test]
+    public void StormUntil_IsWrittenInTheDesyncObject_AndEmptyByDefault()
+    {
+        using var plain = JsonDocument.Parse(StatusFileWriter.Serialize(Snapshot()));
+        Assert.That(plain.RootElement.GetProperty("desync").GetProperty("stormUntil").GetString(), Is.EqualTo(""));
+
+        var s = Snapshot() with { Desync = new StatusDesync("Log", "alice", true, 2, "2026-11-14T23:00:00Z") };
+        using var doc = JsonDocument.Parse(StatusFileWriter.Serialize(s));
+        Assert.That(doc.RootElement.GetProperty("desync").GetProperty("stormUntil").GetString(), Is.EqualTo("2026-11-14T23:00:00Z"));
     }
 }

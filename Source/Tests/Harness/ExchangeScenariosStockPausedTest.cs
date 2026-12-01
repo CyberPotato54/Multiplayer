@@ -44,8 +44,8 @@ public partial class ExchangeScenariosTest
         a.Should().Equal("when playing do speed 3", "when playing do speed 3 0", "when playing do speed 3 1",
             "when playing do resume-paused 0 3", "when playing do god-mode on", "when playing do stock-read 17 30",
             "when timer >= 3000 do stockpile 0 7002", "when timer >= 3600 do deconstruct 0 VanometricPowerCell",
-            "when timer >= 4100 do expect-stock 17 1 0", "when timer >= 5400 do expect-stock 17 1 0",
-            "when timer >= 9600 do expect-stock 17 1 0",
+            "when timer >= 4100 do wait-stock 17 1 0 9000", "when timer >= 5400 do wait-stock 17 1 0 9000",
+            "when timer >= 9600 do wait-stock 17 1 0 9000",
             "when timer >= 12000 do mark end", "when event end do quit");
     }
 
@@ -89,7 +89,7 @@ public partial class ExchangeScenariosTest
     public void StockPaused_AsChecksOfBFallWhileBsMapRunsAndAfterTheJoinPointAndTheRejoin()
     {
         var checks = Lines(Build("stock-paused", debug: true).PlanA)
-            .Where(l => l.Contains("expect-stock")).Select(l => int.Parse(l.Split(' ')[3])).ToArray();
+            .Where(l => l.Contains("wait-stock")).Select(l => int.Parse(l.Split(' ')[3])).ToArray();
 
         checks.Should().Equal(4100, 5400, 9600);
         checks[0].Should().BeInRange(3000 + 1, 4200 - 1, "B's map runs and holds its zone: the goods form counts");
@@ -102,7 +102,8 @@ public partial class ExchangeScenariosTest
     {
         var p = Build("stock-paused", debug: true);
 
-        Lines(p.PlanA).Where(l => l.Contains("expect-stock")).Should().OnlyContain(l => l.EndsWith(" 1 0"));
+        Lines(p.PlanA).Where(l => l.Contains("wait-stock")).Should().OnlyContain(l => l.EndsWith(" 1 0 9000"));
+        Lines(p.PlanA).Should().NotContain(l => l.Contains("expect-stock"));
         Lines(p.PlanB).Where(l => l.Contains("expect-stock")).Count(l => l.EndsWith(" 1 0")).Should().Be(1);
         Lines(p.PlanB).Where(l => l.Contains("expect-stock") && !l.EndsWith(" 1 0"))
             .Should().OnlyContain(l => l.EndsWith(" 1 1 1"));
@@ -114,4 +115,16 @@ public partial class ExchangeScenariosTest
         var without = new SeedFacts(AllFacts().Values.Where(p => p.Key != "bMap").ToDictionary(p => p.Key, p => p.Value));
         ExchangeScenarios.MissingFact("stock-paused", without).Should().Be("bMap");
     }
+
+    // Rig round 1 (B7): on the slow rig B plays about 90 s after A, so A's read of B's readout at the absolute timer 4,100
+    // came before B had made its stockpile and read 0 (NoBeacon). A waits for B's goods (up to 9,000 timers) instead of
+    // judging at once, and a read that holds at once passes at once, as on the fast rig.
+    [Test]
+    public void StockPaused_AsReadsOfBWaitForBsStockpile()
+    {
+        var waits = Lines(Build("stock-paused", debug: true).PlanA).Where(l => l.Contains("wait-stock")).ToList();
+        waits.Should().HaveCount(3).And.OnlyContain(l => l.Contains(" 17 1 0 "));
+        ExchangeScenarios.PausedJoinSlack.Should().BeGreaterThan(5000);
+    }
 }
+

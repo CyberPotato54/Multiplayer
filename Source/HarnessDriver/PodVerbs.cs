@@ -397,10 +397,21 @@ namespace Multiplayer.Harness.Driver
         }
     }
 
-    /// <summary>launch-pods podThingId destTile destMapId x,z: the synced CompLaunchable.TryLaunch with a
-    /// TransportersArrivalAction_LandInSpecificCell, the call the world targeter makes.</summary>
+    /// <summary>launch-pods podThingId destTile destMapId x,z [note:text]: the synced CompLaunchable.TryLaunch with a
+    /// TransportersArrivalAction_LandInSpecificCell, the call the world targeter makes. With note:text the action is the
+    /// gift action with that note, as the note window builds it (the launch command stamps the sender). The same verb
+    /// under the names forge-launch-other (the pods of another colony, past the Load gizmo: the command refuses it) and
+    /// forge-launch-pods (... senderFactionId note: a gift action with a forged sender and a note, `len:N` for N
+    /// characters, which the command overwrites and cuts). In a note an underscore is a space.</summary>
     internal sealed class LaunchPodsVerb : Verb
     {
+        private readonly bool forgeSender;
+
+        public LaunchPodsVerb(bool forgeSender = false)
+        {
+            this.forgeSender = forgeSender;
+        }
+
         public override void Begin(IReadOnlyList<string> args)
         {
             if (!Mp.Playing())
@@ -409,6 +420,20 @@ namespace Multiplayer.Harness.Driver
             var destTile = VerbArgs.Int("destination tile", args[1]);
             var destMap = PodArgs.FindMap(VerbArgs.Int("destination map id", args[2]));
             var cell = PodArgs.Cell(args[3]);
+
+            string note = null;
+            int? sender = null;
+            if (forgeSender)
+            {
+                sender = VerbArgs.Int("sender faction id", args[4]);
+                note = NoteText(args[5]);
+            }
+            else if (args.Count > 4)
+            {
+                if (!args[4].StartsWith("note:", StringComparison.Ordinal))
+                    throw new ArgumentException("the fifth argument of launch-pods is note:<text>, got '" + args[4] + "'");
+                note = NoteText(args[4].Substring("note:".Length));
+            }
 
             var pod = PodArgs.FindThingOnAnyMap(podId, out _);
             if (pod == null)
@@ -420,7 +445,14 @@ namespace Multiplayer.Harness.Driver
             var report = launchable.CanLaunch();
             if (!report.Accepted)
                 throw new InvalidOperationException("the pod cannot launch: " + report.Reason);
-            launchable.TryLaunch(destTile, new TransportersArrivalAction_LandInSpecificCell(destMap.Parent, cell));
+            Mp.LaunchPods(launchable, destTile, destMap.Parent, cell, sender, note);
+        }
+
+        private static string NoteText(string text)
+        {
+            if (text.StartsWith("len:", StringComparison.Ordinal))
+                return new string('x', VerbArgs.Int("note length", text.Substring(4)));
+            return text.Replace('_', ' ');
         }
     }
 

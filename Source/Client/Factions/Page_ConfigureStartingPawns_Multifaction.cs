@@ -113,10 +113,15 @@ namespace Multiplayer.Client.Factions
 
         private void GeneratingPawns()
         {
-            // PostIdeoChosen clears and refills the world's custom xenotype list on this PC only. The list is shared
-            // state, so the pages put it back.
+            // PostIdeoChosen changes shared state on this PC only: it clears and refills the world's custom xenotype
+            // list, and MakePolicyDefault moves the ideology's default policy to the front of the installed drug policy
+            // list. The pages put both back.
             var saved = Multiplayer.Client != null
                 ? new List<CustomXenotype>(Current.Game.customXenotypeDatabase.customXenotypes)
+                : null;
+            var policyDatabase = Current.Game.drugPolicyDatabase;
+            var savedPolicies = Multiplayer.Client != null
+                ? new List<DrugPolicy>(policyDatabase.policies)
                 : null;
 
             try
@@ -130,6 +135,12 @@ namespace Multiplayer.Client.Factions
                     var list = Current.Game.customXenotypeDatabase.customXenotypes;
                     list.Clear();
                     list.AddRange(saved);
+                }
+
+                if (savedPolicies != null)
+                {
+                    policyDatabase.policies.Clear();
+                    policyDatabase.policies.AddRange(savedPolicies);
                 }
             }
         }

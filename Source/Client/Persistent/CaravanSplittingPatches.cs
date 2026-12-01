@@ -61,9 +61,14 @@ namespace Multiplayer.Client.Persistent
         /// Only one caravan split session can exist at a time.
         /// </summary>
         /// <param name="caravan"></param>
+        /// <remarks>Only the caravan's faction opens a split of it, as only it has the caravan's split gizmo (v0.1.2).</remarks>
         [SyncMethod]
         public static void CreateSplittingSession(Caravan caravan)
         {
+            if (!SessionIssuer.Allows(caravan?.Faction, "Caravan splitting")) return;
+
+            if (caravan == null) return;
+
             Multiplayer.WorldComp.sessionManager.AddSession(CaravanSplittingSession.Of(caravan));
         }
     }

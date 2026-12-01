@@ -9,7 +9,7 @@ public static class Generations
     // makes the manifest claim that size for world.dat (index and budget only; such a generation fails its check).
     public static string Write(string dataDir, int seq, DateTime utc, string kind = "joinpoint", long declaredBytes = 0,
         bool staged = false, string request = "", IReadOnlyDictionary<string, byte[]>? files = null, int tick = 100, string issuerState = "",
-        string modsHash = "")
+        string modsHash = "", string label = "")
     {
         files ??= new Dictionary<string, byte[]> { ["world.dat"] = [1] };
         var id = GenerationId.Format(seq, utc);
@@ -25,7 +25,7 @@ public static class Generations
             listed.Add(new ManifestFile(path, bytes, HistoryText.Sha256Hex(data)));
         }
         var manifest = new GenerationManifest(1, id, seq, kind, staged, utc, tick, "", issuerState, MpVersion.Version, modsHash, request,
-            listed.Sum(f => f.Bytes), listed);
+            listed.Sum(f => f.Bytes), listed, label);
         File.WriteAllBytes(Path.Combine(dir, GenerationManifest.FileName), new UTF8Encoding(false).GetBytes(manifest.ToToml()));
         return id;
     }

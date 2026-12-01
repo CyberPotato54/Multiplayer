@@ -35,6 +35,8 @@ namespace Multiplayer.Common
         public StandaloneDesyncCheck standaloneDesyncCheck = StandaloneDesyncCheck.Log;
         // Lets players use the actions the client greys out as not safe in multiplayer yet. For tests; stays false on a played world.
         public bool allowUnsafeActions;
+        // The play-style preset of settings.toml ("" for none, else a name of SettingsPresets). Read by SettingsFile.
+        public string preset = "";
 
         /// <summary>A copy with every setting. Each field is a value or a string, so nothing is shared.</summary>
         public ServerSettings Copy() => (ServerSettings)MemberwiseClone();
@@ -83,6 +85,7 @@ namespace Multiplayer.Common
             ScribeLike.Look(ref timeControl, "timeControl");
             ScribeLike.Look(ref standaloneDesyncCheck, "standaloneDesyncCheck", StandaloneDesyncCheck.Log);
             ScribeLike.Look(ref allowUnsafeActions, "allowUnsafeActions");
+            ScribeLike.Look(ref preset!, "preset", "");
         }
 
         // allowUnsafeActions and password are left out: only settings.toml sets them.
@@ -113,6 +116,8 @@ namespace Multiplayer.Common
             buf.Bind(ref settings.pauseOnJoin);
             buf.Bind(ref settings.pauseOnDesync);
             buf.BindEnum(ref settings.timeControl);
+            // protocol 5711: the preset's name
+            buf.Bind(ref settings.preset, maxLength: 16);
         };
     }
 

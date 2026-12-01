@@ -5,6 +5,7 @@ using Multiplayer.Client.AsyncTime;
 using Multiplayer.Client.Comp;
 using Multiplayer.Client.Factions;
 using Multiplayer.Client.Patches;
+using Multiplayer.Client.Persistent;
 using Multiplayer.Client.Saving;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
@@ -25,12 +26,7 @@ namespace Multiplayer.Client
         // 3.4). The others' rates have no session check, so a blocking session on another map stops that map only.
         public float TickRateMultiplier(TimeSpeed speed)
         {
-            var comp = map.MpComp();
-
-            var enforcePause = comp.sessionManager.IsAnySessionCurrentlyPausing(map) ||
-                Multiplayer.WorldComp.sessionManager.IsAnySessionCurrentlyPausing(map);
-
-            if (enforcePause)
+            if (PausedBySession())
                 return 0f;
 
             var own = OwnRate(speed);
@@ -57,6 +53,19 @@ namespace Multiplayer.Client
             return own;
         }
 
+        // Whether a pausing session on the map or the world stops it. TickRateMultiplier decides with this and so does
+        // the speed reason of the interface, so the two cannot disagree.
+        public bool PausedBySession()
+        {
+            var comp = map.MpComp();
+
+            return comp.sessionManager.IsAnySessionCurrentlyPausing(map) ||
+                   Multiplayer.WorldComp.sessionManager.IsAnySessionCurrentlyPausing(map);
+        }
+
+        // Whether the time slower holds this map at Normal. OwnRate decides with this and so does the speed reason.
+        public bool IsForcedNormal => mapTicks < slower.forceNormalSpeedUntil;
+
         // The others' own rates for GroupRate, reused so that a linked map allocates nothing on each read of its rate
         // (about 32 reads per map and Timer value at Ultrafast, and every UI frame). One buffer per thread; OwnRate
         // never reads a rate, so nothing refills it while it is in use.
@@ -65,7 +74,7 @@ namespace Multiplayer.Client
         // The rate of this map alone: the time slower's forced Normal, then the speed. No session check.
         public float OwnRate(TimeSpeed speed)
         {
-            if (mapTicks < slower.forceNormalSpeedUntil)
+            if (IsForcedNormal)
                 return speed == TimeSpeed.Paused ? 0 : 1;
 
             switch (speed)
@@ -158,6 +167,11 @@ namespace Multiplayer.Client
                 return gameStartAbsTickMap;
             }
         }
+
+        // The same value as GameStartAbsTick, read without caching it into the saved field. The interface reads this, so
+        // that a window is never the first caller that fills the field of a map that does not tick.
+        public int GameStartAbsTickPeek =>
+            gameStartAbsTickMap != 0 ? gameStartAbsTickMap : Find.TickManager?.gameStartAbsTick ?? 0;
 
         public Map map;
         public int mapTicks;
@@ -400,6 +414,9 @@ namespace Multiplayer.Client
             executingCmdMap = map;
             TickPatch.currentExecutingCmdIssuedBySelf = cmd.IsIssuedBySelf() && !TickPatch.Simulating;
             TickPatch.currentExecutingCmdType = cmdType;
+            // The command's own faction id for the session owner checks (SessionIssuer). The previous value is taken here and
+            // the id is entered as the first statement of the try, so the finally puts it back even if the setup throws
+            var previousIssuer = SessionIssuer.executingFactionId;
 
             int randDepth = Rand.stateStack.Count;
             PreContext();
@@ -418,6 +435,7 @@ namespace Multiplayer.Client
 
             try
             {
+                SessionIssuer.EnterCommand(cmd.factionId);
                 if (cmdType == CommandType.Sync)
                 {
                     var handler = SyncUtil.HandleCmd(data);
@@ -482,6 +500,7 @@ namespace Multiplayer.Client
 
                 TickPatch.currentExecutingCmdIssuedBySelf = false;
                 TickPatch.currentExecutingCmdType = null;
+                SessionIssuer.LeaveCommand(previousIssuer);
                 executingCmdMap = null;
 
                 if (!keepTheMap)

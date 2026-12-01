@@ -18,9 +18,9 @@ public class VisitLinkProtocolTest
     [Test]
     public void Packets_AreUnchanged()
     {
-        // 59: the visit link adds none; the 53rd is the quit save's Server_QuitSave (protocol 5703), the planned
-        // mod list adds two and the login adds four (ProtocolPinTest).
-        Assert.That((int)Packets.Count, Is.EqualTo(59));
+        // 61: the visit link adds none; the 53rd is the quit save's Server_QuitSave (protocol 5703), the planned
+        // mod list adds two and the login adds four (ProtocolPinTest) and the pages add two.
+        Assert.That((int)Packets.Count, Is.EqualTo(61));
         Assert.That((int)Packets.Max, Is.EqualTo(63));
     }
 

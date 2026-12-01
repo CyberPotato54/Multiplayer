@@ -1,18 +1,23 @@
 using System.Collections.Generic;
 using System.Linq;
 using Multiplayer.API;
+using Multiplayer.Client.Persistent;
 using RimWorld;
 using Verse;
 
 namespace Multiplayer.Client
 {
-    public class TransporterLoading : ExposableSession, ISessionWithTransferables
+    public class TransporterLoading : ExposableSession, ISessionWithTransferables, IIssuerOwnedSession
     {
         public override Map Map => map;
 
         public Map map;
 
         public Faction faction;
+
+        // v0.1.2: only the players of the faction the session was opened for act in it, as the window's gates allow
+        // (the Disable*ForOtherFactions patches in TransporterLoadingPatches)
+        public Faction IssuerOwner => faction;
 
         public List<CompTransporter> transporters;
         public List<ThingWithComps> pods;
@@ -57,10 +62,13 @@ namespace Multiplayer.Client
         [SyncMethod]
         public void TryAccept()
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             if (PrepareDummyDialog().TryAccept())
                 Remove();
         }
 
+        // v0.1.2: no owner check: debug only, and the server takes it only from dev mode players
         [SyncMethod(debugOnly = true)]
         public void DebugTryLoadInstantly()
         {
@@ -71,10 +79,13 @@ namespace Multiplayer.Client
         [SyncMethod]
         public void Reset()
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             transferables.ForEach(t => t.CountToTransfer = 0);
             uiDirty = true;
         }
 
+        // v0.1.2: no owner check: the pausing dialogs list lets every player cancel a session that pauses the map (SessionCancel.AskCancel)
         [SyncMethod]
         public void Remove()
         {

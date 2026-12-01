@@ -503,4 +503,48 @@ busyProcesses = [""renderjob"", ""blender""]
     {
         new RunLayout("/r").SeedFacts("x").Should().Be(Path.Combine("/r", "seeds", "x", "facts.txt"));
     }
+
+    private static ServerSettingsSpec Spec(bool? heal = null, int perHour = 0, string? extra = null, int autosave = 0) =>
+        new(30512, true, true, StandaloneDesyncCheck.Log, ExtraToml: extra, ServerAutosaveMinutes: autosave,
+            DesyncHeal: heal, HealsPerHour: perHour);
+
+    [Test]
+    public void Toml_WithTheHealSwitch_AppendsTheDesyncTable()
+    {
+        ServerSettingsWriter.Toml(Spec(false)).Should().EndWith("[desync]\nheal = false\n");
+        ServerSettingsWriter.Toml(Spec(true)).Should().EndWith("[desync]\nheal = true\n");
+    }
+
+    [Test]
+    public void Toml_WithoutTheSwitch_IsUnchanged()
+    {
+        foreach (var spec in new[]
+                 {
+                     Spec(), Spec(extra: "[lag]\nwaitSeconds = 20\n"), Spec(autosave: 2),
+                     Spec(extra: "[lag]\nwaitSeconds = 20\n", autosave: 2), Spec(perHour: 3)
+                 })
+            ServerSettingsWriter.Toml(spec).Should().NotContain("[desync]").And.NotContain("heal");
+        ServerSettingsWriter.Toml(Spec()).Should().Be(ServerSettingsWriter.Toml(
+            new ServerSettingsSpec(30512, true, true, StandaloneDesyncCheck.Log)));
+    }
+
+    [Test]
+    public void Toml_HealsPerHour_IsWrittenWhenSet() =>
+        ServerSettingsWriter.Toml(Spec(true, 3)).Should().EndWith("[desync]\nheal = true\nhealsPerHour = 3\n");
+
+    [Test]
+    public void Toml_RefusesExtraTomlThatHoldsTheDesyncTable()
+    {
+        var act = () => ServerSettingsWriter.Toml(Spec(false, extra: "[desync]\nheal = true\n"));
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Test]
+    public void Toml_TheDesyncTable_FollowsTheHistoryTable()
+    {
+        var text = ServerSettingsWriter.Toml(Spec(false, autosave: 2));
+
+        text.Should().EndWith("[history]\nautosaveMinutes = 2\n[desync]\nheal = false\n");
+    }
 }

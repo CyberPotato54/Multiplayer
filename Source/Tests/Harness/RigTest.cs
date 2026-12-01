@@ -285,6 +285,56 @@ public partial class RigTest
         SettingsFile.Read(toml).Tables.History.History.AutosaveMinutes.Should().Be(2);
     }
 
+    private string SettingsAfterRun(StandaloneDesyncCheck mode, bool marker, DesyncTableChoice choice = DesyncTableChoice.Auto)
+    {
+        if (marker)
+            File.WriteAllBytes(Path.Combine(f.Root, "builds", "abc1234", "server", "Multiplayer.Server.dll"),
+                System.Text.Encoding.Unicode.GetBytes("healsPerHour"));
+        PairRunEnds();
+
+        f.Run(new RunRequest("pair-run", "plain", 18000, 3, mode, LaunchMode.Batch, LaunchMode.Batch, false)
+            { DesyncTable = choice });
+
+        return File.ReadAllText(Path.Combine(f.RunDir, "server", "settings.toml"));
+    }
+
+    [Test]
+    public void LogRun_OnAServerThatKnowsTheDesyncTable_WritesHealFalse()
+    {
+        SettingsAfterRun(StandaloneDesyncCheck.Log, true).Should().EndWith("[desync]\nheal = false\n");
+        File.ReadAllText(Path.Combine(f.RunDir, "run.txt")).Should().Contain("desyncTable=known\n");
+    }
+
+    [Test]
+    public void LogRun_OnAServerWithoutTheTable_WritesNoDesyncTable()
+    {
+        SettingsAfterRun(StandaloneDesyncCheck.Log, false).Should().NotContain("[desync]");
+        File.ReadAllText(Path.Combine(f.RunDir, "run.txt")).Should().Contain("desyncTable=absent\n");
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ReportRun_WritesNoDesyncTable(bool marker)
+    {
+        SettingsAfterRun(StandaloneDesyncCheck.Report, marker).Should().NotContain("[desync]");
+    }
+
+    [Test]
+    public void DesyncTableOn_WritesHealFalse_WithoutTheMarker()
+    {
+        SettingsAfterRun(StandaloneDesyncCheck.Log, false, DesyncTableChoice.On).Should().EndWith("[desync]\nheal = false\n");
+        var runTxt = File.ReadAllText(Path.Combine(f.RunDir, "run.txt"));
+        runTxt.Should().Contain("desyncTable=known\n").And.Contain("desyncTableChoice=on\n");
+    }
+
+    [Test]
+    public void DesyncTableOff_WritesNothing_EvenWithTheMarker()
+    {
+        SettingsAfterRun(StandaloneDesyncCheck.Log, true, DesyncTableChoice.Off).Should().NotContain("[desync]");
+        var runTxt = File.ReadAllText(Path.Combine(f.RunDir, "run.txt"));
+        runTxt.Should().Contain("desyncTable=absent\n").And.Contain("desyncTableChoice=off\n");
+    }
+
     [Test]
     public void WithoutServerAutosave_TheSettingsHoldNoHistoryTable()
     {

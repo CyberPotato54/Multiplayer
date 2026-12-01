@@ -132,6 +132,11 @@ namespace Multiplayer.Client.Persistent
 
             if (Multiplayer.ExecutingCmds || Multiplayer.Ticking)
             {
+                // v0.1.2: a command opens a session only on pods of the sender's own faction, as the interface offers
+                // the Load gizmo only for the player's own pods. The owner below is Faction.OfPlayer, which inside a command is
+                // the sender's faction, so after this check it is the pods' faction.
+                if (!TransporterLoadingOpenRule.Allows(transporters)) return;
+
                 var comp = map.MpComp();
                 TransporterLoading loading = comp.CreateTransporterLoadingSession(Faction.OfPlayer, transporters);
                 if (TickPatch.currentExecutingCmdIssuedBySelf)

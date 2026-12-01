@@ -69,7 +69,7 @@ DLC fixes include Biotech growth moments, ransom demands that name the same colo
 The server limits connection floods and password guessing, and refuses malformed commands. A hosted game ignores commands that only the server may send. A server can no longer make your game write files outside its config folder. Each build passes thousands of automated tests and two-client in-game test runs before release.
 
 [h2]Host your own server[/h2]
-The server is open source. The code is at [url=https://github.com/CyberPotato54/Multiplayer]github.com/CyberPotato54/Multiplayer[/url], and the Docker image of this build is [b]ghcr.io/cyberpotato54/multiplayer:0.1.1[/b]. See docs/hosting.md in the repository for the setup. The image tag must match the build of the mod your players run.
+The server is open source. The code is at [url=https://github.com/CyberPotato54/Multiplayer]github.com/CyberPotato54/Multiplayer[/url], and the Docker image of this build is [b]ghcr.io/cyberpotato54/multiplayer:0.1.2[/b]. See docs/hosting.md in the repository for the setup. The image tag must match the build of the mod your players run.
 
 [h2]Requirements[/h2]
 [list]
@@ -79,7 +79,7 @@ The server is open source. The code is at [url=https://github.com/CyberPotato54/
 [*]Place it right below Core and the expansions, after Harmony and Prepatcher.
 [*][b]Replaces the original Multiplayer mod. Keep only one of them active.[/b] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=1629973374]Multiplayer Compatibility[/url] still works with it. Mods that list the original Multiplayer as a dependency load with this one.
 [*]Every player needs the same build, and the server tells you if yours differs. Steam keeps this item up to date.
-[*]This update, version 0.1.1 (protocol 5710), replaces version 0.1.0 (protocol 5709). The two can't play together, so the server and every player update at the same time.
+[*]This update, version 0.1.2 (protocol 5711), replaces version 0.1.1 (protocol 5710). The two can't play together, so the server and every player update at the same time.
 [/list]
 
 [h2]Known limits[/h2]

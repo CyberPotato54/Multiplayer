@@ -4,11 +4,13 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
 using Multiplayer.Client.Comp;
+using Multiplayer.Client.Saving;
 using Multiplayer.Common;
 using Multiplayer.Common.Networking.Packet;
 using RimWorld;
 using UnityEngine;
 using Verse;
+using Verse.Profile;
 
 namespace Multiplayer.Client;
 
@@ -32,12 +34,20 @@ public partial class BootstrapConfiguratorWindow
     private float postMapEnterSaveDelayRemaining;
     private float postMapEnterWindowDelayRemaining;
 
+    // Starting the world from a single-player save (F5): the picker, the state of the load and the colonist wait.
+    private const float NoColonistSeconds = 30f;
+    private bool savePickerOpen;
+    private bool usingExistingSave;
+    private float noColonistWaitSeconds;
+    private SaveFileReader saveReader;
+    private Vector2 savePickerScroll;
+
     private float GetGenerateMapStepHeight()
     {
         var contentHeight = Text.CalcHeight(statusText ?? string.Empty, 500f) + 14f;
 
         if (ShouldShowGenerateMapControls())
-            contentHeight += WorldRulesHeight(484f) + 10f + 110f;
+            contentHeight += WorldRulesHeight(484f) + 10f + 110f + (savePickerOpen ? SavePickerHeight(484f) + 10f : 0f);
 
         if (!string.IsNullOrEmpty(saveUploadStatus))
             contentHeight += Text.CalcHeight(saveUploadStatus, 500f) + 8f;
@@ -63,6 +73,13 @@ public partial class BootstrapConfiguratorWindow
 
             DrawFactionOwnershipNotice(entry.Height(100f));
             entry = entry.Down(110f);
+
+            if (savePickerOpen)
+            {
+                var pickerHeight = SavePickerHeight(entry.width);
+                DrawSavePicker(entry.Height(pickerHeight));
+                entry = entry.Down(pickerHeight + 10f);
+            }
         }
 
         if (!string.IsNullOrEmpty(saveUploadStatus))
@@ -85,11 +102,87 @@ public partial class BootstrapConfiguratorWindow
             StartUploadSaveZip();
         }
 
-        if (ShouldShowGenerateMapButton() && Widgets.ButtonText(new Rect((inRect.width - 240f) / 2f, inRect.height - 45f, 240f, 40f), BootstrapTexts.CreateButton))
+        if (ShouldShowGenerateMapButton())
         {
-            saveUploadAutoStarted = false;
-            StartVanillaNewColonyFlow();
+            var half = inRect.width / 2f;
+            if (Widgets.ButtonText(new Rect(half - 245f, inRect.height - 45f, 240f, 40f), BootstrapTexts.CreateButton))
+            {
+                saveUploadAutoStarted = false;
+                StartVanillaNewColonyFlow();
+            }
+
+            if (Widgets.ButtonText(new Rect(half + 5f, inRect.height - 45f, 240f, 40f), BootstrapTexts.UseExistingSave))
+            {
+                savePickerOpen = !savePickerOpen;
+                if (savePickerOpen && saveReader == null)
+                {
+                    saveReader = new SaveFileReader();
+                    saveReader.StartReading();
+                }
+            }
         }
+    }
+
+    private const float SavePickerListHeight = 120f;
+
+    private float SavePickerHeight(float textWidth)
+    {
+        Text.Font = GameFont.Tiny;
+        var height = Text.CalcHeight(BootstrapTexts.ExistingSaveNote, textWidth - 16f) + SavePickerListHeight + 24f;
+        Text.Font = GameFont.Small;
+        return height;
+    }
+
+    // The single-player saves, newest first: name, date, game version and a red mark when the save's mods differ from the
+    // active ones. Pressing a row's button loads the save and takes it through the same waiting steps as a new colony.
+    private void DrawSavePicker(Rect rect)
+    {
+        Widgets.DrawBoxSolid(rect, new Color(0.12f, 0.18f, 0.26f, 0.6f));
+        var inner = rect.ContractedBy(8f);
+
+        Text.Font = GameFont.Tiny;
+        var noteHeight = Text.CalcHeight(BootstrapTexts.ExistingSaveNote, inner.width);
+        Widgets.Label(inner.Height(noteHeight), BootstrapTexts.ExistingSaveNote);
+        Text.Font = GameFont.Small;
+
+        var list = new Rect(inner.x, inner.y + noteHeight + 6f, inner.width, SavePickerListHeight);
+        var saves = saveReader?.SpSaves ?? new System.Collections.Generic.List<FileInfo>();
+        var viewRect = new Rect(0f, 0f, list.width - 16f, saves.Count * 30f);
+        var active = LoadedModManager.RunningModsListForReading.Select(m => m.PackageId).ToList();
+
+        Widgets.BeginScrollView(list, ref savePickerScroll, viewRect);
+        var y = 0f;
+        foreach (var file in saves)
+        {
+            var row = new Rect(0f, y, viewRect.width, 28f);
+            y += 30f;
+            var data = saveReader.GetData(file);
+            Widgets.Label(new Rect(row.x, row.y + 4f, 190f, 24f), Path.GetFileNameWithoutExtension(file.Name).Truncate(185f));
+            Text.Font = GameFont.Tiny;
+            Widgets.Label(new Rect(row.x + 190f, row.y + 2f, 110f, 14f), file.LastWriteTime.ToString("yyyy-MM-dd HH:mm"));
+            if (data != null)
+            {
+                GUI.color = data.VersionColor;
+                Widgets.Label(new Rect(row.x + 190f, row.y + 14f, 110f, 14f), (data.rwVersion ?? "???").Truncate(105f));
+                GUI.color = Color.white;
+                if (SaveChoice.ModsDiffer(data.modIds, active))
+                {
+                    var mark = new Rect(row.x + 300f, row.y + 4f, 16f, 24f);
+                    GUI.color = Color.red;
+                    Widgets.Label(mark, "!");
+                    GUI.color = Color.white;
+                    TooltipHandler.TipRegion(mark, BootstrapTexts.ModsDifferNote);
+                }
+            }
+            Text.Font = GameFont.Small;
+
+            if (data != null && Widgets.ButtonText(new Rect(row.xMax - 110f, row.y, 110f, 26f), BootstrapTexts.UseThisSave))
+            {
+                StartExistingSaveFlow(data);
+                break;
+            }
+        }
+        Widgets.EndScrollView();
     }
 
     // What the box above the create button says: the rules the world will get, or why no world can be created.
@@ -117,6 +210,7 @@ public partial class BootstrapConfiguratorWindow
         savedReplayPath = null;
         saveGenerationStarted = false;
         bootstrapSaveQueued = false;
+        usingExistingSave = false;
         pendingUploadState = null;
         saveUploadStatus = BootstrapTexts.Refused(reason, canCreateAgain);
     }
@@ -171,12 +265,65 @@ public partial class BootstrapConfiguratorWindow
         savedReplayPath = null;
         autoAdvanceArmed = true;
         AwaitingBootstrapMapInit = true;
+        usingExistingSave = false;
         postMapEnterWindowDelayRemaining = 0f;
         saveUploadStatus = "Generating map...";
         Find.WindowStack.TryRemove(this);
 
         var scenarioPage = new Page_SelectScenario();
         Find.WindowStack.Add(PageUtility.StitchedPages([scenarioPage]));
+    }
+
+    // The world of the server will be a single-player save. The game loads it as the Host window does for a hosted
+    // save, and the same steps follow as for a new colony: map initialized, a colonist spawned, the hosted session, the
+    // save and the upload. The server and the upload check do not change.
+    private void StartExistingSaveFlow(SaveFile saveFile)
+    {
+        if (serverRules == null)
+            return;
+
+        if (Multiplayer.session != null)
+        {
+            Multiplayer.session.Stop();
+            Multiplayer.session = null;
+        }
+
+        var saveName = saveFile.displayName;
+        retainInstanceOnClose = true;
+        hideWindowDuringMapGen = true;
+        saveGenerationStarted = true;
+        saveUploadRequestedByServer = false;
+        saveReady = false;
+        savedReplayPath = null;
+        autoAdvanceArmed = true;
+        AwaitingBootstrapMapInit = true;
+        usingExistingSave = true;
+        savePickerOpen = false;
+        noColonistWaitSeconds = 0f;
+        postMapEnterWindowDelayRemaining = 0f;
+        saveUploadStatus = BootstrapTexts.LoadingSave;
+        Find.WindowStack.TryRemove(this);
+
+        ReloadDisposal.QueueDisposeCurrentGame(nameof(StartExistingSaveFlow));
+        LongEventHandler.QueueLongEvent(() =>
+        {
+            MemoryUtility.ClearAllMapsAndWorld();
+            Current.Game = new Game
+            {
+                InitData = new GameInitData
+                {
+                    gameToLoad = saveName
+                }
+            };
+
+            // The coordinator is added after the load, so the loader does not replace the game's component list.
+            LongEventHandler.ExecuteWhenFinished(() =>
+            {
+                var game = Current.Game;
+                if (game != null && game.components.All(component => component is not BootstrapCoordinator))
+                    game.components.Add(new BootstrapCoordinator(game));
+            });
+        }, "Play", "LoadingLongEvent", true, null);
     }
 
     private void TryArmAwaitingBootstrapMapInit()
@@ -286,7 +433,12 @@ public partial class BootstrapConfiguratorWindow
         if (!awaitingControllablePawns)
             return true;
 
-        saveUploadStatus = "Waiting for controllable colonists to spawn...";
+        if (usingExistingSave)
+            noColonistWaitSeconds += Time.deltaTime;
+
+        saveUploadStatus = usingExistingSave && noColonistWaitSeconds >= NoColonistSeconds
+            ? BootstrapTexts.NoColonist
+            : "Waiting for controllable colonists to spawn...";
         return false;
     }
 

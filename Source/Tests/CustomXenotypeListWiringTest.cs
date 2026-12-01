@@ -54,7 +54,7 @@ public class CustomXenotypeListWiringTest
         var method = ClientSource.Method(PageSource, "Page_ConfigureStartingPawns_Multifaction", "GeneratingPawns");
         var body = method.Body!;
 
-        var copy = body.Statements.OfType<LocalDeclarationStatementSyntax>().Single().ToString();
+        var copy = body.Statements.OfType<LocalDeclarationStatementSyntax>().First().ToString();
         Assert.That(copy, Does.Contain("Multiplayer.Client != null"));
         Assert.That(copy, Does.Contain("new List<CustomXenotype>(Current.Game.customXenotypeDatabase.customXenotypes)"));
 
@@ -67,6 +67,20 @@ public class CustomXenotypeListWiringTest
         Assert.That(restore, Does.Contain("customXenotypes"));
         Assert.That(restore, Does.Contain(".Clear()"));
         Assert.That(restore, Does.Contain(".AddRange(saved)"));
+    }
+
+    [Test, Category(Wiring)]
+    public void ThePages_KeepTheDrugPolicyOrder_AroundPostIdeoChosen()
+    {
+        var body = ClientSource.Method(PageSource, "Page_ConfigureStartingPawns_Multifaction", "GeneratingPawns").Body!;
+        var declarations = body.Statements.OfType<LocalDeclarationStatementSyntax>().Select(s => s.ToString()).ToList();
+        Assert.That(declarations.Any(d => d.Contains("Current.Game.drugPolicyDatabase")), Is.True);
+        Assert.That(declarations.Any(d => d.Contains("new List<DrugPolicy>(policyDatabase.policies)") && d.Contains("Multiplayer.Client != null")), Is.True);
+
+        var restore = body.Statements.OfType<TryStatementSyntax>().Single().Finally!.Block.ToString();
+        Assert.That(restore, Does.Contain("savedPolicies != null"));
+        Assert.That(restore, Does.Contain("policyDatabase.policies.Clear()"));
+        Assert.That(restore, Does.Contain("policyDatabase.policies.AddRange(savedPolicies)"));
     }
 
     // ---- Behaviour: the page ----
@@ -111,6 +125,45 @@ public class CustomXenotypeListWiringTest
         Assert.That(Call("Open"), Is.EqualTo("from-scenario"));
     }
 
+    [Test]
+    public void TheDrugPolicyOrder_IsTheSameAfterPostIdeoChosen_AsBefore()
+    {
+        Call("Open");
+
+        Assert.That(Call("Policies"), Is.EqualTo("social,ideo,none"));
+        Assert.That(Call("Refilled"), Is.True, "the scenario's PostIdeoChosen ran");
+    }
+
+    [Test]
+    public void TheDrugPolicyListObject_IsTheSame_AfterThePage()
+    {
+        var before = Call("PolicyListIdentity");
+
+        Call("Open");
+
+        Assert.That(Call("PolicyListIdentity"), Is.EqualTo(before));
+    }
+
+    [Test]
+    public void ThePostIdeoChosenThatThrows_StillRestoresTheDrugPolicyOrder()
+    {
+        Call("ThrowInPostIdeo");
+
+        Call("OpenThrowing");
+
+        Assert.That(Call("Policies"), Is.EqualTo("social,ideo,none"));
+    }
+
+    [Test]
+    public void WithNoClient_TheDrugPolicyOrderIsLeftToPostIdeoChosen()
+    {
+        Call("RemoveClient");
+
+        Call("Open");
+
+        Assert.That(Call("Policies"), Is.EqualTo("ideo,social,none"));
+    }
+
     private static object? Call(string method, params object?[] args) =>
         Asm.GetType("Probe.World")!.GetMethod(method, BindingFlags.Static | BindingFlags.Public)!.Invoke(null, args);
 
@@ -141,6 +194,7 @@ public class CustomXenotypeListWiringTest
             {
                 public GameInitData InitData = new GameInitData();
                 public CustomXenotypeDatabase customXenotypeDatabase = new CustomXenotypeDatabase();
+                public DrugPolicyDatabase drugPolicyDatabase = new DrugPolicyDatabase();
             }
 
             public static class Current
@@ -169,6 +223,10 @@ public class CustomXenotypeListWiringTest
             {
                 public List<CustomXenotype> customXenotypes = new List<CustomXenotype>();
             }
+
+            public class DrugPolicy { public string name; }
+
+            public class DrugPolicyDatabase { public List<DrugPolicy> policies = new List<DrugPolicy>(); }
 
             public class Faction
             {
@@ -254,6 +312,7 @@ public class CustomXenotypeListWiringTest
                 {
                     global::Multiplayer.Client.Multiplayer.Client = new object();
                     Current.Game = new Game();
+                    Current.Game.drugPolicyDatabase.policies.AddRange(new[] { new DrugPolicy { name = "social" }, new DrugPolicy { name = "ideo" }, new DrugPolicy { name = "none" } });
                     Current.programStateInt = ProgramState.Playing;
                     Find.FactionManager = new FactionManager();
                     refilled = false;
@@ -266,6 +325,7 @@ public class CustomXenotypeListWiringTest
                         {
                             List.Clear();
                             List.Add(new CustomXenotype { name = "from-scenario" });
+                            var ideo = Current.Game.drugPolicyDatabase.policies.Single(p => p.name == "ideo"); Current.Game.drugPolicyDatabase.policies.Remove(ideo); Current.Game.drugPolicyDatabase.policies.Insert(0, ideo);
                             refilled = true;
                             if (throws) throw new InvalidOperationException("scenario");
                         },
@@ -275,6 +335,8 @@ public class CustomXenotypeListWiringTest
                 public static void RemoveClient() => global::Multiplayer.Client.Multiplayer.Client = null;
                 public static void ThrowInPostIdeo() => throws = true;
                 public static bool Refilled() => refilled;
+                public static string Policies() => string.Join(",", Current.Game.drugPolicyDatabase.policies.Select(p => p.name));
+                public static int PolicyListIdentity() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Current.Game.drugPolicyDatabase.policies);
                 public static int ListIdentity() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(List);
 
                 public static string Open()

@@ -2,6 +2,227 @@
 
 This fork's releases. The fork starts from upstream Multiplayer 0.11.5 (rwmt/Multiplayer, April 2026).
 
+## v0.1.2 (protocol 5711), 2026-11-30
+
+The protocol number moved from 5710 to 5711, so the server and every player update together. A game of 0.1.1 is refused
+with the Update text. The number changed for three reasons: a sync handler registration moved (the call that adds a growth moment
+session), the first-run settings upload gained a field (the play style), and two packets were added for the pages of the server
+(the board, the chronicle and the colony cards).
+
+**Session commands**
+- The synced commands of shared sessions now refuse a sender whose faction does not own the session, in a game with
+  several player factions. The check judges by the faction that the command itself carries, so every player's game
+  refuses the same commands and writes one warning to its log. Before, the windows of other factions were read only, but
+  a modified game could still send the commands.
+- The rule covers growth moments (the choices, and the command that adds a session, which only the child's faction may
+  send), caravan forming (a session opens only on a map that the faction is on), caravan splitting, transporter loading
+  and trading. Opening a trade needs a negotiator of the sender's faction.
+- A loading session opens only on the sender's own pods. A pod or shuttle that has no faction, such as a quest or permit
+  shuttle, can be loaded by a colony that is on its map. The Load button is disabled with a reason when the pod belongs
+  to another colony, or when your colony has nobody on the map of a pod with no faction.
+- The window of a caravan split is now read only for other factions' players, as the forming, loading and trading
+  windows are.
+- Cancel stays open to every player, as before. Ritual, psychic ritual, map portal and persistent dialogs are not
+  covered, because their windows are open to every player today.
+
+**Faction ids on the server**
+- The dedicated server refuses a move into a negative faction id, also in a hosted game. It refuses a move into an id
+  that is more than 100000 above the highest colony it knows, with the line `The server does not know that colony. If
+  you just created it, use Save in the Escape menu and tell an admin.` An honest new colony stays inside that bound.
+- An account gets one join point for a new colony every 5 minutes. A second colony made sooner is entered, and the
+  player is told to press Save.
+
+**Desync healing**
+- In `Log` mode, a player whose game differs from the reference is now told in the chat, has its orders dropped until
+  the reload (speed changes still pass), and is reloaded from a fresh join point that the reference makes. Before, the
+  server only wrote the difference to its log. The reference's world is kept.
+- `[desync] heal` (default `true`) turns it off, and `healsPerHour` (default 3, from 1 to 20) caps the reloads of one
+  account. After the cap the player is told and left as it is. A `reload` applies both.
+- The server cannot tell which game drifted. With two players the reference itself can be the one that drifted, so the
+  other player is reloaded onto a drifted world and the difference can return. With three or more players, when more
+  than half of the players besides the reference differ, nobody is reloaded.
+- `status.json` shows `desync.heal` and `desync.healed`.
+
+**Joining**
+- A server can publish one invite line. `publicAddress` under `[onboarding]` in `settings.toml` sets the address,
+  `/invite` and Copy invite in the chat window give the line, and Paste invite in the Direct tab reads it. The line
+  holds the address, the port, the build and the Workshop item, and no secret. A game on an older build is offered
+  Update now before it joins, except on an IPv6 invite.
+- `player invite <name> [hours]` at the control channel makes a one-time code for one name. The friend types it where
+  the game asks for the server password, at Set up my login, and then chooses a personal password. The code is shown
+  once, kept only as a verifier in `invites.toml`, and works once, for 24 hours by default and 168 at most. `player
+  invite <name> cancel` ends it. A ban, a reset, a removal or a first password for the name also drops it.
+- A clean join to a server with a planned mod list that has mods you lack and a freeze offer now asks once, with
+  Download and freeze, Freeze only and Not now. Before, two boxes came one after the other.
+- After a mod sync that could not start, Back shows the join window with fresh copy reasons. Before, they still showed
+  the state from before the downloads.
+- Get the server's mods and Refresh read the installed mods again when a mod reads as missing. Before, a mod that Steam
+  had downloaded earlier in the session could still read as missing.
+
+**Interface**
+- A colony that the server holds while its players are away shows a lock on its time button in the colonist bar, on the
+  speed buttons while you view its map, and on its icon on the world map. The tooltip names the colony and says that the
+  server refuses orders until its players play again or an admin releases it.
+- A badge beside the colonist bar counts the open choice letters of your colony (a growth moment, a ransom demand, a
+  joiner and the like) and lists them in its tooltip with the time left.
+- The Multiplayer settings have a Frozen mod copies window. It lists the copies that Sync with server made in your Mods
+  folder. Remove unused moves the copies of mods that are not in your active list, and Remove all moves every copy that
+  is not in use. A copy in your active list is never moved. The folders go to a dated folder in `MpModSync` beside the
+  Mods folder, and nothing is deleted.
+
+**Server and hosting**
+- A player who comes back after at least 10 minutes reads up to three `[Back]` lines at the join: the last visit, who
+  played since, and what changed (a new server build, a rollback, a changed mod list). `/seen` lists every account with
+  its last visit. The server keeps this in `journal.toml` (200 entries, 30 days, mode 600).
+- `[webhook]` takes `eventsAdd` and `eventsRemove`, which add to or trim the default event list without copying it.
+  `mpctl webhook status` prints the resulting list.
+- `checkpoint <label>` makes a join point with a name. Pruning keeps the five newest labelled generations beyond its
+  usual tiers, `saves` marks them `K`, and `rollback <label>` goes back to one.
+- `saves export [n|latest|label]` writes a tar.gz of a stored generation, with its settings and accounts, to `exports/`
+  in the data folder. It runs from the console and the control channel only, because the archive holds the server
+  secret. The server keeps the three newest archives, and the files are readable by the owner only. `rwmp export-latest`
+  on the host asks the live server for one.
+- `preset = "coop"` (Co-op night) or `preset = "dropin"` (Drop-in world) in `settings.toml` fills in the world rules,
+  `pauseOnJoin`, `[lag] waitSeconds` and the `[offline]` keys that the file leaves out, and a key you write always wins.
+  The first-run window has a Play style row that sets the same values. `status.json` shows the preset.
+- `rwmp upgrade`, `rwmp trial` and `rwmp rollback-upgrade` on the host do the image update as checked commands. Each is
+  a dry run until `--apply`. An upgrade backs up and verifies the data folder before it changes anything, stops at the
+  first failed check and prints how to undo it. A rollback goes back only to the image and the backup of the last
+  upgrade. No command deletes a backup or a data folder.
+- `tools/release-check.sh` reads the version, the protocol and the build id from the source and checks that the docs,
+  the compose file, the Unraid template and the tags agree. It prints the Workshop change note and the release order:
+  the server first, then the Workshop upload within minutes.
+- Going back to 0.1.1: a 0.1.1 server refuses a `settings.toml` that has `eventsAdd`, `eventsRemove`, `publicAddress` or
+  a `[desync]` table, so delete them first. It ignores `preset`, so write the keys that the preset supplied into the
+  file before going back. It ignores `invites.toml`, `journal.toml` and `exports/`, and it does not keep a checkpoint
+  beyond the usual tiers.
+
+**Fixed**
+- A quest offer that no colony holds, but that the storyteller makes during a colony's tick, now gets its time window on
+  the world clock that it expires by. Before, the window came from the colony's clock, so the offer could end early or
+  late by the gap between the two clocks.
+- When a colony's map is removed in a way other than abandoning it (a removed settlement or colony map), its open quests
+  no longer wait for a tick that never comes. They move to the world's quests, as they do when a settlement is
+  abandoned, and they keep their remaining time.
+- A player who joins a running game no longer ticks quests that had already ended. Before, the joiner's copy of an ended
+  quest was ticked and, about 30 game days after its cleanup, lost its parts, which the other players' copies kept.
+- A bookcase or outfit stand without an owner no longer leaves a stale entry and a "Removing haul source that isn't
+  registered" error when it is removed on another colony's tick.
+- Creating a colony no longer moves the ideology's default drug policy to the top of the list on the creating player's
+  game only. The drug policy list stays the same on every player's game.
+- Workshop uploads keep the item public.
+- A baby whose naming time runs out now gets its default name on every player's game, in its colony's own tick. Before,
+  the placeholder name "Baby" stayed. A baby from an older game whose naming time had already run out gets its name soon
+  after the game loads. A name that a player chooses before the time runs out is kept.
+- A dev-mode command that the server refuses now shows one chat line that says why: dev mode is off on the server, or
+  only an admin may use it.
+
+**Known limits**
+- The gravship launch and the void monolith's last step stay greyed out.
+- The time left of a choice letter can differ between the map view and the world view when the two clocks differ.
+- A player who joins late in another language keeps a baby's placeholder name.
+- The text of the restart and join step cannot carry an IPv6 address.
+- `rwmp` needs a drill on a staging server before its first use on the live one.
+
+### Presence and screen
+
+- **Who is on.** A window with one row for each colony shows who is on it, where they look, its speed, its date and how
+  many days ahead of or behind your colony it is. It opens from the chat window and the Factions window, and the chat
+  list tooltip shows each player's colony speed and clock. A colony with nobody on shows when it was last seen.
+- **While you were away.** At a join 10 minutes or more after your last leave, a window lists what the server sent, what
+  changed in your colony and a card for each other colony. It opens only when there is news, and a tick box turns that
+  off. The Who is on and Factions windows open it again. The cards also show who joined again and who called for help since your visit.
+- **Back where you were.** After a heal, a reconnect or a rejoin the game puts you back on your map with your camera and
+  your selected colonist, and a message says so. The world view and the time speed do not come back. The restore changes
+  the map you look at the same way a click does, so other players see where you are.
+- **Clear words.** The mod mismatch window opens with a card of the steps you need, whose buttons match the ones under it.
+  The joining screen names its steps with times and sizes and shows your last join time. The speed buttons and the lag
+  square say what limits the game speed. A bar under the top row counts down a planned server stop, and the chat has a
+  Server tab with its own 200 lines.
+- No protocol change, two new client settings (`showMismatchDetails`, `showAwayWindow`) and no server setting. Going back
+  to 0.1.1 needs no change.
+
+### Social and Discord
+
+- A distress call, a knock and a play date reminder sound the chat alert like a line from a player, also with the chat open. The
+  replies to your own commands (`/plan`, `/need`, `/knock`, `/discord`) land on the Server tab of the chat, as the other server
+  lines do.
+
+- Ask for help. `/distress` tells the friends who are online that your colony needs them, and when a big threat starts on your
+  colony's map your game tells the server by itself, so the friends read `[Distress] ben's colony is under attack: a raid.` The
+  server announces a colony once in five minutes and keeps the count for the chronicle. The owner can send it to Discord with
+  `eventsAdd = ["distress.called"]`.
+- The line under the server name. The Join entry of the main menu and the Direct tab show whether a server is up, on the same
+  build and, if the owner allows it, how many are in, without logging in and without waiting. The server tells a stranger only
+  that, and nothing from a world or a player. `[social] statusReveal` sets it (`counts`, `state` or `off`).
+- A status message on Discord. With `[social] statusMessage = true` the server keeps one message up to date with who is online,
+  and edits it instead of posting a new one.
+- Knock and play dates. `/knock <name>` asks a friend to play in chat, by a Discord ping (the friend links an id with `/discord`
+  and the owner approves it) or as mail. `/plan`, `/in` and `/out` make and answer play dates (always UTC, shown with the time
+  left), with a line at join and a reminder an hour before and at the start; the friends who are in are pinged on Discord.
+  `knock.sent` and `plan.*` are in the default Discord events.
+- A board for requests and offers. `/need`, `/spare` and `/board` put lines on a shared board, and the Factions window shows it
+  with a small editor.
+- A weekly chronicle. Once a week (Sunday 18:00 UTC by default) the server writes who played, which colonies were attacked and
+  how many colonists fell, in chat, in the Chronicle window and, if the owner adds `chronicle.weekly`, on Discord.
+- Protocol 5711: the page packets and the pre-login status request ride on it; a 0.1.1 server answers neither. Going back to 0.1.1
+  means deleting the `[social]` table first.
+
+### Owner safety and world tools
+
+- The server names a stored generation before the risky steps, so the world from before a change is easy to find and is never
+  pruned: `auto-heal` before a desync heal, `auto-pin` before a mod re-pin and `auto-upgrade` before `rwmp upgrade` stops the
+  server. They show as tier `A` in `saves` and raise the event `rollback.kept`. At most three generations are kept this way,
+  and they count in `maxTotalMiB` and `minFreeMiB`. The names are stored in `history/keeps.toml`.
+- New command `checkpoint latest <label>` names the newest stored generation as a checkpoint at once, with no join point.
+  The three `auto-*` labels are kept for the server.
+- A heal-storm breaker stops desync healing for the whole server when games keep drifting: `stormHeals` reload requests in
+  `stormMinutes`, a reloaded game that differs again twice, or a reference that the census doubts. It tells the owner (log
+  line and the event `desync.storm`), tells the held players with one `[Server] ` line, and ends by itself after
+  `stormPauseMinutes`. New command `heal [status|resume]` shows or ends a stop. The breaker does not pause the world clock.
+  `status.json` shows the end as `desync.stormUntil`.
+- `rollback <n>` and `rollback <n> --preview` show how far back the save is in game days and real hours, what each colony
+  loses or gains, who joined since, and that accounts, notes and mail are not rolled back. A confirmed rollback is announced
+  to the players with the loss (`[Server] rolling back to the save of ...`), and the returning players' `[Back]` line says how
+  much play went back.
+- New command `world audit [top N]` and `rwmp audit` show what makes the world big: exact sizes by part, map and colony, and
+  an estimate of the largest kinds with one line of advice. The server runs one audit by itself at the 75 and 90 percent
+  steps of the world size and raises `world.audit` (add it with `eventsAdd`). The files are in `audit/`.
+- New command `mods diff` compares the planned mod list with the pinned one and with the classes in the stored world, and
+  says DO NOT SHIP, CHECK FIRST or NOTHING FOUND. It writes nothing to the pin.
+- The owner's first-run window can start the world from a single-player save ("Use an existing save"). The window marks a
+  save made with other mods.
+- `rwmp upgrade` makes the `auto-upgrade` keep first. If the keep fails it only warns, because the archive is the backup.
+
+**Going back to 0.1.1.** The three new `[desync]` keys (`stormHeals`, `stormMinutes`, `stormPauseMinutes`) are inside the
+`[desync]` table, which a 0.1.1 server refuses: delete the whole table first. A 0.1.1 server ignores `history/keeps.toml` and
+`audit/`; the kept generations age out. Remove `eventsAdd` if it lists `world.audit`.
+
+**Known limits of this part**
+- A save made without multiplayer has one colony. It becomes the host colony; other players make their own colonies when
+  they join, and the window cannot give them colonies of the save.
+- `mods diff` cannot see def names: the server keeps def types with a count and a hash only. It checks package ids and
+  class names.
+- The heal-storm breaker cannot tell which of two players drifted. It ends the loop of reloads; it does not find the cause.
+- `rwmp check` does not show a stopped healer; read `heal` or `status.json` (`desync.stormUntil`).
+- The audit's colony sizes use an even share of the world and session saves.
+
+### Game state
+
+- Give a quest to a friend. An open offer that your colony owns has a "Give to another colony" button in the Quests tab. The
+  other colony gets a letter, keeps the time left on its own map's clock and is the only one that can accept it. A quest can be
+  given once, a colony holds at most 3 handed-over offers, and only offers whose parts the game can move safely are accepted;
+  the reason names the first part that stops one. A site that is already placed stays near the giver.
+- A gift by pod carries a note. When you launch pods onto a friend's map, a window asks "Add a note to the gift?" (120
+  characters). The friend gets a letter "A gift from <colony>" with the contents and the note. The launch of pods and shuttles
+  is now checked on every PC: a player can launch only their own colony's pods, and the sender of a gift is always the
+  command's own colony.
+- "My pawns". In a colony of two or more players, a colonist has a "Mine" button. Other players of the colony see "Claimed by
+  <name>" and cannot order or draft that colonist from their game until they take the claim over. This is a courtesy, not
+  a lock: a modified client or a mod with its own order command can still order a claimed colonist.
+- Going back to 0.1.1: land your pods first (pods in flight that carry a note use the default landing there). The saved
+  nodes for handed quests and claims are ignored, and a handed quest then stays with its new owner like any quest.
+
 ## v0.1.1 (protocol 5710), 2026-11-27
 
 The login no longer sends a password. The protocol number changed, so the server and every player update together. A

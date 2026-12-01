@@ -1,17 +1,22 @@
 using System;
 using System.Collections.Generic;
 using Multiplayer.API;
+using Multiplayer.Client.Persistent;
 using RimWorld;
 using RimWorld.Planet;
 using Verse;
 
 namespace Multiplayer.Client
 {
-    public class CaravanFormingSession : ExposableSession, ISessionWithTransferables, ISessionWithCreationRestrictions
+    public class CaravanFormingSession : ExposableSession, ISessionWithTransferables, ISessionWithCreationRestrictions,
+        IIssuerOwnedSession
     {
         public Map map;
 
         public Faction faction;
+
+        // v0.1.2: only the session's faction acts in it, as the window's gates allow (DisableCaravanForm*ForOtherFactions)
+        public Faction IssuerOwner => faction;
 
         public bool reform;
         public Action onClosed;
@@ -108,6 +113,8 @@ namespace Multiplayer.Client
         [SyncMethod]
         public void ChooseRoute(PlanetTile destination)
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             var dialog = PrepareDummyDialog();
             dialog.Notify_ChoseRoute(destination);
 
@@ -120,6 +127,8 @@ namespace Multiplayer.Client
         [SyncMethod]
         public void TryReformCaravan()
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             if (PrepareDummyDialog().TryReformCaravan())
                 Remove();
         }
@@ -127,10 +136,13 @@ namespace Multiplayer.Client
         [SyncMethod]
         public void TryFormAndSendCaravan()
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             if (PrepareDummyDialog().TryFormAndSendCaravan())
                 Remove();
         }
 
+        // v0.1.2: no owner check: debug only, and the server takes it only from dev mode players
         [SyncMethod(debugOnly = true)]
         public void DebugTryFormCaravanInstantly()
         {
@@ -141,10 +153,14 @@ namespace Multiplayer.Client
         [SyncMethod]
         public void Reset()
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             transferables.ForEach(t => t.CountToTransfer = 0);
             uiDirty = true;
         }
 
+        // v0.1.2: no owner check: the pausing dialogs list lets every player cancel a session that pauses the map
+        // (SessionCancel.AskCancel)
         [SyncMethod]
         public void Cancel()
         {
@@ -162,6 +178,8 @@ namespace Multiplayer.Client
         [SyncMethod]
         public void SetAutoSelectTravelSupplies(bool value)
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             if (autoSelectTravelSupplies != value)
             {
                 autoSelectTravelSupplies = value;

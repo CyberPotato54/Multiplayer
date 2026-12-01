@@ -10,8 +10,12 @@ namespace Multiplayer.Client.Persistent
     /// <summary>
     /// Represents an active Caravan Split session. This session will track all the pawns and items being split.
     /// </summary>
-    public class CaravanSplittingSession : ExposableSession, ISessionWithTransferables, ISessionWithCreationRestrictions
+    public class CaravanSplittingSession : ExposableSession, ISessionWithTransferables, ISessionWithCreationRestrictions,
+        IIssuerOwnedSession
     {
+        // v0.1.2: only the caravan's faction changes or accepts the split (CaravanSplittingProxy gates its window alike)
+        public Faction IssuerOwner => Caravan?.Faction;
+
         // This session is only possible on the world, so the map is always null.
         public override Map Map => null;
 
@@ -140,6 +144,10 @@ namespace Multiplayer.Client.Persistent
         /// <summary>
         /// Cancel a splitting session without accepting it. Closes the dialog and frees Multiplayer.WorldComp.splitSession
         /// </summary>
+        /// <remarks>
+        /// v0.1.2: no owner check. A split pauses every map, and the window's own Cancel button is enabled for every player
+        /// (the pausing dialogs list only opens the window, SessionCancelRules gives splitting OpenOnly).
+        /// </remarks>
         [SyncMethod]
         public void CancelSplittingSession() {
             dialog.Close();
@@ -152,6 +160,8 @@ namespace Multiplayer.Client.Persistent
         [SyncMethod]
         public void ResetSplittingSession()
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             transferables.ForEach(t => t.CountToTransfer = 0);
             uiDirty = true;
         }
@@ -163,6 +173,8 @@ namespace Multiplayer.Client.Persistent
         [SyncMethod]
         public void AcceptSplitSession()
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             if (dialog.TrySplitCaravan())
             {
                 SoundDefOf.Tick_High.PlayOneShotOnCamera();

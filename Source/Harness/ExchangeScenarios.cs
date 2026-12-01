@@ -19,7 +19,12 @@ public static class ExchangeScenarios
     public static readonly (int Min, int Max) SeedTileBand = (2, 3);
 
     public static readonly IReadOnlyList<string> Names =
-        ["stock-read", "pods-usable", "econ-seed-b", "econ-seed-c", "stock-paused", "leave-split", "quit-window-spike"];
+        ["stock-read", "pods-usable", "econ-seed-b", "econ-seed-c", "stock-paused", "leave-split", "quit-window-spike",
+            SplitOwner];
+
+    /// The honest-owner split row (v0.1.2 session checks): the owner of the seed's caravan splits it the way the dialog
+    /// does, and both PCs read two caravans.
+    public const string SplitOwner = "split-owner";
 
     // The EX frame (spec 5.3): a forced join point, an autosave every minute and B's in-process rejoin.
     private const int StockJoinPointTick = 4500, PodsJoinPointTick = 6000, RejoinTick = 9000;
@@ -28,11 +33,23 @@ public static class ExchangeScenarios
     private const int PausedStockpileTick = 3000, PausedDarkTick = 3600, PausedPauseTick = 4200;
     private static readonly int[] PausedCheckTicks = [4100, 5400, 9600];
 
+    /// <summary>How many timers A's reads of B's colony may wait for B's stockpile: B plays tens of seconds after A on a slow
+    /// rig (rig round 1, B7: about 90 s, so about 5,000 timers), and a read that holds at once passes at once.</summary>
+    public const int PausedJoinSlack = 9000;
+
     private static readonly int[] StockBuildTicks = [3000, 6000, 9000, 12000, 15000];
 
     // leave-split (item 4 part 2, row P2-2): A opens a split of the seed's caravan here, then reads the leave list and
     // leaves; B leaves 600 timer ticks after it plays.
     private const int LeaveSplitTick = 4800, LeaveSplitTicks = 6000;
+
+    // split-owner (v0.1.2, plan-harness-ext Task 7): A starts the split here, after B has joined (B plays about 2,000
+    // timers after the seed's start), and accepts SplitAcceptDelay timers after it set the count, so the buffered count
+    // command (sent 200 ms after the last change) is ahead of the accept in the command order. Both roles read the
+    // result SplitOwnerCheckBefore timers before the end, so a split that never happened fails a check at a known timer
+    // instead of ending the run inconclusive.
+    private const int SplitOwnerTick = 3600, SplitOwnerTicks = 6000, SplitOwnerCheckBefore = 1200;
+    private const int SplitAcceptDelay = 600, SplitOwnerEndCheckBefore = 120;
 
     // quit-window-spike (item 4 step 0, docs/harness.md): A asks the game to quit here, alone, after B has left.
     private const int QuitSpikeTicks = 4800;
@@ -54,6 +71,7 @@ public static class ExchangeScenarios
         ["econ-seed-c"] = ["caravan", "bTile", "bFaction", BeaconPower.FactKey, ColonyFood.CaravanPawnsFact],
         ["leave-split"] = ["aFaction", "bFaction", "caravan"],
         ["quit-window-spike"] = ["aFaction", "bFaction"],
+        [SplitOwner] = ["aFaction", "bFaction", "caravan", ColonyFood.CaravanPawnsFact],
     };
 
     /// The survival meals colony B's create-faction adds to its first pawn's possessions (ledger ruling A93 c): the kit
@@ -94,6 +112,7 @@ public static class ExchangeScenarios
         "stock-paused" => 12000,
         "leave-split" => LeaveSplitTicks,
         "quit-window-spike" => QuitSpikeTicks,
+        SplitOwner => SplitOwnerTicks,
         _ => 18000
     };
 
@@ -105,6 +124,7 @@ public static class ExchangeScenarios
         "stock-paused" => PausedCheckTicks[^1] + 1000,
         "leave-split" => LeaveSplitTicks,
         "quit-window-spike" => QuitSpikeTicks,
+        SplitOwner => SplitOwnerTicks,
         _ => 0
     };
 
@@ -181,6 +201,7 @@ public static class ExchangeScenarios
             "econ-seed-b" => SeedB(o),
             "leave-split" => LeaveSplit(o),
             "quit-window-spike" => QuitWindowSpike(o),
+            SplitOwner => SplitOwnerRow(o),
             _ => SeedC(o),
         });
     }
@@ -233,7 +254,8 @@ public static class ExchangeScenarios
             new(PausedDarkTick, Timer(PausedDarkTick, "deconstruct", "$aMap", BeaconPower.PowerDefName))
         };
         foreach (var tick in PausedCheckTicks)
-            aItems.Add(new Item(tick, Timer(tick, "expect-stock", "$bFaction", "1", "0")));
+            aItems.Add(new Item(tick, Timer(tick, "wait-stock", "$bFaction", "1", "0",
+                PausedJoinSlack.ToString(System.Globalization.CultureInfo.InvariantCulture))));
         a.AddRange(Sorted(aItems));
         EndSteps(a, n);
 
@@ -349,6 +371,53 @@ public static class ExchangeScenarios
 
         return new ScenarioPlan(o.Scenario, o.Ticks, MakeFilled("a", o, a), MakeFilled("b", o, LeavesFirst(o)),
             Settings(o, 0f, AutosaveUnit.Days), [], null, null, "WhenLast");
+    }
+
+    // v0.1.2, plan-session-auth Task 2 (row split-owner): the owner of the seed's caravan splits it the way the dialog does
+    // (open, set the last pawn's count to 1, accept), so the honest owner's count and accept both pass the session checks.
+    // Both roles bind the caravan's pawns, keep the caravan the mover started in and read two caravans afterwards, the
+    // mover in another caravan than the stayer. B reads the same keys; its wait-read on the count shows when A's synced
+    // count reached it. No debug mode: the row sends no debug command.
+    private static ScenarioPlan SplitOwnerRow(ScenarioOptions o)
+    {
+        var n = o.Ticks;
+        var check = n - SplitOwnerCheckBefore;
+        var a = AStart(o);
+        a.Add(Timer(SplitOwnerTick, "bind-caravan-pawn", "mover", "$caravan", "last"));
+        a.Add(When(Playing(), "bind-caravan-pawn", "stayer", "$caravan", "first"));
+        a.Add(When(Playing(), "expect-read", "caravan-of", "$mover", DlcChecks.BindPrefix + "origin"));
+        a.Add(When(Playing(), "expect-read", "caravan-of", "$stayer", "$origin"));
+        a.Add(When(Playing(), "expect-read", "caravans", "-", "1"));
+        a.Add(When(Playing(), "split-open", "$caravan"));
+        a.Add(When(Playing(), "transfer-count", "$mover", "1"));
+        a.Add(When(Playing(), "wait-read", "transfer-count", "$mover", "1", "counted"));
+        a.Add(Event("counted", "expect-read", "transfer-count", "$mover", "1"));
+        a.Add(new PlanStep(new PlanCondition(ConditionKind.TimerAfter, SplitAcceptDelay), "split-accept", []));
+        a.Add(When(Playing(), "wait-read", "caravans", "-", "2", "split"));
+        a.Add(Timer(check, "expect-read", "caravans", "-", "2"));
+        a.Add(Event("split", "expect-read", "caravan-of", "$mover", DlcChecks.DiffersPrefix + "$origin"));
+        a.Add(Event("split", "expect-read", "caravan-of", "$stayer", "$origin"));
+        a.Add(Event("split", "expect-read", "caravans", "-", "2"));
+        a.Add(Timer(n - SplitOwnerEndCheckBefore, "expect-no-error", DlcChecks.UnknownOnly));
+        EndSteps(a, n);
+
+        var b = new List<PlanStep> { When(Playing(), "join-faction", "$bFaction") };
+        b.AddRange(SpeedStepPlaying(o.Speed, o.Seed));
+        b.Add(Timer(SplitOwnerTick, "bind-caravan-pawn", "mover", "$caravan", "last"));
+        b.Add(When(Playing(), "bind-caravan-pawn", "stayer", "$caravan", "first"));
+        b.Add(When(Playing(), "expect-read", "caravan-of", "$mover", DlcChecks.BindPrefix + "origin"));
+        b.Add(When(Playing(), "expect-read", "caravan-of", "$stayer", "$origin"));
+        b.Add(When(Playing(), "wait-read", "transfer-count", "$mover", "1", "counted"));
+        b.Add(When(Playing(), "wait-read", "caravans", "-", "2", "split"));
+        b.Add(Timer(check, "expect-read", "caravans", "-", "2"));
+        b.Add(Event("split", "expect-read", "caravan-of", "$mover", DlcChecks.DiffersPrefix + "$origin"));
+        b.Add(Event("split", "expect-read", "caravan-of", "$stayer", "$origin"));
+        b.Add(Event("split", "expect-read", "caravans", "-", "2"));
+        b.Add(Timer(n - SplitOwnerEndCheckBefore, "expect-no-error", DlcChecks.UnknownOnly));
+        EndSteps(b, n);
+
+        return new ScenarioPlan(o.Scenario, n, MakeFilled("a", o, a), MakeFilled("b", o, b),
+            Settings(o, 0f, AutosaveUnit.Days), []);
     }
 
     // The step 0 spike (item 4 part 1, docs/harness.md): B leaves first, so A is the last player. A marks its end and

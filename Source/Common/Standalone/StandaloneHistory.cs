@@ -3,10 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Multiplayer.Common;
 
-public sealed record JoinPointMeta(string Issuer, string IssuerState);
+public sealed record JoinPointMeta(string Issuer, string IssuerState, string Label = "");
 
 public enum JoinPointWrite { Kept, Staged, Failed }
 
@@ -76,7 +77,8 @@ public sealed partial class StandaloneHistory
     {
         server.CheckServerThread();
         var infos = index.Values.Where(m => !m.Staged).OrderByDescending(m => m.Seq).Select(m =>
-            new GenerationInfo(m.Id, m.Seq, m.Kind, m.CreatedUtc, m.Tick, m.Bytes, m.Issuer, m.IssuerState, m.ModsHash, ""))
+            new GenerationInfo(m.Id, m.Seq, m.Kind, m.CreatedUtc, m.Tick, m.Bytes, m.Issuer, m.IssuerState, m.ModsHash, "", m.Label,
+                KeepNamesOf(m.Id)))
             .ToList();
         var tiers = GenerationRetention.Tiers(infos, Options);
         return infos.Select(i => i with { Tiers = tiers.TryGetValue(i.Id, out var t) ? t : "" }).ToList();
@@ -96,6 +98,7 @@ public sealed partial class StandaloneHistory
         index.Clear();
         nextSeq = 1;
         usedBytes = 0;
+        keeps = GenerationKeeps.Empty;
         if (!Directory.Exists(HistoryDir)) return;
 
         usedBytes = DirectoryBytes(HistoryDir);
@@ -115,6 +118,7 @@ public sealed partial class StandaloneHistory
             index[name] = manifest;
             if (manifest.Seq >= nextSeq) nextSeq = manifest.Seq + 1;
         }
+        LoadKeeps();
     }
 
     private static GenerationManifest? ReadManifest(string dir, string name, out string reason)
@@ -213,9 +217,9 @@ public sealed partial class StandaloneHistory
             // wrote it saw its write succeed. A marker whose bytes do not decode, and the 4 byte form, name no
             // generation and keep none: a start stops over either whatever history holds (H8, or LoadInto's refusal of
             // the 4 byte form) unless a restore request replaces Saved/.
-            var all = List().Where(g => g.Id != keepId && g.Id != marked && g.Id != requested).ToList();
+            var all = List().Where(g => g.Id != keepId && g.Id != marked && g.Id != requested && !IsHeld(g.Id)).ToList();
             var otherBytes = Math.Max(0, usedBytes - all.Sum(g => g.Bytes));
-            var plan = GenerationRetention.Plan(all, set.Bytes, now, Options, otherBytes, ReadFreeBytes(), kind);
+            var plan = GenerationRetention.Plan(all, set.Bytes, now, Options, otherBytes, ReadFreeBytes(), kind, meta.Label);
             if (!plan.CanWrite) return Failed(plan.Reason);
             if (!plan.KeepNext && !allowStaged) return Failed(plan.Reason);
 
@@ -223,7 +227,7 @@ public sealed partial class StandaloneHistory
 
             var staged = !plan.KeepNext;
             var manifest = new GenerationManifest(1, id, seq, kind, staged, now.ToUniversalTime(), tick, meta.Issuer,
-                meta.IssuerState, MpVersion.Version, server.InitData?.ModsHash ?? "", request, set.Bytes, files);
+                meta.IssuerState, MpVersion.Version, server.InitData?.ModsHash ?? "", request, set.Bytes, files, meta.Label);
             var toml = new UTF8Encoding(false).GetBytes(manifest.ToToml());
 
             tmp = Path.Combine(HistoryDir, id + ".tmp");
@@ -457,6 +461,84 @@ public sealed partial class StandaloneHistory
         }
     }
 
+    // ---- Export (H3). Server thread only. ----
+
+    // The generation an export reads right now. Nothing prunes it until ReleaseExportHold, so the export thread never
+    // reads a directory that a store deletes. One entry at most: a second export is refused while it is set.
+    private readonly HashSet<string> exportHold = new(StringComparer.Ordinal);
+
+    /// <summary>Null and a plan when an export of target may start; else the refusal text. Takes the hold on the generation.</summary>
+    public string? PrepareExport(GenerationInfo target, out ExportPlan? plan)
+    {
+        plan = null;
+        server.CheckServerThread();
+        lock (exportHold)
+        {
+            if (exportHold.Count > 0) return "An export is already running.";
+        }
+        var manifest = Manifest(target.Id);
+        if (manifest == null || manifest.Staged)
+            return $"No generation \"{HistoryText.Clean(target.Id)}\". Use saves to list them.";
+
+        var live = new List<ExportFile>();
+        var leftOut = new List<string>();
+        long liveBytes = 0;
+        foreach (var (entry, file) in LiveFileNames())
+        {
+            var path = Path.Combine(DataDir, file);
+            if (!File.Exists(path)) continue;
+            var info = new FileInfo(path);
+            if (info.Length > HistoryLimits.MaxExportLiveFileBytes)
+            {
+                leftOut.Add(file);   // named in the outcome and in last.json; the export still goes on
+                continue;
+            }
+            live.Add(new ExportFile(entry, File.ReadAllBytes(path), info.LastWriteTimeUtc));
+            liveBytes += info.Length;
+        }
+
+        var need = manifest.Bytes + liveBytes;
+        var room = GenerationExport.RoomProblem(ReadFreeBytes(), need, Options.MinFreeMiB);
+        if (room != null) return room;
+
+        lock (exportHold) exportHold.Add(target.Id);
+        plan = new ExportPlan(target.Id, target.Seq, target.Tick, Path.Combine(HistoryDir, target.Id), manifest, live,
+            Path.Combine(DataDir, GenerationExport.FolderName), need, leftOut);
+        return null;
+    }
+
+    /// <summary>After the outcome: the generation may be pruned again.</summary>
+    // May run on the export thread when the queue cannot take the callback, so the set is locked.
+    public void ReleaseExportHold(string id)
+    {
+        lock (exportHold) exportHold.Remove(id);
+    }
+
+    private bool IsHeld(string id)
+    {
+        lock (exportHold) return exportHold.Contains(id);
+    }
+
+    private static readonly Regex PlannedName = new(@"^modlist-planned\.[A-Za-z0-9_-]+\z");
+
+    // (entry name in the archive, file name in the data folder). A file that does not exist is skipped by the caller.
+    private IEnumerable<(string Entry, string File)> LiveFileNames()
+    {
+        foreach (var name in new[]
+                 {
+                     "settings.toml", AccountFile.FileName, "mailbox.toml", "journal.toml", ModPin.FileName,
+                     ModPin.BuildFileName, LoginSecret.FileName,
+                 })
+            yield return ("data/" + name, name);
+
+        string[] planned;
+        try { planned = Directory.GetFiles(DataDir, "modlist-planned.*"); }
+        catch (Exception) { planned = Array.Empty<string>(); }
+        foreach (var name in planned.Select(p => Path.GetFileName(p)).Where(n => PlannedName.IsMatch(n))
+                     .OrderBy(n => n, StringComparer.Ordinal))
+            yield return ("data/" + name, name);
+    }
+
     // ---- Join points (Task 8). Server thread only. ----
 
     private sealed record PendingWrite(JoinPointMeta Meta, int Tick, string? Generation, bool Staged, string StagedReason);
@@ -474,6 +556,9 @@ public sealed partial class StandaloneHistory
     public bool HasPendingWrite => pending != null;
 
     public JoinPointReport LastReport { get; private set; } = new("", 0, "");
+
+    /// <summary>Why the last join point was stored in Saved/ and not kept as a generation; empty after a kept one.</summary>
+    public string LastStagedReason { get; private set; } = "";
 
     /// <summary>A join point written with history off drops a pending history write.</summary>
     internal void ForgetPending()
@@ -583,6 +668,7 @@ public sealed partial class StandaloneHistory
         }
         var staged = r.Outcome == JoinPointWrite.Staged;
         if (staged) stagedReasons[r.Id!] = r.Reason;
+        LastStagedReason = staged ? r.Reason : "";
         return FinishFrom(r.Id!, r.Set!.WorldFiles, r.Bytes, staged, r.Reason, r.DeleteAfter, tick, meta) with
         {
             Unfinished = unfinished,
@@ -607,7 +693,7 @@ public sealed partial class StandaloneHistory
         if (why != null) return new FinishFailure(id, why);
         var m = Manifest(id)!;
         var o = FinishFrom(id, files.Where(f => GenerationSet.IsWorldFile(f.Path)).ToList(), m.Bytes, m.Staged,
-            StagedReasonOf(id), new List<string>(), m.Tick, new JoinPointMeta(m.Issuer, m.IssuerState), finishing: true);
+            StagedReasonOf(id), new List<string>(), m.Tick, new JoinPointMeta(m.Issuer, m.IssuerState, m.Label), finishing: true);
         return o.Outcome == JoinPointWrite.Failed ? new FinishFailure(id, o.Reason) : null;
     }
 
@@ -663,7 +749,7 @@ public sealed partial class StandaloneHistory
     {
         if (ids.Count == 0) return ids;
         var requested = RequestedGeneration();
-        return requested == null ? ids : ids.Where(id => id != requested).ToList();
+        return ids.Where(id => id != requested && !IsHeld(id)).ToList();
     }
 
     // H5 and history.low_disk when free space first falls under the floor; again only after it has been above.

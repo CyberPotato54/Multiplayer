@@ -47,7 +47,7 @@ public class DlcScenariosTest
     [Test]
     public void Names_AreRegistered()
     {
-        DlcScenarios.Names.Should().HaveCount(27).And.OnlyHaveUniqueItems();
+        DlcScenarios.Names.Should().HaveCount(30).And.OnlyHaveUniqueItems();
         foreach (var name in DlcScenarios.Names)
             Scenarios.AllNames.Should().Contain(name);
     }
@@ -329,6 +329,38 @@ public class DlcScenariosTest
         DlcScenarios.ModeRefusal("dlc-ano4", LaunchMode.Windowed, LaunchMode.Batch).Should().BeNull();
     }
 
+    // R4: the four monolith gizmo rows read or click the Activate command, which vanilla's gizmo code cannot draw in a
+    // batch instance (null terrain texture), so a batch A is refused.
+    [Test]
+    public void ModeRefusal_TheGizmoRowsNeedAWindowedA()
+    {
+        foreach (var row in new[] { "dlc-guard-off", "dlc-guard-on", "dlc-mono-end", DlcScenarios.UnsafeReload })
+        {
+            DlcScenarios.ModeRefusal(row, LaunchMode.Batch, LaunchMode.Batch).Should().Contain("--mixed", row);
+            DlcScenarios.ModeRefusal(row, LaunchMode.Windowed, LaunchMode.Batch).Should().BeNull(row);
+            DlcScenarios.ModeRefusal(row, LaunchMode.Windowed, LaunchMode.Windowed).Should().BeNull(row);
+        }
+        DlcScenarios.ModeRefusal("dlc-bio1", LaunchMode.Batch, LaunchMode.Batch).Should().BeNull();
+    }
+
+    // R4: the level set to Waking logs the known 6da804d6 error after the start mark, so these rows count only the
+    // unknown errors at their end (Stirring rows, as R-MONO2, keep the counting check).
+    [Test]
+    public void TheLevelWakingRows_EndWithTheUnknownErrorCheck()
+    {
+        foreach (var name in new[] { "dlc-guard-off", "dlc-guard-on", "dlc-mono3", "dlc-mono-end" })
+            foreach (var plan in ProcessPlans(Build(name)))
+                plan.Steps.Last(s => s.Verb == "expect-no-error").Args.Should().Equal(["unknown"], $"{name} {plan.Role}");
+    }
+
+    [Test]
+    public void TheOtherPlainRows_KeepTheCountingEndCheck()
+    {
+        foreach (var name in new[] { "dlc-bio1", "dlc-mono2", "dlc-ano4" })
+            foreach (var plan in ProcessPlans(Build(name)))
+                plan.Steps.Last(s => s.Verb == "expect-no-error").Args.Should().BeEmpty($"{name} {plan.Role}");
+    }
+
     // R-MONO3: A sets level Waking, fires the pit gate and begins its collapse (PitGate.BeginCollapsing, synced and
     // debug only). The collapse lasts 25,000 to 27,500 ticks and stage 2 holds the last 3,600, so the row runs past
     // the latest collapse tick. A and B stay on their own maps.
@@ -340,22 +372,19 @@ public class DlcScenariosTest
         a.Should().ContainInOrder("devaction setanomalylevel... Waking", "devaction doincident PitGate",
             "wait-read thing-count 0:PitGate 1 emerged", "bind-thing pitgate PitGate 0 newest", "pit-collapse $pitgate");
         p.PlanB.Steps.Should().NotContain(s => s.Verb == "pit-collapse");
-        // The gate emerges 5,000 to 20,000 ticks after the incident: each role watches for it and binds it at a
-        // deadline 600 timers after the latest emergence. The bind is a timer step, so a gate that never emerges fails
-        // the bind at that timer; no step waits for the watcher's signal, which would block until the slow limit.
-        DlcScenarios.PitBindAt.Should().Be(DlcScenarios.ActAt + 300 + DlcScenarios.PitEmergeMaxTicks + 600);
+        // The gate emerges 5,000 to 20,000 ticks after the incident. Each role watches for it and binds it on the
+        // emergence signal; A's collapse follows its bind at once, inside the gate's 450-tick cooldown.
         foreach (var plan in new[] { p.PlanA, p.PlanB })
         {
             var texts = Texts(plan);
             var wait = texts.IndexOf("wait-read thing-count 0:PitGate 1 emerged");
             wait.Should().BeGreaterThan(texts.IndexOf("mark start"), plan.Role);
             texts[wait + 1].Should().Be("bind-thing pitgate PitGate 0 newest", plan.Role);
-            plan.Steps[wait + 1].Condition.Should().Be(
-                new PlanCondition(ConditionKind.TimerAtLeast, Start + DlcScenarios.PitBindAt), plan.Role);
-            plan.Steps.Should().NotContain(s => s.Condition.Kind == ConditionKind.Event && s.Condition.Name == "emerged",
-                plan.Role);
+            plan.Steps[wait + 1].Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, "emerged"), plan.Role);
             texts.IndexOf("wait-read pit-stage $pitgate 2 stage2").Should().BeGreaterThan(wait + 1, plan.Role);
         }
+        var bindIndex = Texts(p.PlanA).IndexOf("bind-thing pitgate PitGate 0 newest");
+        Texts(p.PlanA)[bindIndex + 1].Should().Be("pit-collapse $pitgate", "the collapse follows the bind at once");
         // The pass read of both roles: wait for stage 2, then read 2 again 300 timers later.
         foreach (var plan in new[] { p.PlanA, p.PlanB })
         {
@@ -371,16 +400,13 @@ public class DlcScenariosTest
         foreach (var plan in new[] { p.PlanA, p.PlanB })
             plan.Steps.Where(s => s.Verb == "view-map").Select(s => s.Args[0]).Should()
                 .OnlyContain(m => m == (plan.Role == "a" ? "0" : "1"));
-        // The bind deadline, and with it the send, stays inside PitCollapseBeginBy past the latest emergence.
-        (DlcScenarios.PitBindAt - DlcScenarios.ActAt - DlcScenarios.PitEmergeMaxTicks).Should()
-            .BeLessThan(DlcScenarios.PitCollapseBeginBy);
         Scenarios.DefaultTicks("dlc-mono3").Should().BeGreaterThan(DlcScenarios.ActAt + DlcScenarios.PitCollapseBeginBy +
             DlcScenarios.PitEmergeMaxTicks + DlcScenarios.PitCollapseMaxTicks);
     }
 
     // The v0.1.1 rig run: every hold row try failed A's end check on the known batch Verse.Text line of the join point
     // reload. The hold rows' end checks leave out the known errors (`expect-no-error unknown`), on A and on B's return
-    // plan; every other row keeps the plain check.
+    // plan; the level Waking rows (R4) end with it as well; every other row keeps the plain check.
     [Test]
     public void HoldRows_EndChecksLeaveOutTheKnownErrors()
     {
@@ -388,6 +414,7 @@ public class DlcScenariosTest
         {
             var p = Build(name);
             var hold = name is "dlc-hold2" or "dlc-hold3";
+            var checksUnknown = hold || name is "dlc-guard-off" or "dlc-guard-on" or "dlc-mono3" or "dlc-mono-end" or "dlc-trade" or "dlc-baby";
             var plans = new List<Plan> { p.PlanA };
             plans.AddRange(p.Actions.OfType<RestartInstanceAfterQuit>().Select(r => r.Plan));
             if (!hold)
@@ -398,11 +425,11 @@ public class DlcScenariosTest
             {
                 var unknown = plan.Steps.Where(s => s.Verb == "expect-no-error" && s.Args.SequenceEqual(["unknown"]));
                 // Each hold plan (A's and each return plan) ends with exactly one; no other plan has one.
-                unknown.Should().HaveCount(hold ? 1 : 0, $"{name} {plan.Role}");
+                unknown.Should().HaveCount(checksUnknown ? 1 : 0, $"{name} {plan.Role}");
                 if (!plan.Steps.Any(s => s.Verb == "expect-no-error"))
                     continue;
                 var end = plan.Steps.Last(s => s.Verb == "expect-no-error");
-                end.Args.Should().Equal(hold ? new[] { "unknown" } : Array.Empty<string>(), $"{name} {plan.Role}");
+                end.Args.Should().Equal(checksUnknown ? new[] { "unknown" } : Array.Empty<string>(), $"{name} {plan.Role}");
             }
         }
     }
@@ -615,6 +642,332 @@ public class DlcScenariosTest
         }
     }
 
+    // ---- v0.1.2, Task 8: R-BIO1's return half ----
+
+    [Test]
+    public void BioOneReturn_PlanAHasTheTripInOrder()
+    {
+        var p = Build("dlc-bio1-return");
+        var a = Texts(p.PlanA);
+
+        a.SkipWhile(t => t != "devaction forcebirthday pawn 901").Take(17).Should().Equal(
+            "devaction forcebirthday pawn 901",
+            "wait-read growth-session 901 1 grown",
+            "mark away",
+            "form-open 0",
+            "transfer-count 901 1",
+            "wait-read transfer-count 901 1 counted",
+            "expect-read transfer-count 901 1",
+            "form-instant 0",
+            "wait-read map-held 901 none gone",
+            "expect-read growth-session 901 0",
+            "expect-read caravan-of 901 *>trip",
+            "expect-read map-held 901 none",
+            "caravan-enter $trip 0",
+            "wait-read map-held 901 0 back",
+            "expect-read map-held 901 0",
+            "expect-read growth-session 901 0",
+            "expect-read caravan-of 901 none");
+        var steps = p.PlanA.Steps.ToList();
+        // The marks count from the seed's start timer (StartShift); the steps relative to the birthday do not move.
+        steps[a.IndexOf("devaction forcebirthday pawn 901")].Condition.Should()
+            .Be(new PlanCondition(ConditionKind.TimerAtLeast, Start + DlcScenarios.ActAt));
+        steps[a.IndexOf("form-instant 0")].Condition.Should()
+            .Be(new PlanCondition(ConditionKind.TimerAfter, DlcScenarios.BioReturnFormDelay));
+        steps[a.IndexOf("expect-read growth-session 901 0")].Condition.Should()
+            .Be(new PlanCondition(ConditionKind.TimerAfter, DlcScenarios.BioReturnAwayRead));
+        steps[a.IndexOf("caravan-enter $trip 0")].Condition.Should()
+            .Be(new PlanCondition(ConditionKind.TimerAfter, DlcScenarios.BioReturnEnterDelay));
+    }
+
+    // The count is a buffered synced field (sent 200 ms after the last change), so the instant form must wait behind it:
+    // a form that outran the count would form on A (local count) and fail on B.
+    [Test]
+    public void BioOneReturn_FormsOnlyAfterTheCountHadTimeToTravel_AndTheCountIsTheOnlyOne()
+    {
+        var a = Texts(Build("dlc-bio1-return").PlanA);
+
+        a.Count(t => t.StartsWith("transfer-count ")).Should().Be(1);
+        a.IndexOf("form-instant 0").Should().BeGreaterThan(a.IndexOf("transfer-count 901 1"));
+        DlcScenarios.BioReturnFormDelay.Should().BeGreaterThanOrEqualTo(600);
+    }
+
+    [Test]
+    public void BioOneReturn_PlanBWaitsForTheChildToLeaveAndReturn()
+    {
+        var p = Build("dlc-bio1-return");
+        var b = Texts(p.PlanB);
+
+        b.SkipWhile(t => t != "wait-read map-held 901 none gone").Take(7).Should().Equal(
+            "wait-read map-held 901 none gone",
+            "mark away",
+            "expect-read growth-session 901 0",
+            "wait-read map-held 901 0 back",
+            "expect-read map-held 901 0",
+            "expect-read growth-session 901 0",
+            "expect-read caravan-of 901 none");
+        // The watcher of the return is set after the child left, since the child reads the map id before it goes.
+        b.IndexOf("wait-read map-held 901 0 back").Should().BeGreaterThan(b.IndexOf("mark away"));
+        b.Should().NotContain(t => t.StartsWith("form-") || t.StartsWith("caravan-enter") || t.StartsWith("transfer-count"));
+        p.PlanB.Steps.Should().NotContain(s => s.Verb == "devaction");
+    }
+
+    [Test]
+    public void BioOneReturn_ReadsTheReturnAtAKnownTimer_BeforeTheStepsThatWaitForTheSignal()
+    {
+        var p = Build("dlc-bio1-return");
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            var steps = plan.Steps.ToList();
+            var fallback = steps.FindIndex(s => s.Verb == "expect-read" && s.Args[0] == "map-held" && s.Args[2] == "0");
+            fallback.Should().BeGreaterThan(-1, plan.Role);
+            steps[fallback].Condition.Should()
+                .Be(new PlanCondition(ConditionKind.TimerAtLeast, Start + DlcScenarios.BioReturnBackBy), plan.Role);
+            steps.Take(fallback).Should().NotContain(s => s.Condition.Kind == ConditionKind.Event && s.Condition.Name == "back", plan.Role);
+        }
+        DlcScenarios.BioReturnBackBy.Should().BeLessThan(Scenarios.DefaultTicks("dlc-bio1-return") - 120);
+    }
+
+    [Test]
+    public void BioOneReturn_NeedsDebugMode_AndKeepsTheCountingEndCheck()
+    {
+        Scenarios.NeedsDebugMode("dlc-bio1-return").Should().BeTrue();
+        Build("dlc-bio1-return").Settings.DebugMode.Should().BeTrue();
+        foreach (var plan in ProcessPlans(Build("dlc-bio1-return")))
+            plan.Steps.Last(s => s.Verb == "expect-no-error").Args.Should().BeEmpty(plan.Role);
+        // A8 of rig round 1: caravan-enter builds float menu options, which a batch A cannot, so the row is windowed-only.
+        DlcScenarios.ModeRefusal("dlc-bio1-return", LaunchMode.Batch, LaunchMode.Batch).Should().Contain("--windowed");
+        DlcScenarios.ModeRefusal("dlc-bio1-return", LaunchMode.Windowed, LaunchMode.Batch).Should().BeNull();
+    }
+
+    [Test]
+    public void BioOneReturn_FactsAreTheBio1Facts()
+    {
+        DlcScenarios.Required["dlc-bio1-return"].Should().Equal(DlcScenarios.Required["dlc-bio1"]);
+        DlcScenarios.SeedOf("dlc-bio1-return").Should().Be("dlc-two-colony");
+        DlcScenarios.MissingFact("dlc-bio1-return", new SeedFacts(
+            FactValues().Where(kv => kv.Key != "child").ToDictionary(kv => kv.Key, kv => kv.Value))).Should().Be("child");
+        Scenarios.DefaultTicks("dlc-bio1-return").Should().Be(DlcScenarios.ActAt + 9000);
+    }
+
+    // ---- v0.1.2, Task 9: R-TRADE ----
+
+    [Test]
+    public void TradeRow_PlanAWritesTheFlagThenTradesThenCancels()
+    {
+        var p = Build("dlc-trade");
+        var a = Texts(p.PlanA);
+
+        a.SkipWhile(t => t != "devaction doincident TraderCaravanArrival").Take(12).Should().Equal(
+            "devaction doincident TraderCaravanArrival",
+            "wait-read traders 0 1 arrived",
+            "bind-trader trader 0",
+            "bind-thing colonist Human 0 oldest",
+            "set-has-quest $trader 1",
+            "expect-read has-quest $trader 1",
+            "order-job $colonist TradeWithPawn $trader",
+            "expect-read trade-sessions - 1",
+            "trade-cancel",
+            "wait-read trade-sessions - 0 cancelled",
+            "expect-read has-quest $trader 0",
+            "expect-read trade-sessions - 0");
+        var steps = p.PlanA.Steps.ToList();
+        steps[a.IndexOf("trade-cancel")].Condition.Should()
+            .Be(new PlanCondition(ConditionKind.TimerAtLeast, Start + DlcScenarios.TradeCancelAt));
+        steps[a.IndexOf("bind-trader trader 0")].Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, "arrived"));
+    }
+
+    [Test]
+    public void TradeRow_PlanBWritesTheFlagToo_AndReadsItCleared()
+    {
+        var p = Build("dlc-trade");
+        var b = Texts(p.PlanB);
+
+        b.SkipWhile(t => t != "wait-read traders 0 1 arrived").Take(7).Should().Equal(
+            "wait-read traders 0 1 arrived",
+            "bind-trader trader 0",
+            "set-has-quest $trader 1",
+            "expect-read trade-sessions - 1",
+            "wait-read trade-sessions - 0 cancelled",
+            "expect-read has-quest $trader 0",
+            "expect-read trade-sessions - 0");
+        var neverOnB = new[] { "order-job", "trade-cancel", "devaction", "bind-thing" };
+        p.PlanB.Steps.Select(s => s.Verb).Should().NotContain(neverOnB);
+        // The cancelled watcher starts after the open check: set while the list is empty it would match at once.
+        b.IndexOf("wait-read trade-sessions - 0 cancelled").Should().BeGreaterThan(b.IndexOf("expect-read trade-sessions - 1"));
+    }
+
+    // The write is simulation state outside the command stream: both roles make it on the arrival signal, before the
+    // trade starts, and no step of either plan writes it anywhere else. The row takes no checkpoint (the builder refuses
+    // --checkpoints) and no savehash step, so no hash is taken between the two writes.
+    [Test]
+    public void TradeRow_TheOnlyWritesSitAfterTheArrivalSignal_AndBeforeTheJobOrder_AndNoHashIsTaken()
+    {
+        var p = Build("dlc-trade");
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            var steps = plan.Steps.ToList();
+            var writes = steps.Select((s, i) => (s, i)).Where(x => x.s.Verb == "set-has-quest").ToList();
+            writes.Should().ContainSingle(plan.Role);
+            writes.Single().s.Args.Should().Equal("$trader", "1");
+            var arrived = steps.FindIndex(s => s.Verb == "wait-read" && s.Args[0] == "traders");
+            var bind = steps.FindIndex(s => s.Verb == "bind-trader");
+            var order = steps.FindIndex(s => s.Verb == "order-job");
+            writes.Single().i.Should().BeGreaterThan(arrived).And.BeGreaterThan(bind, plan.Role);
+            if (order >= 0)
+                writes.Single().i.Should().BeLessThan(order, plan.Role);
+            steps.Take(writes.Single().i).Should().NotContain(s => s.Verb == "trade-cancel", plan.Role);
+            steps.Should().NotContain(s => s.Verb == "savehash" || s.Verb == "roundtrip" || s.Verb == "reload", plan.Role);
+        }
+        p.CheckpointTicks.Should().BeNullOrEmpty();
+        p.Actions.Should().BeEmpty("a join point would save the game between the writes");
+    }
+
+    [Test]
+    public void TradeRow_BothRolesEndWithTheUnknownErrorCheck()
+    {
+        foreach (var plan in ProcessPlans(Build("dlc-trade")))
+            plan.Steps.Last(s => s.Verb == "expect-no-error").Args.Should().Equal(["unknown"], plan.Role);
+    }
+
+    // A trade that never opens ends the row with a failed check at a known timer: the steps before the open check are
+    // timer steps, none waits for a signal that a missing trade would never raise (steps run in order).
+    [Test]
+    public void TradeRow_ChecksTheTradeIsOpenAtAKnownTimer_BeforeTheCancel_AndNoSignalWaitStandsBetween()
+    {
+        var p = Build("dlc-trade");
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            var steps = plan.Steps.ToList();
+            var open = steps.FindIndex(s => s.Verb == "expect-read" && s.Args[0] == "trade-sessions" && s.Args[2] == "1");
+            open.Should().BeGreaterThan(-1, plan.Role);
+            steps[open].Condition.Should()
+                .Be(new PlanCondition(ConditionKind.TimerAtLeast, Start + DlcScenarios.TradeOpenCheck), plan.Role);
+            var written = steps.FindIndex(s => s.Verb == "set-has-quest");
+            steps.Skip(written + 1).Take(open - written - 1).Should()
+                .NotContain(s => s.Condition.Kind == ConditionKind.Event, plan.Role);
+            var read = steps.FindIndex(s => s.Verb == "expect-read" && s.Args[0] == "has-quest" && s.Args[2] == "0");
+            steps[read].Condition.Should()
+                .Be(new PlanCondition(ConditionKind.TimerAtLeast, Start + DlcScenarios.TradeCheckBy), plan.Role);
+            steps.Skip(open).Take(read - open).Should().NotContain(s => s.Condition.Kind == ConditionKind.Event, plan.Role);
+        }
+        DlcScenarios.TradeOpenCheck.Should().BeLessThan(DlcScenarios.TradeCancelAt);
+        DlcScenarios.TradeCheckBy.Should().BeLessThan(Scenarios.DefaultTicks("dlc-trade") - 120);
+    }
+
+    [Test]
+    public void TradeRow_NeedsDebugMode_AndTheBaseFacts()
+    {
+        Scenarios.NeedsDebugMode("dlc-trade").Should().BeTrue();
+        Build("dlc-trade").Settings.DebugMode.Should().BeTrue();
+        DlcScenarios.Required["dlc-trade"].Should().Equal("aFaction", "bFaction", "aMap", "bMap");
+        DlcScenarios.SeedOf("dlc-trade").Should().Be("dlc-two-colony");
+        Scenarios.DefaultTicks("dlc-trade").Should().Be(DlcScenarios.ActAt + 9000);
+        DlcScenarios.ModeRefusal("dlc-trade", LaunchMode.Batch, LaunchMode.Batch).Should().BeNull();
+    }
+
+    // ---- v0.1.2, Task 10: BABY (D1) ----
+
+    [Test]
+    public void BabyRow_ReadsPlaceholderThenNamed_AndChecksTheNameEarlyAndNearTheDeadline()
+    {
+        var p = Build("dlc-baby");
+        var a = Texts(p.PlanA);
+
+        a.SkipWhile(t => t != "bind-thing mother Human 0 oldest").Should().Equal(
+            "bind-thing mother Human 0 oldest",
+            "devaction givebirth pawn $mother",
+            "wait-read newborns 0 1 born",
+            "expect-read newborns 0 1",
+            "bind-newborn baby 0",
+            "expect-read name-state $baby placeholder",
+            "pawn-read $baby",
+            "expect-read naming-near $baby far",
+            "expect-read name-state $baby placeholder",
+            "wait-read naming-near $baby cleared named",
+            "wait-read naming-near $baby near near",
+            "expect-read name-state $baby placeholder",
+            "expect-read name-state $baby named",
+            "pawn-read $baby",
+            "expect-no-error unknown",
+            "mark end",
+            "quit");
+        var b = Texts(p.PlanB);
+        b.SkipWhile(t => t != "wait-read newborns 0 1 born").Take(5).Should().Equal(
+            "wait-read newborns 0 1 born",
+            "expect-read newborns 0 1",
+            "bind-newborn baby 0",
+            "expect-read name-state $baby placeholder",
+            "pawn-read $baby");
+        b.Should().ContainInOrder("expect-read naming-near $baby far", "wait-read naming-near $baby near near",
+            "expect-read name-state $baby named");
+        // The early read sits at a timer that cannot reach the deadline (12 ticks a timer at most), the named read past
+        // it with room for the 250 ticks of the rare tick, and the near read is an event step of the read key.
+        (DlcScenarios.BabyEarlyRead - DlcScenarios.ActAt).Should().BeLessThan(
+            (DlcScenarios.BabyDeadlineTicks - DlcChecks.NamingNearTicks) / 12);
+        DlcScenarios.BabyNamedRead.Should().BeGreaterThan(DlcScenarios.ActAt + DlcScenarios.BabyDeadlineTicks + 250);
+        DlcScenarios.BabyNamedNameTick.Should().BeLessThan(Scenarios.DefaultTicks("dlc-baby") - 120);
+    }
+
+    // Both roles bind the one pawn that awaits a name, by the key newborns, on a signal: no timer pins the bind and
+    // no thing def decides it.
+    [Test]
+    public void BabyRow_BothRolesBindTheNewbornOnASignal_NotOnATimer()
+    {
+        var p = Build("dlc-baby");
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            var steps = plan.Steps.ToList();
+            steps.Should().NotContain(s => s.Verb == "bind-thing" && s.Args[0] == "baby", plan.Role);
+            var bind = steps.Single(s => s.Verb == "bind-newborn");
+            bind.Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, "born"), plan.Role);
+            bind.Args.Should().Equal("baby", "0");
+            steps.Should().ContainSingle(s => s.Verb == "wait-read" && s.Args[0] == "newborns" && s.Args[3] == "born", plan.Role);
+        }
+    }
+
+    // The row never answers the letter and never sets a name or a deadline: the product's own tick has to do the naming,
+    // and the only write either plan makes is the debug tool that generates the newborn, on A.
+    [Test]
+    public void BabyRow_NobodyAnswersTheLetter_AndNothingSetsANameOrADeadline()
+    {
+        var p = Build("dlc-baby");
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+        {
+            plan.Steps.Select(s => s.Verb).Should().NotContain(
+                new[] { "dialog-option", "gizmo-click", "set-has-quest", "order-job" }, plan.Role);
+            plan.Steps.Where(s => s.Verb == "devaction").Should().OnlyContain(s => s.Args[0] == "givebirth", plan.Role);
+        }
+        p.PlanB.Steps.Should().NotContain(s => s.Verb == "devaction");
+        p.PlanA.Steps.Where(s => s.Verb == "devaction").Should().ContainSingle();
+    }
+
+    [Test]
+    public void BabyRow_BothRolesReadTheNameAtTheSameTimers()
+    {
+        var p = Build("dlc-baby");
+        var a = p.PlanA.Steps.Where(s => s.Verb == "pawn-read").Select(s => s.Condition).ToList();
+        var b = p.PlanB.Steps.Where(s => s.Verb == "pawn-read").Select(s => s.Condition).ToList();
+
+        a.Should().HaveCount(2);
+        b.Should().Equal(a);
+        a.Should().OnlyContain(c => c.Kind == ConditionKind.TickEquals);
+        a[0].Number.Should().Be(Start + DlcScenarios.BabyBornNameTick);
+        a[1].Number.Should().Be(Start + DlcScenarios.BabyNamedNameTick);
+        a[1].Number.Should().BeGreaterThan(a[0].Number);
+    }
+
+    [Test]
+    public void BabyRow_EndsWithTheUnknownErrorCheck_NeedsDebugMode_AndTheBaseFacts()
+    {
+        foreach (var plan in ProcessPlans(Build("dlc-baby")))
+            plan.Steps.Last(s => s.Verb == "expect-no-error").Args.Should().Equal(["unknown"], plan.Role);
+        Scenarios.NeedsDebugMode("dlc-baby").Should().BeTrue();
+        DlcScenarios.Required["dlc-baby"].Should().Equal("aFaction", "bFaction", "aMap", "bMap");
+        DlcScenarios.SeedOf("dlc-baby").Should().Be("dlc-two-colony");
+        Scenarios.DefaultTicks("dlc-baby").Should().Be(DlcScenarios.ActAt + 66000);
+    }
+
     [Test]
     public void EveryPlan_Parses()
     {
@@ -625,4 +978,57 @@ public class DlcScenariosTest
                 PlanText.Format(PlanParser.Parse(text)).Should().Be(text, name);
             }
     }
+
+    // Rig round 1 (A4): `run dlc-quest1 --seed dlc-two-colony` was refused after 1 s, because dlc-quest1 runs on dlc-day6 and
+    // the row's command named the seed of the other DLC rows. Without --seed a DLC row now takes its own seed.
+    [Test]
+    public void DefaultSeed_IsTheSeedTheRowRunsOn()
+    {
+        DlcScenarios.DefaultSeed("dlc-quest1").Should().Be("dlc-day6");
+        DlcScenarios.DefaultSeed("dlc-ri2").Should().Be("dlc-two-colony-ri2");
+        DlcScenarios.DefaultSeed("dlc-bio1").Should().Be("dlc-two-colony");
+        DlcScenarios.DefaultSeed(DlcScenarios.Save1).Should().BeNull();
+        DlcScenarios.DefaultSeed("pair-run").Should().BeNull();
+    }
+
+    [Test]
+    public void TheSeedRefusal_SaysHowToFixTheCommand()
+    {
+        var seed = SeedNamed("dlc-two-colony");
+        DlcScenarios.Refusal("dlc-quest1", seed).Should().Contain("runs on the seed dlc-day6, not dlc-two-colony")
+            .And.Contain("leave out --seed");
+    }
+
+    [Test]
+    public void TheRunCommand_TakesTheRowsOwnSeed_WhenNoSeedIsGiven()
+    {
+        var text = File.ReadAllText(Path.Combine(DriverRulesTest.FindRepositoryRoot(), "Source", "Harness", "RunCommand.cs"));
+        text.Should().Contain("args.Option(\"seed\") ?? DlcScenarios.DefaultSeed(scenario) ?? \"plain\"");
+    }
+
+    // Rig round 1 (A8): caravan-enter builds float menu options, which a batch instance cannot (the GUI text throws), so
+    // the row refuses a batch A the way dlc-ano4 does.
+    [Test]
+    public void ModeRefusal_TheBioReturnRowNeedsAWindowedA()
+    {
+        DlcScenarios.ModeRefusal("dlc-bio1-return", LaunchMode.Batch, LaunchMode.Batch).Should().Contain("--windowed")
+            .And.Contain("OnGUI");
+        DlcScenarios.ModeRefusal("dlc-bio1-return", LaunchMode.Windowed, LaunchMode.Batch).Should().BeNull();
+        DlcScenarios.ModeRefusal("dlc-bio1-return", LaunchMode.Windowed, LaunchMode.Windowed).Should().BeNull();
+        DlcScenarios.ModeRefusal("dlc-bio1", LaunchMode.Batch, LaunchMode.Batch).Should().BeNull();
+    }
+
+    // Rig round 1 (A15): the baby died between its naming and the read 1,200 timers after the deadline. The named read now
+    // comes 300 timers after it: still past the deadline at any speed (a map plays at least one tick a timer) with room for
+    // the rare tick's 250 ticks, and nearer to the naming.
+    [Test]
+    public void TheBabyNamedRead_ComesRightAfterTheNamingTime()
+    {
+        var after = DlcScenarios.BabyNamedRead - (DlcScenarios.ActAt + DlcScenarios.BabyDeadlineTicks);
+        // 250 ticks of rare tick plus the birth's latency fit with room to spare, and the read is still far nearer the naming
+        // than the old 1,200.
+        after.Should().BeGreaterThanOrEqualTo(500).And.BeLessThanOrEqualTo(600);
+        (DlcScenarios.BabyNamedNameTick - DlcScenarios.BabyNamedRead).Should().BeLessThanOrEqualTo(300);
+    }
 }
+

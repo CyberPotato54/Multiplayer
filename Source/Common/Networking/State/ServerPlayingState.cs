@@ -127,6 +127,10 @@ namespace Multiplayer.Common
                 Server.SendMapResponse(Player, currentMapId);
         }
 
+        /// <summary>A player asks for a page. The service answers, or does nothing: a hosted game has no service.</summary>
+        [TypedPacketHandler]
+        public void HandlePageRequest(ClientPageRequestPacket packet) => Server.pages?.Answer(Player, packet.kind);
+
         public const int MaxChatMsgLength = 128;
 
         [TypedPacketHandler]
@@ -393,13 +397,22 @@ namespace Multiplayer.Common
             // Only an admin may move another player; everyone may move themself.
             if (!Player.IsAdmin && playerId != Player.id) return;
 
-            // Every faction id is 0 or more, and the player's later commands go out under it (final sweep M-3). The
-            // faction memory below checks the rest of the policy; without it (factions = "Off") any colony is open.
-            if (Server.IsStandaloneServer && factionId < 0) return;
+            // Every faction id is 0 or more, and the player's later commands go out under it (final sweep M-3). A hosted
+            // game refuses a negative id too (B2). The faction memory below checks the rest of the policy.
+            if (factionId < 0) return;
 
             var player = Server.GetPlayer(playerId);
             if (player == null) return;
             if (player.FactionId == factionId) return;
+
+            // B2: an id the server does not know is a new colony only up to FactionIdRules.MaxNewIdGap above the highest
+            // id it knows. Bootstrap has no world yet, so its ids are not judged.
+            if (Server.IsStandaloneServer && !Server.BootstrapMode &&
+                FactionIdRules.Judge(Server, player, factionId) == FactionIdVerdict.TooHigh)
+            {
+                RefuseUnknownFaction(player, factionId);
+                return;
+            }
 
             // A player's own move into a faction the server does not know is the move into a colony they have just
             // created; it opens the window for that colony's Created request. An admin's move of another player, and
@@ -415,6 +428,22 @@ namespace Multiplayer.Common
             if (newColony)
                 Server.joinPointLimiter!.NoteNewColony(player, factionId);
             Server.SendToPlaying(new ServerSetFactionPacket(playerId, factionId));
+        }
+
+        private void RefuseUnknownFaction(ServerPlayer target, int factionId)
+        {
+            Server.playerManager.LimitLog.Line($"Refused: {Player.Username} tried to move {target.Username} into " +
+                                               $"faction {factionId}, which the server does not know and which is far " +
+                                               "above the ones it knows.");
+            if (target == Player)
+            {
+                Player.SendMsg(FactionTexts.UnknownColony);
+                Player.SendPacket(new ServerSetFactionPacket(Player.id, Player.FactionId));
+            }
+            else
+            {
+                Player.SendMsg($"Unknown faction id {factionId}.");
+            }
         }
 
         private bool AllowSelfMove(FactionMemory memory, PlayerIdentity identity, int factionId)

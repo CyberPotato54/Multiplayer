@@ -135,6 +135,7 @@ public static class MpSettingsUI
         }
 
         DoSavedLogins(listing);
+        DoFrozenCopies(listing);
 
         if (VersionChecker.IsContinuousRelease || VersionChecker.IsLocalBuild)
             listing.CheckboxLabeled("MpIncludeReplayInDesync".Translate(), ref settings.includeReplayInDesync);
@@ -281,6 +282,15 @@ public static class MpSettingsUI
         // Don't allow changing the username while playing
         if (Multiplayer.Client != null && GUI.GetNameOfFocusedControl() == UsernameField)
             UI.UnfocusCurrentControl();
+    }
+
+    private static void DoFrozenCopies(Listing_Standard listing)
+    {
+        listing.Label(FrozenCopiesTexts.SectionTitle);
+        var row = listing.GetRect(30f);
+        if (Widgets.ButtonText(row, FrozenCopiesTexts.ManageButton))
+            Find.WindowStack.Add(new FrozenCopiesWindow());
+        TooltipHandler.TipRegion(row, FrozenCopiesTexts.SectionTip);
     }
 
     private static void DoSavedLogins(Listing_Standard listing)

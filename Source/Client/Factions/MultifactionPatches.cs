@@ -1,3 +1,4 @@
+using Multiplayer.Common.Social;
 using HarmonyLib;
 using KTrie;
 using Multiplayer.API;
@@ -31,7 +32,7 @@ public static class MainTabWindow_QuestsDoRowPatch
                 Rect iconRect = new Rect(rect.x + 2f, rect.y + 2f, 4f, rect.height - 4f);
                 Widgets.DrawBoxSolid(iconRect, playerFaction.Color);
                 rect.xMin += 8f;
-                TooltipHandler.TipRegion(rect, "MpQuestDesc".Translate(playerFaction.Name, playerFaction == Faction.OfPlayer ? ". (you)" : "."));
+                TooltipHandler.TipRegion(rect, "MpQuestDesc".Translate(PlayerText.Show(playerFaction.Name), playerFaction == Faction.OfPlayer ? ". (you)" : "."));
             }
             else
             {

@@ -596,6 +596,60 @@ public class ModPinTest
     }
 
     [Test]
+    public void Replace_KeepsTheNewestGenerationAsAutoPin_BeforeTheNewReferenceIsPinned()
+    {
+        server.SetInitData(ModPin.InitDataOf(Packet(seed: 1)));
+        Generations.Write(dir.Path, 1, Pinned.AddMinutes(-5), tick: 10);
+        Generations.Write(dir.Path, 2, Pinned.AddMinutes(-4), tick: 20);
+        server.history = Generations.History(server, dir.Path);
+        var dylan = AccountTestPlayers.AddPlaying(server, "dylan");
+        pin.Arm("dylan", "console");
+
+        Assert.That(pin.Replace(dylan, Packet(version: GameLine.Name + ".4700", defTypes: 3, seed: 9)), Is.True);
+
+        Assert.That(server.history.ResolveLabel("auto-pin")!.Seq, Is.EqualTo(2));
+        Assert.That(events.Events.Count(e => e.Kind == "rollback.kept"), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Replace_WithNoHistory_WorksAsBefore()
+    {
+        server.SetInitData(ModPin.InitDataOf(Packet(seed: 1)));
+        var dylan = AccountTestPlayers.AddPlaying(server, "dylan");
+        pin.Arm("dylan", "console");
+
+        Assert.That(server.history, Is.Null);
+        Assert.That(pin.Replace(dylan, Packet(seed: 9)), Is.True);
+    }
+
+    [Test]
+    public void Replace_ARefusedWrite_StillWorksWhenTheKeepFails()
+    {
+        server.SetInitData(ModPin.InitDataOf(Packet(seed: 1)));
+        Generations.Write(dir.Path, 1, Pinned.AddMinutes(-5), tick: 10);
+        server.history = Generations.History(server, dir.Path);
+        server.history.Files.FailName = "keeps.toml";
+        var dylan = AccountTestPlayers.AddPlaying(server, "dylan");
+        pin.Arm("dylan", "console");
+
+        Assert.That(pin.Replace(dylan, Packet(seed: 9)), Is.True);
+        Assert.That(server.history.ResolveLabel("auto-pin"), Is.Null);
+    }
+
+    [Test]
+    public void Replace_WhenNotPinned_KeepsNothing()
+    {
+        server.SetInitData(ModPin.InitDataOf(Packet(seed: 1)));
+        Generations.Write(dir.Path, 1, Pinned.AddMinutes(-5), tick: 10);
+        server.history = Generations.History(server, dir.Path);
+        var anna = AccountTestPlayers.AddPlaying(server, "anna");
+
+        pin.Replace(anna, Packet(seed: 9));
+
+        Assert.That(server.history.ResolveLabel("auto-pin"), Is.Null);
+    }
+
+    [Test]
     public void Replace_FailedWrite_KeepsTheOldReferenceAndTheArming()
     {
         var old = Packet(seed: 1);

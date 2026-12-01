@@ -1,6 +1,7 @@
 using HarmonyLib;
 using Multiplayer.API;
 using Multiplayer.Client.Factions;
+using Multiplayer.Client.Persistent;
 using RimWorld;
 using RimWorld.Planet;
 using System.Collections.Generic;
@@ -13,7 +14,8 @@ using Verse.AI.Group;
 
 namespace Multiplayer.Client
 {
-    public class MpTradeSession : ExposableSession, ISessionWithTransferables, ISessionWithCreationRestrictions, ITickingSession
+    public class MpTradeSession : ExposableSession, ISessionWithTransferables, ISessionWithCreationRestrictions, ITickingSession,
+        IIssuerOwnedSession
     {
         public static MpTradeSession current;
 
@@ -24,6 +26,26 @@ namespace Multiplayer.Client
         public bool giftsOnly;
 
         public Faction NegotiatorFaction => playerNegotiator?.Faction;
+
+        // v0.1.2: only the negotiator's faction acts in the trade, as the window's gates allow (TradingUI, Disable*ForOtherFactions)
+        public Faction IssuerOwner => NegotiatorFaction;
+
+        /// <summary>
+        /// v0.1.2: whether the command that opens a trade may use <paramref name="negotiator"/>. The interface offers a
+        /// trade only for the player's own pawns and caravans (the order of a pawn, the caravan's Trade and Offer gifts
+        /// commands), so the negotiator must be a pawn of the sender's faction. A null negotiator is refused with one
+        /// warning, as every refusal. Ticking is not a command, so the simulation's own trades pass the faction test.
+        /// </summary>
+        public static bool MayOpenFor(Pawn negotiator)
+        {
+            if (negotiator == null)
+            {
+                Log.Warning("Trading: refused a trade without a negotiator.");
+                return false;
+            }
+
+            return SessionIssuer.Allows(negotiator.Faction, "Trading");
+        }
 
         public string Label
         {
@@ -128,6 +150,8 @@ namespace Multiplayer.Client
         [SyncMethod]
         public void TryExecute()
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             bool executed = false;
 
             try
@@ -186,6 +210,8 @@ namespace Multiplayer.Client
         [SyncMethod]
         public void Reset()
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             deal.tradeables.ForEach(t => t.countToTransfer = 0);
             deal.uiShouldReset = UIShouldReset.Silent;
         }
@@ -193,6 +219,8 @@ namespace Multiplayer.Client
         [SyncMethod]
         public void ToggleGiftMode()
         {
+            if (!SessionIssuer.Allows(this)) return;
+
             giftMode = !giftMode;
             deal.tradeables.ForEach(t => t.countToTransfer = 0);
             deal.uiShouldReset = UIShouldReset.Silent;
@@ -492,6 +520,9 @@ namespace Multiplayer.Client
         {
             if (Multiplayer.ExecutingCmds || Multiplayer.Ticking)
             {
+                // v0.1.2: a trade opens only for a negotiator of the faction that sent the command (MayOpenFor)
+                if (!MpTradeSession.MayOpenFor(playerNegotiator)) return false;
+
                 MpTradeSession trade = MpTradeSession.TryCreate(trader, playerNegotiator, giftsOnly);
 
                 if (trade != null)

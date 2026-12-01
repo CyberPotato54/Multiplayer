@@ -33,7 +33,14 @@ namespace Multiplayer.Client
 
         /// The copies change only when a sync copies a folder, so the join window's tooltip and the Sync window share
         /// one read of them (it hashes Core and the five expansions).
-        public static void ForgetEntries() => cachedEntries = null;
+        public static void ForgetEntries()
+        {
+            cachedEntries = null;
+            InstalledChanges++;
+        }
+
+        /// How often the installed copies may have changed. A window that caches what it read of them compares it.
+        public static int InstalledChanges { get; private set; }
 
         /// One entry per mod of the server's list, with every installed copy of its package id.
         public static List<ModSyncEntry> BuildEntries(RemoteData remote)
@@ -172,6 +179,9 @@ namespace Multiplayer.Client
     public static class ModSyncOffer
     {
         private static bool shown;
+
+        /// The merged clean-join box counts as the freeze offer too, so it does not come back on a reconnect.
+        public static void MarkShown() => shown = true;
 
         /// Once per game start, and never while the server waits in bootstrap for the world upload.
         public static bool ShouldOffer(RemoteData remote, bool inBootstrap) =>

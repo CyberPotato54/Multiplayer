@@ -38,6 +38,19 @@ public static class GetModsTexts
 
     public static string CleanJoinStarted(int n) => $"Steam downloads {n} mods of the server's planned list.";
 
+    public const string MergedTitle = "Mods for this server";
+
+    public static string MergedOffer(int n) =>
+        $"The owner plans new mods for this server. {n} of them are not installed here. Steam can download them now in the background.\n\n" +
+        "Your Steam copies of the other mods can also be frozen. Steam updates mods on its own, and an update the server does not use " +
+        "yet would lock you out until the owner moves the group. Freezing copies your Steam copies into your Mods folder so they stay as " +
+        "they are. Steam copies of other mod lists in this game are replaced by the frozen copies. The game restarts and joins again.\n\n" +
+        "Download and freeze does both. Freeze only skips the download. Not now joins as it is.";
+
+    public const string MergedDownloadAndFreeze = "Download and freeze";
+    public const string MergedFreezeOnly = "Freeze only";
+    public const string MergedNotNow = "Not now";
+
     public const string RowWaiting = "waiting";
     public const string RowSubscribed = "subscribed";
     public static string RowDownloading(int? percent) => percent == null ? "downloading" : $"downloading {percent}%";

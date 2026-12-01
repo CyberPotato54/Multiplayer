@@ -272,4 +272,18 @@ public class JoinPointIssuerTest
         Assert.That(server.worldData.mapData, Is.Empty);
         Assert.That(logs, Does.Contain("Join point aborted: the issuer bob left."));
     }
+
+    [Test]
+    public void JoinPointsCompleted_CountsEachEndedJoinPoint()
+    {
+        Assert.That(server.worldData.JoinPointsCompleted, Is.EqualTo(0));
+
+        server.worldData.TryStartJoinPointCreation(true, sourcePlayer: bob);
+        server.worldData.EndJoinPointCreation();
+        Assert.That(server.worldData.JoinPointsCompleted, Is.EqualTo(1));
+
+        server.worldData.TryStartJoinPointCreation(true, sourcePlayer: bob);
+        server.worldData.AbortJoinPointCreation();
+        Assert.That(server.worldData.JoinPointsCompleted, Is.EqualTo(1));
+    }
 }

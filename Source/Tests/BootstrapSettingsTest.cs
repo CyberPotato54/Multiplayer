@@ -288,4 +288,37 @@ public class BootstrapSettingsTest
             Directory.Delete(tempDir, true);
         }
     }
+
+    [Test]
+    public void Binder_RoundTripsThePresetName()
+    {
+        var bytes = new ClientBootstrapSettingsPacket(new ServerSettings { preset = "dropin" }).Serialize().data;
+        var read = new ClientBootstrapSettingsPacket();
+        read.Bind(new PacketReader(new ByteReader(bytes)));
+
+        Assert.That(read.settings!.preset, Is.EqualTo("dropin"));
+
+        var w = new ByteWriter();
+        new ClientBootstrapSettingsPacket(new ServerSettings { preset = new string('x', 17) })
+            .Bind(new LenientPacketWriter(w));
+        Assert.Throws<ReaderException>(() =>
+            new ClientBootstrapSettingsPacket().Bind(new PacketReader(new ByteReader(w.ToArray()))));
+    }
+
+    [Test]
+    public void TryWriteSettings_WritesThePreset_AndRefusesAnUnknownOne()
+    {
+        var dir = tempDir = Directory.CreateTempSubdirectory("mp-bootstrap-").FullName;
+        var path = Path.Combine(dir, "settings.toml");
+
+        Assert.That(ServerBootstrapState.TryWriteSettings(path, new ServerSettings { preset = "dropin" }), Is.True);
+        Assert.That(SettingsFile.Read(File.ReadAllText(path)).Flat.preset, Is.EqualTo("dropin"));
+
+        var other = Path.Combine(dir, "other.toml");
+        var e = Assert.Throws<FormatException>(() =>
+            ServerBootstrapState.TryWriteSettings(other, new ServerSettings { preset = "x" }));
+        Assert.That(e!.Message, Does.Not.Contain("\"x\""));
+        Assert.That(File.Exists(other), Is.False);
+        Assert.That(File.Exists(other + ".tmp"), Is.False);
+    }
 }

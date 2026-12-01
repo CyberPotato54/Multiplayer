@@ -14,6 +14,12 @@
     <AssemblyName>Multiplayer</AssemblyName>
   </PropertyGroup>
 
+  <!-- A control build of the rig (see docs/harness.md, Presence rows): /p:HarnessControl=recall-direct defines
+       HARNESS_CONTROL_RECALL_DIRECT. Without the property nothing is defined and the control code is compiled out. -->
+  <PropertyGroup Condition="'$(HarnessControl)' != ''">
+    <DefineConstants>$(DefineConstants);HARNESS_CONTROL_$([System.String]::Copy('$(HarnessControl)').Replace('-', '_').ToUpperInvariant())</DefineConstants>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
     <Optimize>False</Optimize>
   </PropertyGroup>

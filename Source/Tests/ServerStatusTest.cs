@@ -48,6 +48,27 @@ public class ServerStatusTest
     }
 
     [Test]
+    public void Desync_ReportsTheHealState()
+    {
+        var on = Capture().Desync;
+        Assert.That(on.Heal, Is.True);
+        Assert.That(on.Healed, Is.Zero);
+
+        server.standaloneSettings = new StandaloneSettings { Desync = new DesyncSettings { Heal = false } };
+        Assert.That(Capture().Desync.Heal, Is.False);
+
+        server.standaloneSettings = new StandaloneSettings();
+        server.settings.standaloneDesyncCheck = StandaloneDesyncCheck.Off;
+        Assert.That(Capture().Desync.Heal, Is.False);
+
+        server.settings.standaloneDesyncCheck = StandaloneDesyncCheck.Log;
+        var hosted = TestServers.Hosted("host");
+        var snapshot = ServerStatus.Capture(hosted, tracker,
+            new StatusInputs("running", now, null, null, 5, null));
+        Assert.That(snapshot.Desync.Heal, Is.False);
+    }
+
+    [Test]
     public void PlayerStates_Map()
     {
         server.playerManager.OnConnected(new RecordingConnection("joiner"));

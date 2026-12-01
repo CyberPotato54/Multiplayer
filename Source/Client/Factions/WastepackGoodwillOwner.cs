@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.Common.Multifaction;
@@ -228,9 +229,25 @@ static class WastepackGoodwillSkipsPlayerSettlements
         var ofPlayer = AccessTools.PropertyGetter(typeof(Faction), nameof(Faction.OfPlayer));
 
         var compares = new List<int>();
+        var strangeOperands = 0;
         for (int i = 0; i + 1 < codes.Count; i++)
-            if (codes[i].Calls(ofPlayer) && (codes[i + 1].opcode == OpCodes.Beq || codes[i + 1].opcode == OpCodes.Beq_S))
+        {
+            if (!codes[i].Calls(ofPlayer) || codes[i + 1].opcode != OpCodes.Beq && codes[i + 1].opcode != OpCodes.Beq_S)
+                continue;
+
+            if (i == 0 || PushesNoFaction(codes[i - 1]))
+                strangeOperands++;
+            else
                 compares.Add(i);
+        }
+
+        if (strangeOperands > 0)
+        {
+            Log.Error("Multiplayer: WastepackGoodwillSkipsPlayerSettlements found a Faction.OfPlayer comparison in " +
+                      "CompDissolutionEffect_Goodwill.TryGetAffectedSettlement whose other operand is not a Faction. " +
+                      "The game changed. Wastepack goodwill can fall on another colony's settlement.");
+            return codes;
+        }
 
         if (compares.Count != Comparisons)
         {
@@ -249,6 +266,25 @@ static class WastepackGoodwillSkipsPlayerSettlements
         }
 
         return codes;
+    }
+
+    /// <summary>
+    /// Whether the instruction provably pushes something that is not a Faction: a call or callvirt that returns a type
+    /// unrelated to Faction, a field load of such a type, or a local load of such a type. Skips takes two Factions, so
+    /// the transpiler would otherwise write invalid IL. An instruction whose type cannot be read here (ldloc.0, ldarg.1)
+    /// passes, so the patch is refused only on proof.
+    /// </summary>
+    internal static bool PushesNoFaction(CodeInstruction pushed)
+    {
+        Type type = pushed.operand switch
+        {
+            MethodInfo method when pushed.opcode == OpCodes.Call || pushed.opcode == OpCodes.Callvirt => method.ReturnType,
+            FieldInfo field when pushed.opcode == OpCodes.Ldfld || pushed.opcode == OpCodes.Ldsfld => field.FieldType,
+            LocalBuilder local => local.LocalType,
+            _ => null
+        };
+
+        return type != null && !typeof(Faction).IsAssignableFrom(type) && !type.IsAssignableFrom(typeof(Faction));
     }
 
     /// <summary>
