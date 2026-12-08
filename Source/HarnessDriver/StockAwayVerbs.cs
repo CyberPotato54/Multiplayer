@@ -38,6 +38,7 @@ namespace Multiplayer.Harness.Driver
             if (accepted.Count == 0)
                 throw new InvalidOperationException("no cell of " + args[1] + " accepts a stockpile");
             cell = accepted[0];
+            Mp.RequireInterface("stockpile designation");
             designator.DesignateMultiCell(accepted);
         }
 
@@ -122,6 +123,7 @@ namespace Multiplayer.Harness.Driver
                     throw new InvalidOperationException("cannot deconstruct " + def.defName + " " +
                                                         targets[i].thingIDNumber.ToString(CultureInfo.InvariantCulture) +
                                                         ": " + report.Reason);
+                Mp.RequireInterface("deconstruct designation");
                 designator.DesignateThing(targets[i]);
             }
         }

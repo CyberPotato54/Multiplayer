@@ -20,6 +20,10 @@ namespace Multiplayer.Client.AsyncTime;
 public class AsyncWorldTimeComp : IExposable, ITickable
 {
     public static bool tickingWorld;
+
+    // True only while the world's TickManager.DoSingleTick runs inside Tick: the game has counted the tick (TicksGame) and
+    // worldTicks has not yet, so the clock the world's code reads there is worldTicks + 1 (ClockStamps.WorldClock).
+    public static bool inWorldDoSingleTick;
     private TimeSpeed timeSpeedInt;
 
     public float TimeToTickThrough { get; set; }
@@ -65,6 +69,9 @@ public class AsyncWorldTimeComp : IExposable, ITickable
 
     public int CurrentPlayerCount { get; private set; }
     public int VTR => CurrentPlayerCount > 0 ? VTRSync.MinimumVtr : VTRSync.MaximumVtr;
+
+    // Only ViewerCountCarry, after an in-process reload, puts a count back.
+    public void RestorePlayerCount(int count) => CurrentPlayerCount = count;
 
     public int TickableId => -1;
 
@@ -114,7 +121,9 @@ public class AsyncWorldTimeComp : IExposable, ITickable
 
         try
         {
+            inWorldDoSingleTick = true;
             Find.TickManager.DoSingleTick();
+            inWorldDoSingleTick = false;
             worldTicks++;
             Multiplayer.WorldComp.TickWorldSessions();
 
@@ -143,6 +152,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         {
             AsyncTimeComp.RestoreRandStack(randDepth + 1, this);
             PostContext();
+            inWorldDoSingleTick = false;
             tickingWorld = false;
 
             Multiplayer.game.sync.TryAddWorldRandomState(randState);
@@ -199,6 +209,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         // The command's own faction id for the session owner checks (SessionIssuer). The previous value is taken here and
         // the id is entered as the first statement of the try, so the finally puts it back even if the setup throws
         var previousIssuer = SessionIssuer.executingFactionId;
+        var previousIssuerPlayer = SessionIssuer.executingPlayerId;
 
         int randDepth = Rand.stateStack.Count;
         PreContext();
@@ -213,6 +224,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         try
         {
             SessionIssuer.EnterCommand(cmd.factionId);
+            SessionIssuer.EnterPlayer(cmd.playerId);
             if (cmdType == CommandType.Sync)
             {
                 var handler = SyncUtil.HandleCmd(data);
@@ -265,26 +277,14 @@ public class AsyncWorldTimeComp : IExposable, ITickable
                 Persistent.GravshipTravelUtils.OnUnsafeActionsSet(wasAllowed, Multiplayer.GameComp.unsafeActionsAllowed);
             }
 
-            if (cmdType == CommandType.PlayerCount)
+            if (cmdType == CommandType.Sitters)
             {
-                int previousMapId = data.ReadInt32();
-                int newMapId = data.ReadInt32();
-                int mapCount = Find.Maps.Count;
-
-                var prev = -1;
-                if (previousMapId >= 0)
-                    prev = Find.Maps.FirstOrDefault(x => x.uniqueID == previousMapId)?.AsyncTime()?.DecreasePlayerCount() ?? -1;
-                else if (previousMapId == VTRSync.WorldMapId)
-                    prev = Multiplayer.AsyncWorldTime.CurrentPlayerCount -= 1;
-
-                var curr = -1;
-                if (newMapId >= 0)
-                    curr = Find.Maps.FirstOrDefault(x => x.uniqueID == newMapId)?.AsyncTime()?.IncreasePlayerCount() ?? -1;
-                else if (newMapId == VTRSync.WorldMapId)
-                    curr = Multiplayer.AsyncWorldTime.CurrentPlayerCount += 1;
-
-                MpLog.Debug($"[{worldTicks}|{Multiplayer.session.remoteTickUntil}] Player count change: previousMapId={previousMapId} ({prev}), newMapId={newMapId} ({curr}), mapCount={mapCount}");
+                // The server's whole table of sitting players, written at this point of the command order on every client
+                SitterGuard.Apply(cmd);
             }
+
+            if (cmdType == CommandType.PlayerCount)
+                ApplyPlayerCount(data);
         }
         catch (Exception e)
         {
@@ -304,12 +304,40 @@ public class AsyncWorldTimeComp : IExposable, ITickable
             TickPatch.currentExecutingCmdIssuedBySelf = false;
             TickPatch.currentExecutingCmdType = null;
             SessionIssuer.LeaveCommand(previousIssuer);
+            SessionIssuer.LeavePlayer(previousIssuerPlayer);
 
-            Multiplayer.game.sync.TryAddCommandRandomState(randState);
+            // Not for a PlayerCount command, see ViewerBaseline.RecordsCommandRandomState
+            if (ViewerBaseline.RecordsCommandRandomState(cmdType))
+                Multiplayer.game.sync.TryAddCommandRandomState(randState);
 
             if (cmdType != CommandType.GlobalTimeSpeed)
                 Multiplayer.ReaderLog.AddCurrentNode(data);
         }
+    }
+
+    /// <summary>
+    /// A player's move from one map to another: the previous map loses a viewer (not below 0), the new one gains one. The
+    /// ids are the server's record (see ViewerBaseline). Draws no random numbers and touches no sync window.
+    /// </summary>
+    private static void ApplyPlayerCount(ByteReader data)
+    {
+        int previousMapId = data.ReadInt32();
+        int newMapId = data.ReadInt32();
+        int mapCount = Find.Maps.Count;
+
+        var prev = -1;
+        if (previousMapId >= 0)
+            prev = Find.Maps.FirstOrDefault(x => x.uniqueID == previousMapId)?.AsyncTime()?.DecreasePlayerCount() ?? -1;
+        else if (previousMapId == VTRSync.WorldMapId)
+            prev = Multiplayer.AsyncWorldTime.CurrentPlayerCount = Math.Max(0, Multiplayer.AsyncWorldTime.CurrentPlayerCount - 1);
+
+        var curr = -1;
+        if (newMapId >= 0)
+            curr = Find.Maps.FirstOrDefault(x => x.uniqueID == newMapId)?.AsyncTime()?.IncreasePlayerCount() ?? -1;
+        else if (newMapId == VTRSync.WorldMapId)
+            curr = Multiplayer.AsyncWorldTime.CurrentPlayerCount += 1;
+
+        MpLog.Debug($"Player count change: previousMapId={previousMapId} ({prev}), newMapId={newMapId} ({curr}), mapCount={mapCount}");
     }
 
     private static void CreateJoinPointAndUpload(bool issuedBySelf)

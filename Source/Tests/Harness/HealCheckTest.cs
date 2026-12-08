@@ -63,13 +63,15 @@ public class HealCheckTest
 
     internal static string GoodStatus() => "{\"desync\":{\"mode\":\"Log\",\"heal\":true,\"healed\":1}}";
 
-    /// A poll as the product writes it after a heal: the diverged flag of B stays set at the fault tick (SyncStatsBook never
-    /// clears it); the evidence of health is B's segment opened after the join point. healthy false has no such segment.
-    internal static SyncStatsPoll Poll(bool healthy = true) =>
+    /// A poll as the v0.1.3 server writes it after a heal: B's segment opened after the join point has compared a window and
+    /// the stats book has cleared B's diverged flag (`diverged=false`), keeping the tick of the last divergence as `at`.
+    /// healthy false has no such segment. cleared false is the 0.1.2 book, which never clears the flag (the control input of
+    /// the R-HEAL1 check that reads the cleared flag).
+    internal static SyncStatsPoll Poll(bool healthy = true, bool cleared = true) =>
         Recordings.Poll(1, 9000, Block(8970, 1,
             healthy
                 ? [Seg(60, 3030, 100, 99, "forget"), Seg(4000, 8970, 160, 159, "open")]
-                : [Seg(60, 3030, 100, 99, "forget")], true, T));
+                : [Seg(60, 3030, 100, 99, "forget")], !cleared, T));
 
     internal static HealFacts Facts(List<string>? lines = null, List<HarnessEvent>? a = null, List<HarnessEvent>? b = null,
         string? digestA = null, string? digestB = null, SyncStatsPoll? poll = null, string? status = "good") =>
@@ -248,6 +250,49 @@ public class HealCheckTest
     public void NoSegmentOfBAfterTheJoinPointInTheLastPoll()
     {
         One(HealCheck.Judge(Facts(poll: Poll(healthy: false))), "holds no segment of HarnessB that compared a window");
+    }
+
+    // The control: the 0.1.2 server never clears the flag, so the last poll still says `diverged=true at=<fault tick>` after a
+    // heal that worked. The check reads RED on that server by design (the operator runs the row once against it).
+    [Test]
+    public void TheStickyFlagOfA012Server_FailsTheCheck_EvenWithTheSegmentOfAHealthyHeal()
+    {
+        var r = HealCheck.Judge(Facts(poll: Poll(cleared: false)));
+
+        One(r, "the last syncstats poll still shows HarnessB diverged after the heal");
+    }
+
+    [Test]
+    public void TheClearedFlag_WithTheSegment_IsWhatAHealthyHealLooksLike()
+    {
+        var poll = Poll();
+
+        poll.Players.Single(p => p.Player == "HarnessB").Diverged.Should().BeFalse();
+        poll.Players.Single(p => p.Player == "HarnessB").At.Should().Be(T, "the book keeps the tick of the last divergence");
+        HealCheck.Judge(Facts(poll: poll)).Violations.Should().BeEmpty();
+    }
+
+    // The flag clears and the segment is missing: both conditions are needed (a flag that cleared with no compared window after
+    // the join point is no evidence that B was compared again).
+    [Test]
+    public void ACleanFlag_WithNoSegmentAfterTheJoinPoint_Fails_AndBothViolationsAreNamedWhenBothHold()
+    {
+        One(HealCheck.Judge(Facts(poll: Poll(healthy: false, cleared: true))), "holds no segment of HarnessB");
+        var both = HealCheck.Judge(Facts(poll: Poll(healthy: false, cleared: false)));
+        both.Violations.Should().Contain(x => x.Contains("holds no segment of HarnessB"))
+            .And.Contain(x => x.Contains("still shows HarnessB diverged"));
+    }
+
+    [Test]
+    public void ARunWithNoPollForB_FailsInsteadOfPassing()
+    {
+        var facts = Facts() with
+        {
+            Polls = [Recordings.Poll(1, 9000, Block(8970, 1, [Seg(60, 3030, 100, 99, "forget"), Seg(4000, 8970, 160, 159, "open")])
+                .Replace("player=HarnessB reference=false", "player=HarnessC reference=false"))]
+        };
+
+        HealCheck.Judge(facts).Violations.Should().Contain(x => x.Contains("holds no player line for HarnessB"));
     }
 
     [TestCase("tick 3899", false)]

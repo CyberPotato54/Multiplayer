@@ -1,3 +1,5 @@
+using Multiplayer.Common.Multifaction;
+
 namespace Multiplayer.Common.Networking.Packet;
 
 [PacketDefinition(Packets.Server_Bootstrap)]
@@ -48,7 +50,8 @@ public record struct ServerBootstrapPacket(bool bootstrap, bool settingsMissing 
 
     // The rules and the refusal follow the three flags as one optional block. A server of an older build ends the
     // packet after the flags, and the reader then leaves the rules null. ByteReader.ReadEnum does not check the range,
-    // so the time control travels as a byte and a value outside the enum reads as no rules.
+    // so the time control and the colony difficulty mode (protocol 5712, one byte after the time control) travel as bytes
+    // and a value outside the enum reads as no rules.
     private void BindRules(PacketBuffer buf)
     {
         if (buf.isWriting)
@@ -58,11 +61,13 @@ public record struct ServerBootstrapPacket(bool bootstrap, bool settingsMissing 
             var asyncTime = sent.AsyncTime;
             var multifaction = sent.Multifaction;
             var timeControl = (byte)sent.TimeControl;
+            var colonyDifficulty = (byte)sent.ColonyDifficulty;
             var text = CutToBytes(refusal ?? "", MaxRefusalLength);
 
             buf.Bind(ref asyncTime);
             buf.Bind(ref multifaction);
             buf.Bind(ref timeControl);
+            buf.Bind(ref colonyDifficulty);
             buf.Bind(ref text, MaxRefusalLength);
         }
         else
@@ -72,16 +77,20 @@ public record struct ServerBootstrapPacket(bool bootstrap, bool settingsMissing 
             if (!buf.DataRemaining) return;
 
             bool asyncTime = false, multifaction = false;
-            byte timeControl = 0;
+            byte timeControl = 0, colonyDifficulty = 0;
             var text = "";
 
             buf.Bind(ref asyncTime);
             buf.Bind(ref multifaction);
             buf.Bind(ref timeControl);
+            buf.Bind(ref colonyDifficulty);
             buf.Bind(ref text, MaxRefusalLength);
 
             if (timeControl > (byte)TimeControl.HostOnly) return;
-            rules = new BootstrapWorldRules(asyncTime, multifaction, (TimeControl)timeControl);
+            // The mode is advisory (never compared), so a value this build does not know reads as the default and the rest of
+            // the rules stay.
+            var mode = ColonyDifficultyModes.FromByte(colonyDifficulty) ?? ColonyDifficultyPolicy.DefaultMode;
+            rules = new BootstrapWorldRules(asyncTime, multifaction, (TimeControl)timeControl, mode);
             refusal = text ?? "";
         }
     }

@@ -16,6 +16,8 @@ public static class Prepatches
     [FreePatch]
     static void DontSetResolution(ModuleDefinition module)
     {
+        if (!LineGuard.RunsHere()) return;
+
         if (MpVersion.IsDebug)
         {
             var resolutionUtilityType = module.ImportReference(typeof(ResolutionUtility)).Resolve();
@@ -29,6 +31,8 @@ public static class Prepatches
     [FreePatch]
     static void ApplySyncPrepatches(ModuleDefinition module)
     {
+        if (!LineGuard.RunsHere()) return;
+
         SyncRituals.ApplyPrepatches(module);
     }
 

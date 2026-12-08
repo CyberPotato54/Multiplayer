@@ -4,11 +4,12 @@ using System.Linq;
 namespace Multiplayer.Harness.Shared;
 
 /// <summary>Where a devaction acts: the PC's viewed map (or the map named by map), a cell of it, the cell of a pawn, or
-/// the world (no map).</summary>
-public enum DevActionScope { ViewedMap, Cell, Pawn, World }
+/// the world (no map), or the debug window's own click on the node (Click: the node's Enter, so the mod's own
+/// MpDebugAction chooses the command's map from the sender's view).</summary>
+public enum DevActionScope { ViewedMap, Cell, Pawn, World, Click }
 
 /// <summary>The arguments of devaction &lt;label&gt; [child ...] [at &lt;x&gt;,&lt;z&gt; | pawn &lt;id&gt;] [map &lt;id&gt; |
-/// world] (A234 L7). Label is the normalized top label (lower case, no spaces, may end in "..."); Children are the
+/// world | ui] (A234 L7). Label is the normalized top label (lower case, no spaces, may end in "..."); Children are the
 /// child tokens, matched by DebugLabels.ChildMatches; Map is the map id or $name, null for the viewed map; X and Z are
 /// the cell of at; Pawn is the thing id or $name of pawn.</summary>
 public sealed record DevActionArgs(string Label, IReadOnlyList<string> Children, DevActionScope Scope, string? Map,
@@ -17,7 +18,7 @@ public sealed record DevActionArgs(string Label, IReadOnlyList<string> Children,
     private const string Verb = "devaction";
 
     /// <summary>The reserved words. Each may appear once, after the children.</summary>
-    public static readonly IReadOnlyList<string> Keywords = ["at", "pawn", "map", "world"];
+    public static readonly IReadOnlyList<string> Keywords = ["at", "pawn", "map", "world", "ui"];
 
     /// <summary>The parsed arguments of a step whose $names the runner has filled; throws ArgumentException with the
     /// one-line reason.</summary>
@@ -59,7 +60,7 @@ public sealed record DevActionArgs(string Label, IReadOnlyList<string> Children,
         while (i < args.Count && !Keywords.Contains(args[i]))
             children.Add(args[i++]);
 
-        bool at = false, pawnSeen = false, mapSeen = false, world = false;
+        bool at = false, pawnSeen = false, mapSeen = false, world = false, ui = false;
         int x = 0, z = 0;
         string? map = null, pawn = null;
         while (i < args.Count)
@@ -104,8 +105,14 @@ public sealed record DevActionArgs(string Label, IReadOnlyList<string> Children,
                     world = true;
                     i++;
                     break;
+                case "ui":
+                    if (ui)
+                        return Refuse("ui appears twice", out reason);
+                    ui = true;
+                    i++;
+                    break;
                 default:
-                    return Refuse($"only at, pawn, map and world may follow the children, got '{word}'", out reason);
+                    return Refuse($"only at, pawn, map, world and ui may follow the children, got '{word}'", out reason);
             }
         }
 
@@ -114,7 +121,11 @@ public sealed record DevActionArgs(string Label, IReadOnlyList<string> Children,
         if (world && (at || pawnSeen || mapSeen))
             return Refuse("world excludes at, pawn and map", out reason);
 
+        if (ui && (at || pawnSeen || mapSeen || world))
+            return Refuse("ui excludes at, pawn, map and world", out reason);
+
         var scope = world ? DevActionScope.World
+            : ui ? DevActionScope.Click
             : pawnSeen ? DevActionScope.Pawn
             : at ? DevActionScope.Cell
             : DevActionScope.ViewedMap;
@@ -130,6 +141,9 @@ public sealed record DevActionArgs(string Label, IReadOnlyList<string> Children,
     private static bool TryCell(string text, bool names, out int x, out int z)
     {
         x = z = 0;
+        // A $name stands for a whole cell as well (a `*>name` read of thing-cell keeps one as x,z): the runner substitutes it first.
+        if (names && IsName(text) && text.IndexOf(',') < 0)
+            return true;
         var parts = text.Split(',');
         if (parts.Length != 2)
             return false;

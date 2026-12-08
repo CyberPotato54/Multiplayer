@@ -118,6 +118,35 @@ public class HeldMapsTest
         Assert.That(Call("Logged"), Is.EqualTo(2));
     }
 
+    [Test]
+    public void SkipsWorldIncident_AHeldCaravanInTheWorldTick_IsDropped_AndLogsOncePerCaravanAndDef()
+    {
+        Call("HoldCaravan", 0);
+        var caravan = Call("NewCaravan", 0);
+
+        Assert.That(Skips("RaidEnemy", caravan), Is.False, "not in the world tick");
+
+        Call("SetTickingWorld", true);
+        Assert.That(Skips("RaidEnemy", caravan), Is.True);
+        Assert.That(Skips("RaidEnemy", caravan), Is.True);
+        Assert.That(Call("Logged"), Is.EqualTo(1));
+        Assert.That(Skips("ShipChunkDrop", caravan), Is.True);
+        Assert.That(Call("Logged"), Is.EqualTo(2));
+    }
+
+    [Test]
+    public void SkipsWorldIncident_ACaravanThatIsNotHeld_IsLeftAlone_AndItsKeyDoesNotMeetAMapKey()
+    {
+        Call("Hold", 0);
+        Call("HoldCaravan", 1);
+        Call("SetTickingWorld", true);
+
+        Assert.That(Skips("RaidEnemy", Call("NewCaravan", 0)), Is.False);
+        Assert.That(Skips("RaidEnemy", Call("NewMap", 0)), Is.True);
+        Assert.That(Skips("RaidEnemy", Call("NewCaravan", 1)), Is.True);
+        Assert.That(Call("Logged"), Is.EqualTo(2), "map 0 and caravan 1 are two keys");
+    }
+
     // ---- HELD-b wiring: the map pickers (design 6.2 rule 2) ----
 
     private const string PickersFile = "Factions/HeldMapQuestPatches.cs";
@@ -243,6 +272,21 @@ public class HeldMapsTest
             public class Map : RimWorld.IIncidentTarget { public int uniqueID; }
         }
 
+        namespace RimWorld.Planet
+        {
+            public class Caravan : RimWorld.IIncidentTarget { public int ID; }
+        }
+
+        namespace Multiplayer.Client.Factions
+        {
+            // The hold of a caravan is tested with HeldCaravanRule; here only that SkipsWorldIncident asks it.
+            public static class HeldCaravans
+            {
+                public static HashSet<int> held = new HashSet<int>();
+                public static bool IsHeld(RimWorld.Planet.Caravan c) => held.Contains(c.ID);
+            }
+        }
+
         namespace Multiplayer.Client
         {
             public static class Multiplayer
@@ -308,6 +352,7 @@ public class HeldMapsTest
                         worldComp = new MultiplayerWorldComp(),
                     };
                     AsyncWorldTimeComp.tickingWorld = false;
+                    global::Multiplayer.Client.Factions.HeldCaravans.held.Clear();
                     MpLog.lines.Clear();
                 }
 
@@ -324,6 +369,8 @@ public class HeldMapsTest
                 public static void Hold(int mapId) =>
                     global::Multiplayer.Client.Multiplayer.game.worldComp.visitLinks.State.HeldMaps.Add(mapId);
 
+                public static void HoldCaravan(int id) => global::Multiplayer.Client.Factions.HeldCaravans.held.Add(id);
+                public static RimWorld.Planet.Caravan NewCaravan(int id) => new RimWorld.Planet.Caravan { ID = id };
                 public static Verse.Map NewMap(int id) => new Verse.Map { uniqueID = id };
                 public static WorldTarget NewWorldTarget() => new WorldTarget();
                 public static RimWorld.IncidentDef NewDef(string name) => new RimWorld.IncidentDef { defName = name };

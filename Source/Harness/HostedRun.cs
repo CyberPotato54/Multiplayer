@@ -322,7 +322,8 @@ public static class HostedRun
                 // B connects to A's server: the address is the rig's only knowledge of it (G64).
                 role.Spec = new InstanceSpec(role.Name, dataDir, role.Username,
                     role.Name == "b" ? $"127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}" : null,
-                    Path.Combine(harnessDir, "plan.txt"), role.Mode);
+                    Path.Combine(harnessDir, "plan.txt"), role.Mode,
+                    PhaseScale.ArgFor(ctx.Config.PhaseScale) is { } scaleArg ? [scaleArg] : null);
             }
 
             File.Copy(layout.SeedZip(r.Seed), Path.Combine(RunLayout.InstanceDir(runDir, "a"), InputFile), true);

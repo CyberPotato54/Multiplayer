@@ -135,6 +135,34 @@ public class SecondColonyTest
         f.Out.ToString().Should().Contain("console joinpoint after b's colony");
     }
 
+    // A row that rejoins B from a join point sent by ConsoleAfterEvent (dlc-mono1) needs the rig to log `sent` for it, as it
+    // does for ConsoleAt; without it JoinOrderCheck.Done never holds and the `joinpoint-done` signal is never raised.
+    [Test]
+    public void ConsoleAfterEvent_OfAJoinPoint_CountsAsSentForTheJoinPointDoneSignal()
+    {
+        f.EditPlan = p => p with { JoinPointBeforeRejoin = true };
+        var emitted = default(DateTime);
+        f.Block = Recordings.Block(8970, 1, [Recordings.Seg(60, 8970, 298, 297, "open")]);
+        f.When(() => f.BothPlay, () =>
+        {
+            f.ServerClock = 9000;
+            f.Write("b", "colony faction=17 map=1 tile=345 timer=1500");
+        });
+        f.When(() => f.Server != null && f.Server.Stdin.Contains("joinpoint"), () =>
+        {
+            emitted = f.Clock.UtcNow;
+            f.Server!.Emit("Join point started at tick 9000 by HarnessA.", false);
+            f.Server!.Emit("Join point completed at tick 9000", false);
+        });
+        f.When(() => emitted != default && f.Clock.UtcNow - emitted >= TimeSpan.FromSeconds(2), BothMarkEnd);
+        f.QuitsOnEnd("a");
+        f.QuitsOnEnd("b");
+
+        RunSecondColony();
+
+        f.Out.ToString().Should().Contain("console joinpoint after b's colony").And.Contain("join point done signal");
+    }
+
     [Test]
     public void ConsoleAfterEvent_SendsTheSecondJoinPointAfter45Seconds()
     {

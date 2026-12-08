@@ -142,6 +142,10 @@ namespace Multiplayer.Common
         public LoginSecret? loginSecret;   // set by IdentityModule.AfterLoad
         public ScramVerifier? serverVerifier;   // the server password as a verifier; set by IdentityModule.AfterLoad and every reload
         public FactionMemory? factionMemory;
+
+        /// <summary>Factions for which a join point list that contradicts the server's records was logged in this run.</summary>
+        public readonly System.Collections.Generic.HashSet<int> listContradictionLogged = new();
+        public SitterService? sitters;   // set only by LagModule on a standalone server; null on a hosted game and before the lag module
         public ServerTimings? timings;   // set only by OpsModule.AfterLoad; null on a hosted game
 
         private int offThreadCalls;

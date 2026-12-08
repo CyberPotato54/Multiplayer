@@ -2,6 +2,8 @@ using RimWorld;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Multiplayer.Client.Guardrails;
+using Multiplayer.Common;
 using UnityEngine;
 using Verse;
 using Verse.Sound;
@@ -18,10 +20,14 @@ namespace Multiplayer.Client.Factions
 
         public Action<Scenario> onScenChosen;
 
-        private static readonly Dictionary<string, string> warnScenList = new Dictionary<string, string>
+        // The kind of a listed scenario (ODY-10): keyed on its ScenarioDef, which the translated name is not.
+        private static ScenarioKind KindOf(Scenario scen, out string defName)
         {
-           { "The Anomaly", "Only the starting colony will have the monolith. It will be located on the starting colony’s tile, so keep that in mind if you plan to play this scenario." },
-        };
+            var def = DefDatabase<ScenarioDef>.AllDefsListForReading.Find(d => d.scenario == scen);
+            defName = def?.defName;
+            return ScenarioGuard.Kind(defName, UnsafeActions.Allowed);
+        }
+
         public override string PageTitle
         {
             get
@@ -40,9 +46,10 @@ namespace Multiplayer.Client.Factions
 
         private void EnsureValidSelection()
         {
-            if (curScen == null || !ScenarioLister.ScenarioIsListedAnywhere(curScen))
+            if (curScen == null || !ScenarioLister.ScenarioIsListedAnywhere(curScen) || KindOf(curScen, out _) == ScenarioKind.Blocked)
             {
-                curScen = ScenarioLister.ScenariosInCategory(ScenarioCategory.FromDef).FirstOrDefault<Scenario>();
+                curScen = ScenarioLister.ScenariosInCategory(ScenarioCategory.FromDef)
+                    .FirstOrDefault<Scenario>(s => KindOf(s, out _) != ScenarioKind.Blocked);
             }
         }
 
@@ -94,8 +101,9 @@ namespace Multiplayer.Client.Factions
         private void DoScenarioListEntry(Rect rect, Scenario scen)
         {
             bool flag = curScen == scen;
-            bool warn = warnScenList.ContainsKey(scen.name);
-            DrawOptionBackgroundReplacement(rect, flag, warn, warn? warnScenList[scen.name]: null);   
+            var kind = KindOf(scen, out var defName);
+            bool warn = kind != ScenarioKind.None;
+            DrawOptionBackgroundReplacement(rect, flag, warn, ScenarioTexts.TooltipOf(defName, kind));
             MouseoverSounds.DoRegion(rect);
             Rect rect2 = rect.ContractedBy(4f);
             Text.Font = GameFont.Small;
@@ -114,7 +122,7 @@ namespace Multiplayer.Client.Factions
             if (scen.enabled)
             {
                 WidgetRow widgetRow = new WidgetRow(rect.xMax, rect.y, UIDirection.LeftThenDown, 99999f, 4f);
-                if (!flag && Widgets.ButtonInvisible(rect, true))
+                if (!flag && Widgets.ButtonInvisible(rect, true) && kind != ScenarioKind.Blocked)
                 {
                     curScen = scen;
                     SoundDefOf.Click.PlayOneShotOnCamera(null);
@@ -152,7 +160,7 @@ namespace Multiplayer.Client.Factions
             {
                 return false;
             }
-            if (curScen == null)
+            if (curScen == null || KindOf(curScen, out _) == ScenarioKind.Blocked)
             {
                 return false;
             }

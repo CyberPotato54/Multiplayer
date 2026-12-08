@@ -76,6 +76,19 @@ public class DevActionArgsTest
         act.Should().Throw<ArgumentException>().WithMessage("devaction: at needs x,z, got '$aLandX,$aLandZ'");
     }
 
+    [Test]
+    public void At_TakesAWholeCellName_ThatAKeptThingCellReadBinds()
+    {
+        DevActionArgs.Check("destroy at $deathCell".Split(' ')).Should().BeNull();
+        DevActionArgs.Check("destroy at $a,$b".Split(' ')).Should().BeNull();
+        DevActionArgs.Check("destroy at $".Split(' ')).Should().Be("devaction: at needs x,z, got '$'");
+        DevActionArgs.Check("destroy at $a,1,2".Split(' ')).Should().Be("devaction: at needs x,z, got '$a,1,2'");
+        // After the substitution of the runner the cell is two numbers, which the run-time parse takes.
+        Parse("destroy at 10,20").Scope.Should().Be(DevActionScope.Cell);
+        var act = () => Parse("destroy at $deathCell");
+        act.Should().Throw<ArgumentException>().WithMessage("devaction: at needs x,z, got '$deathCell'");
+    }
+
     // Task 3: only a pawn tool pins its pawn with Toggle Movement first; an action or a map tool runs at its cell.
     [TestCase("ToolMapForPawns", true)]
     [TestCase("ToolMap", false)]
@@ -87,9 +100,9 @@ public class DevActionArgsTest
 
     // Task 2: a token after the scope keywords is no child and no keyword, so the step is refused before it can send a
     // node the plan did not name.
-    [TestCase("x map 0 extra", "devaction: only at, pawn, map and world may follow the children, got 'extra'")]
-    [TestCase("x world extra", "devaction: only at, pawn, map and world may follow the children, got 'extra'")]
-    [TestCase("x at 1,2 SeasonalFlooding", "devaction: only at, pawn, map and world may follow the children, got 'SeasonalFlooding'")]
+    [TestCase("x map 0 extra", "devaction: only at, pawn, map, world and ui may follow the children, got 'extra'")]
+    [TestCase("x world extra", "devaction: only at, pawn, map, world and ui may follow the children, got 'extra'")]
+    [TestCase("x at 1,2 SeasonalFlooding", "devaction: only at, pawn, map, world and ui may follow the children, got 'SeasonalFlooding'")]
     public void DevAction_RefusesUnknownScope(string args, string reason)
     {
         DevActionArgs.Check(args.Split(' ')).Should().Be(reason);

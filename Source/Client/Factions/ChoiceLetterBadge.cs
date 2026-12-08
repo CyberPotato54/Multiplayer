@@ -15,11 +15,11 @@ namespace Multiplayer.Client.Factions;
 /// in its tooltip. It reads this PC's letter stack, which holds only this colony's letters. It sends no command, writes no
 /// saved state and draws no random number. A thrown draw is logged once.
 /// <para>
-/// The time left must equal the hours the letter's own label shows. The label is drawn by LetterStack.LettersOnGUI, under
-/// the clock of the view: the map's clock in the map view (the fork sets it around MapInterfaceOnGUI_BeforeMainTabs, which
-/// draws the global controls and the letters) and the world's clock in the world view. The rows are therefore taken in a
-/// postfix of LettersOnGUI itself (ChoiceLettersCapture), in the very call that draws the labels, and the badge draws that
-/// copy. The badge reads the clock and assigns none.
+/// The time left must equal the hours the letter's own label shows. Both are read on the letter's own clock (LetterClock),
+/// not the viewer's: the label through a postfix of LetterWithTimeout.PostProcessedLabel (LetterLabelOnOwnClock), the badge
+/// in OpenChoices. The rows are taken in a postfix of LetterStack.LettersOnGUI (ChoiceLettersCapture), in the very call
+/// that draws the labels, and the badge draws that copy. Neither reads the viewer's clock for the hours, and none assigns a
+/// clock.
 /// </para>
 /// </summary>
 [HarmonyPatch(typeof(ColonistBar), nameof(ColonistBar.ColonistBarOnGUI))]
@@ -78,14 +78,13 @@ public static class ChoiceLetterBadge
     internal static List<ChoiceLetterRow> OpenChoices()
     {
         var rows = new List<ChoiceLetterRow>();
-        var now = Find.TickManager.TicksGame;
         foreach (var letter in Find.LetterStack.LettersListForReading)
         {
             if (!LetterAnswers.IsChoiceLetter(letter) || letter is not LetterWithTimeout timed) continue;
             if (!timed.CanShowInLetterStack) continue;
 
             rows.Add(new ChoiceLetterRow(letter.Label.Resolve(),
-                timed.TimeoutActive ? (int?)(timed.disappearAtTick - now) : null));
+                timed.TimeoutActive ? (int?)Math.Max(0, timed.disappearAtTick - LetterClock.Ticks(timed)) : null));
         }
 
         return rows;
@@ -133,6 +132,31 @@ static class ChoiceLettersCapture
         catch (Exception e)
         {
             Log.ErrorOnce($"The choice letter capture failed: {e}", 774222);
+        }
+    }
+}
+
+/// <summary>
+/// The hours at the end of a held choice letter's label, read on the letter's own clock (LetterClock) instead of the clock
+/// of the view the label is drawn in. Interface only: it swaps the hours of a string. When the letter leaves the stack is
+/// not touched (LetterWithTimeout.TimeoutPassed still reads the viewer's clock).
+/// </summary>
+[HarmonyPatch(typeof(LetterWithTimeout), "PostProcessedLabel")]
+static class LetterLabelOnOwnClock
+{
+    static void Postfix(LetterWithTimeout __instance, ref string __result)
+    {
+        if (Multiplayer.Client == null || !__instance.TimeoutActive || !LetterAnswers.IsChoiceLetter(__instance)) return;
+
+        try
+        {
+            var view = __instance.disappearAtTick - Find.TickManager.TicksGame;
+            var own = Math.Max(0, __instance.disappearAtTick - LetterClock.Ticks(__instance));
+            __result = LetterTimeoutLabel.Rewrite(__result, view, own, "LetterHour".Translate().ToString());
+        }
+        catch (Exception e)
+        {
+            Log.ErrorOnce($"The choice letter label failed: {e}", 774223);
         }
     }
 }

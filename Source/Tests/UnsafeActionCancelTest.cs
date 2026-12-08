@@ -19,10 +19,13 @@ public class UnsafeActionCancelTest
     private const string GravPilotLine = "Unsafe action GRAV-PILOT was cancelled: the server does not allow it.";
     private const string GravRitualLine = "Unsafe action GRAV-RITUAL was cancelled: the server does not allow it.";
     private const string MonoAwakenLine = "Unsafe action MONO-AWAKEN was cancelled: the server does not allow it.";
+    private const string ArchonLine = "Unsafe action ARCHON-MOVE was cancelled: the server does not allow it.";
+    private const string OrbitLine = "Unsafe action ORBIT-TRAVEL was cancelled: the server does not allow it.";
 
     private static readonly string[] Sources =
     [
         "Guardrails/UnsafeActions.cs",
+        "Guardrails/OrbitTravelRule.cs",
         "Guardrails/UnsafeActionCancels.cs",
     ];
 
@@ -431,6 +434,302 @@ public class UnsafeActionCancelTest
         Assert.That(Probe("Logged"), Is.Null);
     }
 
+    // ---- ARCHON-MOVE: the accept of a quest that founds a colony (ArchonexusAcceptCancel) ----
+
+    private bool Accept(bool foundsAColony) => Prefix("ArchonexusAcceptCancel", [Probe("NewQuest", foundsAColony)]);
+
+    [Test]
+    public void ArchonAccept_InACommand_FlagOff_IsCancelled()
+    {
+        Assert.That(Accept(foundsAColony: true), Is.False);
+        Assert.That(Probe("Logged"), Is.EqualTo(ArchonLine));
+        Assert.That(Probe("Shown"), Is.EqualTo("T:ARCHON-MOVE|RejectInput|historical=False"));
+    }
+
+    [Test]
+    public void ArchonAccept_FlagOn_Runs()
+    {
+        Probe("SetAllowed", true);
+
+        Assert.That(Accept(foundsAColony: true), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    // The interface's own call, which the sync intercepts and sends, is not a command.
+    [Test]
+    public void ArchonAccept_OutsideACommand_Runs()
+    {
+        Probe("SetExecutingCmds", false);
+
+        Assert.That(Accept(foundsAColony: true), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    [Test]
+    public void ArchonAccept_OfAnotherQuest_Runs()
+    {
+        Assert.That(Accept(foundsAColony: false), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    [Test]
+    public void ArchonAccept_OutsideAMultiplayerGame_Runs()
+    {
+        Probe("LeaveTheGame");
+
+        Assert.That(Accept(foundsAColony: true), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    // A refused accept must not reach the owner stamp, which writes before the original runs.
+    [Test]
+    public void ArchonAccept_RunsBeforeTheOwnerStamp()
+    {
+        int PriorityOf(string file, string type)
+        {
+            var attributes = ClientSource.Root(file).DescendantNodes().OfType<ClassDeclarationSyntax>()
+                .Single(c => c.Identifier.Text == type).AttributeLists.SelectMany(l => l.Attributes)
+                .Single(a => a.Name.ToString() == "HarmonyPriority");
+            var text = attributes.ArgumentList!.Arguments.Single().ToString().Replace(" ", "");
+            return text switch
+            {
+                "Priority.First" => HarmonyLib.Priority.First,
+                "Priority.First+1" => HarmonyLib.Priority.First + 1,
+                _ => throw new AssertionException("priority " + text),
+            };
+        }
+
+        Assert.That(PriorityOf("Guardrails/UnsafeActionCancels.cs", "ArchonexusAcceptCancel"),
+            Is.GreaterThan(PriorityOf("Factions/QuestOwners.cs", "StampQuestOwnerOnAccept")));
+        var patch = ClientSource.Root("Guardrails/UnsafeActionCancels.cs").DescendantNodes().OfType<ClassDeclarationSyntax>()
+            .Single(c => c.Identifier.Text == "ArchonexusAcceptCancel");
+        Assert.That(string.Concat(patch.AttributeLists.ToString().Where(c => !char.IsWhiteSpace(c))),
+            Does.Contain("[HarmonyPatch(typeof(Quest),nameof(Quest.Accept))]"));
+    }
+
+    // ---- ORBIT-TRAVEL: a launch to orbit (OrbitTravelCancel) ----
+
+    // The destination tile of the launch is an argument of the method, as the prefix reads it (__args).
+    private bool Launch(string arrival, string layer = "orbit") =>
+        Prefix("OrbitTravelCancel", [Probe("NewArrival", arrival), new object[] { Probe("NewTile", layer, 7) }]);
+
+    // Every arrival action that makes a map, and the one that lands in an orbit map that already exists.
+    [TestCase("space")]
+    [TestCase("siteOrbit")]
+    [TestCase("attack")]
+    [TestCase("ship")]
+    [TestCase("land")]
+    public void OrbitLaunch_InACommand_FlagOff_IsCancelled(string arrival)
+    {
+        Assert.That(Launch(arrival), Is.False);
+        Assert.That(Probe("Logged"), Is.EqualTo(OrbitLine));
+        Assert.That(Probe("Shown"), Is.EqualTo("T:ORBIT-TRAVEL|RejectInput|historical=False"));
+    }
+
+    [TestCase("space")]
+    [TestCase("land")]
+    public void OrbitLaunch_FlagOn_Runs(string arrival)
+    {
+        Probe("SetAllowed", true);
+
+        Assert.That(Launch(arrival), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    [TestCase("space")]
+    [TestCase("land")]
+    public void OrbitLaunch_OutsideACommand_Runs(string arrival)
+    {
+        Probe("SetExecutingCmds", false);
+
+        Assert.That(Launch(arrival), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    // A launch with no action to an orbit tile that holds a map lands in that map (TravellingTransporters.Arrived).
+    [Test]
+    public void OrbitLaunch_WithNoAction_ToATileThatHoldsAMap_IsCancelled()
+    {
+        Probe("AddMapAt", 7);
+
+        Assert.That(Launch(null!), Is.False);
+        Assert.That(Probe("Logged"), Is.EqualTo(OrbitLine));
+    }
+
+    [Test]
+    public void OrbitLaunch_WithNoAction_ToAnEmptyOrbitTile_Runs()
+    {
+        Probe("AddMapAt", 8);
+
+        Assert.That(Launch(null!), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    // ---- a colony's own home in orbit (I1) ----
+
+    // Landing in a colony's home map makes no new map, so the way back to a colony that lives in orbit is not refused:
+    // pods, a shuttle, "land in existing map", a visit and a launch with no action, for its own home and for another colony's.
+    [TestCase("land")]
+    [TestCase("space")]
+    [TestCase("siteOrbit")]
+    [TestCase("ship")]
+    [TestCase("none")]
+    public void OrbitLaunch_ToAColonysHomeMap_Runs_OwnOrAnothers(string arrival)
+    {
+        Probe("AddHomeMapAt", 7);
+
+        Assert.That(Launch(arrival == "none" ? null! : arrival), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    // A home on another tile does not exempt this tile, and a map that is no home (a generated location, or a visited
+    // site of a real faction) stays refused. A forged launch names an action and a tile, never a home.
+    [TestCase("land")]
+    [TestCase("space")]
+    [TestCase("none")]
+    public void OrbitLaunch_ToAGeneratedLocation_OrWithAHomeElsewhere_IsCancelled(string arrival)
+    {
+        Probe("AddHomeMapAt", 8);
+        Probe("AddMapAt", 7);
+
+        Assert.That(Launch(arrival == "none" ? null! : arrival), Is.False);
+        Assert.That(Probe("Logged"), Is.EqualTo(OrbitLine));
+    }
+
+    [TestCase("land")]
+    [TestCase("none")]
+    public void OrbitLaunch_ToAMapOfARealFactionThatIsNoHome_IsCancelled(string arrival)
+    {
+        Probe("AddForeignMapAt", 7);
+
+        Assert.That(Launch(arrival == "none" ? null! : arrival), Is.False);
+    }
+
+    [Test]
+    public void AForgedLand_ToAnOrbitTileWithNoMap_IsCancelled()
+    {
+        Probe("AddHomeMapAt", 8);
+
+        Assert.That(Launch("land"), Is.False);
+        Assert.That(Probe("Logged"), Is.EqualTo(OrbitLine));
+    }
+
+    // The layer def's space flag covers a space layer that is not Orbit; the guards grey the same tiles.
+    [TestCase("space")]
+    [TestCase("land")]
+    public void AModdedSpaceLayer_IsRefusedLikeOrbit(string arrival)
+    {
+        Assert.That(Launch(arrival, "modded"), Is.False);
+        Assert.That(Probe("Logged"), Is.EqualTo(OrbitLine));
+    }
+
+    // ---- where the block applies (ruling 4) ----
+
+    // The hash patch applied and multifaction off: a launch to orbit is as in 0.1.2.
+    [TestCase("space")]
+    [TestCase("land")]
+    [TestCase("siteOrbit")]
+    public void WithTheHashPatchApplied_AndMultifactionOff_AnOrbitLaunchRuns(string arrival)
+    {
+        Probe("SetHashPatch", true);
+        Probe("SetMultifaction", false);
+
+        Assert.That(Launch(arrival), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    [Test]
+    public void WithTheHashPatchApplied_AndMultifactionOff_ALaunchWithNoAction_ToAMap_Runs()
+    {
+        Probe("SetHashPatch", true);
+        Probe("AddMapAt", 7);
+
+        Assert.That(Launch(null!), Is.True);
+    }
+
+    [TestCase(true, true)]
+    [TestCase(false, true)]
+    [TestCase(false, false)]
+    public void ExceptWithThePatchAppliedAndMultifactionOff_AnOrbitLaunchIsCancelled(bool hashPatch, bool multifaction)
+    {
+        Probe("SetHashPatch", hashPatch);
+        Probe("SetMultifaction", multifaction);
+
+        Assert.That(Launch("space"), Is.False);
+        Assert.That(Probe("Logged"), Is.EqualTo(OrbitLine));
+    }
+
+    // The same actions on the surface, and the actions that make no map in orbit (a gift), are not orbit travel.
+    [TestCase("space")]
+    [TestCase("siteSurface")]
+    [TestCase("attack")]
+    [TestCase("land")]
+    public void ASurfaceLaunch_InACommand_FlagOff_Runs(string arrival)
+    {
+        Assert.That(Launch(arrival, "surface"), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    [TestCase("gift")]
+    [TestCase("form")]
+    public void AnOrbitLaunch_ThatMakesNoMap_FlagOff_Runs(string arrival)
+    {
+        Assert.That(Launch(arrival), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    [Test]
+    public void ALaunch_WithNoTileArgument_Runs()
+    {
+        Assert.That(Prefix("OrbitTravelCancel", [Probe("NewArrival", "space"), new object[] { "not a tile", 3 }]), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    [Test]
+    public void OrbitLaunch_OutsideAMultiplayerGame_Runs()
+    {
+        Probe("LeaveTheGame");
+
+        Assert.That(Launch("space"), Is.True);
+        Assert.That(Probe("Logged"), Is.Null);
+    }
+
+    [Test]
+    public void OrbitLaunch_PatchesTheFourLaunches_EachWithAnArrivalActionParameter()
+    {
+        var targets = ((IEnumerable<MethodBase>)Hook("OrbitTravelCancel", "TargetMethods").Invoke(null, null)!).ToList();
+
+        Assert.That(targets.Select(t => t.DeclaringType!.Name + "." + t.Name), Is.EqualTo(new[]
+        {
+            "CompLaunchable.TryLaunch", "CaravanShuttleUtility.LaunchShuttle", "ShipJob_Wait.Launch",
+            "RoyalTitlePermitWorker_CallShuttle.LaunchLocal",
+        }));
+        Assert.That(targets, Has.All.Matches<MethodBase>(t => t.GetParameters().Any(p => p.Name == "arrivalAction")));
+        Assert.That(Probe("AskedLocalFunc"), Is.EqualTo("RoyalTitlePermitWorker_CallShuttle.CallShuttleToCaravan/Launch"));
+    }
+
+    // The gift prefixes rewrite the arrival action first when they run first; a refused launch must not be rewritten.
+    [Test]
+    public void OrbitLaunch_RunsBeforeTheGiftPrefixes()
+    {
+        int PriorityOf(string file, string type)
+        {
+            var attribute = ClientSource.Root(file).DescendantNodes().OfType<ClassDeclarationSyntax>()
+                .Single(c => c.Identifier.Text == type).AttributeLists.SelectMany(l => l.Attributes)
+                .Single(a => a.Name.ToString() == "HarmonyPriority");
+            return attribute.ArgumentList!.Arguments.Single().ToString().Replace(" ", "") switch
+            {
+                "Priority.First" => HarmonyLib.Priority.First,
+                "Priority.First+1" => HarmonyLib.Priority.First + 1,
+                var other => throw new AssertionException("priority " + other),
+            };
+        }
+
+        var cancel = PriorityOf("Guardrails/UnsafeActionCancels.cs", "OrbitTravelCancel");
+        Assert.That(cancel, Is.GreaterThan(PriorityOf("Persistent/PodGiftPatches.cs", "GiftLaunchOnOtherPaths")));
+        Assert.That(cancel, Is.GreaterThan(PriorityOf("Persistent/PodGiftPatches.cs", "GiftLaunchInCommand")));
+    }
+
     // ---- C3: the launch ritual's session is not created (CancelDialogBeginRitual) ----
 
     // The cancel comes before the dialog's PostOpen, which fills the assignments and notifies the outcome comps, so a
@@ -518,6 +817,45 @@ public class UnsafeActionCancelTest
         Assert.That(Ritual("Logged"), Is.Null);
     }
 
+    // D7: a colony sitter does not start a gravship launch. The start does nothing and keeps the session: no Remove, no
+    // ritual setting, no action, no unsafe-actions cancel (it consumes nothing, and the owner's setup survives).
+    [Test]
+    public void GravshipSessionStart_ForASitter_DoesNothing_AndKeepsTheSession()
+    {
+        Ritual("SetAllowed", true);
+        Ritual("SetSitting", true);
+
+        StartSession(gravship: true);
+
+        Assert.That(Ritual("Asked"), Is.EqualTo("Gravship launch"));
+        Assert.That(Ritual("ActionCalls"), Is.EqualTo(0));
+        Assert.That(Ritual("BehaviorOptions"), Is.EqualTo("False,False,False"));
+        Assert.That(Ritual("Sessions"), Is.EqualTo("gravship"), "the session stays for the owner");
+        Assert.That(Ritual("Logged"), Is.Null);
+    }
+
+    [Test]
+    public void GravshipSessionStart_ForANonSitter_AsksTheGuard_AndRuns()
+    {
+        Ritual("SetAllowed", true);
+
+        StartSession(gravship: true);
+
+        Assert.That(Ritual("Asked"), Is.EqualTo("Gravship launch"));
+        Assert.That(Ritual("ActionCalls"), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void OtherSessionStart_ForASitter_RunsTheAction_AndNeverAsksTheGuard()
+    {
+        Ritual("SetSitting", true);
+
+        StartSession(gravship: false);
+
+        Assert.That(Ritual("Asked"), Is.EqualTo(""));
+        Assert.That(Ritual("ActionCalls"), Is.EqualTo(1));
+    }
+
     [Test]
     public void OtherSessionStart_FlagOff_RunsTheAction()
     {
@@ -556,6 +894,8 @@ public class UnsafeActionCancelTest
             Is.EqualTo(new[] { "OrderedJobCancel", "ChooseDestinationCancel", "LandingConfirmCancel" }));
         Assert.That(UnsafeActionTable.Get("MONO-AWAKEN").CancelClasses,
             Is.EqualTo(new[] { "OrderedJobCancel", "MonolithOrderActivationCancel", "MonolithActivateCancel" }));
+        Assert.That(UnsafeActionTable.Get("ARCHON-MOVE").CancelClasses, Is.EqualTo(new[] { "ArchonexusAcceptCancel" }));
+        Assert.That(UnsafeActionTable.Get("ORBIT-TRAVEL").CancelClasses, Is.EqualTo(new[] { "OrbitTravelCancel" }));
     }
 
     [Test]
@@ -567,7 +907,7 @@ public class UnsafeActionCancelTest
         Assert.That(inFile, Is.EquivalentTo(new[]
         {
             "OrderedJobCancel", "MonolithOrderActivationCancel", "ChooseDestinationCancel", "LandingConfirmCancel",
-            "MonolithActivateCancel",
+            "MonolithActivateCancel", "ArchonexusAcceptCancel", "OrbitTravelCancel",
         }));
         Assert.That(listed, Is.EquivalentTo(inFile.Concat(new[] { "CancelDialogBeginRitual", "RitualSession" })));
     }
@@ -662,6 +1002,8 @@ public class UnsafeActionCancelTest
             {
                 public static string Last;
                 public static void Message(string text) => Last = text;
+                public static string LastError;
+                public static void Error(string text) => LastError = text;
             }
 
             public class MessageTypeDef { public string defName; }
@@ -700,6 +1042,7 @@ public class UnsafeActionCancelTest
             public static class Find
             {
                 public static RimWorld.GameComponent_Anomaly Anomaly;
+                public static List<Map> Maps = new List<Map>();
             }
 
             public class JobDef { public string defName; }
@@ -707,12 +1050,66 @@ public class UnsafeActionCancelTest
             // Vanilla's CurJobDef is CurJob?.def (Verse/Pawn.cs:229).
             public class Pawn { public JobDef CurJobDef; }
 
-            public class Map { public RimWorld.Planet.PlanetTile Tile; }
+            // ParentFaction and homeOf stand for the parent's faction and for MapRouting.IsHomeOf's answer.
+            public class Map { public RimWorld.Planet.PlanetTile Tile; public RimWorld.Faction ParentFaction; public RimWorld.Faction homeOf; }
         }
 
         namespace RimWorld.Planet
         {
-            public struct PlanetTile { public int id; }
+            public struct PlanetTile
+            {
+                public int id; public PlanetLayerDef LayerDef;
+                public bool Valid => id >= 0;
+                public static bool operator ==(PlanetTile a, PlanetTile b) => a.id == b.id;
+                public static bool operator !=(PlanetTile a, PlanetTile b) => a.id != b.id;
+                public override bool Equals(object o) => o is PlanetTile t && t.id == id;
+                public override int GetHashCode() => id;
+            }
+
+            public class PlanetLayerDef { public string defName; public bool isSpace; }
+            public class Site { public PlanetTile Tile; }
+            public class MapParent
+            {
+                public Verse.Map map;
+                public bool HasMap => map != null;
+                public Verse.Map Map => map;
+            }
+
+            // GeneratesMap as in the game: the actions that make a map say true, the landing in an existing map and the
+            // gift, visit and trade say false.
+            public abstract class TransportersArrivalAction { public abstract bool GeneratesMap { get; } }
+            public class TransportersArrivalAction_VisitSpace : TransportersArrivalAction { public override bool GeneratesMap => true; }
+            public class TransportersArrivalAction_LandInSpecificCell : TransportersArrivalAction { public override bool GeneratesMap => false; }
+            public class TransportersArrivalAction_AttackSettlement : TransportersArrivalAction { public override bool GeneratesMap => true; }
+            public class TransportersArrivalAction_TransportShip : TransportersArrivalAction { public override bool GeneratesMap => true; }
+            public class TransportersArrivalAction_GiveGift : TransportersArrivalAction { public override bool GeneratesMap => false; }
+            public class TransportersArrivalAction_FormCaravan : TransportersArrivalAction { public override bool GeneratesMap => false; }
+
+            public class TransportersArrivalAction_VisitSite : TransportersArrivalAction
+            {
+                private Site site;
+                public override bool GeneratesMap => true;
+                public TransportersArrivalAction_VisitSite(Site site) { this.site = site; }
+            }
+
+            public class Caravan { }
+
+            // The four launches that carry an arrival action, with the parameter name the cancel's prefix reads.
+            public static class CaravanShuttleUtility
+            {
+                public static void LaunchShuttle(Caravan caravan, PlanetTile destinationTile, TransportersArrivalAction arrivalAction) { }
+            }
+        }
+
+        namespace Multiplayer.Client.Factions
+        {
+            public static class PlayerFactions { public static bool IsReal(RimWorld.Faction f) => f != null; }
+            public static class MapRouting { public static bool IsHomeOf(Verse.Map map, RimWorld.Faction f) => map.homeOf == f; }
+        }
+
+        namespace Multiplayer.Client.Patches
+        {
+            public static class LocationGeneratorLayerKeyPatch { public static bool Applied; }
         }
 
         namespace Multiplayer.Client.Persistent
@@ -759,6 +1156,41 @@ public class UnsafeActionCancelTest
             {
                 public string defName;
                 public string activateFloatMenuText;
+            }
+
+            public static class PlanetLayerDefOf
+            {
+                public static RimWorld.Planet.PlanetLayerDef Orbit = new RimWorld.Planet.PlanetLayerDef { defName = "Orbit", isSpace = true };
+                public static RimWorld.Planet.PlanetLayerDef Surface = new RimWorld.Planet.PlanetLayerDef { defName = "Surface" };
+                public static RimWorld.Planet.PlanetLayerDef ModdedSpace = new RimWorld.Planet.PlanetLayerDef { defName = "ModdedSpace", isSpace = true };
+            }
+
+            public class CompLaunchable
+            {
+                public void TryLaunch(RimWorld.Planet.PlanetTile destinationTile, RimWorld.Planet.TransportersArrivalAction arrivalAction) { }
+            }
+
+            public class ShipJob_Wait
+            {
+                private void Launch(RimWorld.Planet.PlanetTile destinationTile, RimWorld.Planet.TransportersArrivalAction arrivalAction) { }
+            }
+
+            public class RoyalTitlePermitWorker_CallShuttle
+            {
+                public void CallShuttleToCaravan(Pawn caller, object faction, bool free) { }
+                public static void LaunchLocal(RimWorld.Planet.PlanetTile tile, RimWorld.Planet.TransportersArrivalAction arrivalAction) { }
+            }
+
+            public class Faction { }
+
+            public class QuestPart { }
+            public class QuestPart_NewColony : QuestPart { }
+            public class QuestPart_Other : QuestPart { }
+
+            public class Quest
+            {
+                public List<QuestPart> PartsListForReading = new List<QuestPart>();
+                public void Accept(Pawn by) { }
             }
 
             public static class MonolithLevelDefOf
@@ -816,6 +1248,13 @@ public class UnsafeActionCancelTest
             }
         }
 
+        namespace Multiplayer.Client.Guardrails
+        {
+            // The pairs of guard and cancel: both applied or neither (UnsafeActionPairs). Here both are applied.
+            internal static class OrbitPair { public static bool Whole = true; }
+            internal static class ArchonexusPair { public static bool Whole = true; }
+        }
+
         namespace Multiplayer.Client.Util
         {
             public static class MpMethodUtil
@@ -828,6 +1267,13 @@ public class UnsafeActionCancelTest
                 {
                     Asked = parentType.Name + "." + parentMethod + "#" + lambdaOrdinal;
                     return Next;
+                }
+
+                public static MethodInfo GetLocalFunc(Type parentType, string parentMethod = null,
+                    MethodType parentMethodType = MethodType.Normal, Type[] parentArgs = null, string localFunc = null)
+                {
+                    Asked = parentType.Name + "." + parentMethod + "/" + localFunc;
+                    return typeof(RimWorld.RoyalTitlePermitWorker_CallShuttle).GetMethod("LaunchLocal");
                 }
             }
         }
@@ -845,6 +1291,7 @@ public class UnsafeActionCancelTest
             public class MultiplayerGameComp
             {
                 public bool unsafeActionsAllowed;
+                public bool multifaction;
             }
         }
 
@@ -878,8 +1325,10 @@ public class UnsafeActionCancelTest
                     MP.ExecutingCmds = true;
                     MP.Ticking = false;
                     MP.GameComp = new global::Multiplayer.Client.MultiplayerGameComp();
+                    global::Multiplayer.Client.Patches.LocationGeneratorLayerKeyPatch.Applied = false;
                     Log.Last = null;
                     Messages.Last = null;
+                    Find.Maps.Clear();
                     Find.Anomaly = new GameComponent_Anomaly { LevelDef = Waking, NextLevelDef = Embraced };
                     MonolithLevelDefOf.VoidAwakened = Awakened;
                     SetLambda("LaunchClosure");
@@ -912,6 +1361,8 @@ public class UnsafeActionCancelTest
                 }
 
                 public static void SetAllowed(bool value) => MP.GameComp.unsafeActionsAllowed = value;
+                public static void SetMultifaction(bool value) => MP.GameComp.multifaction = value;
+                public static void SetHashPatch(bool value) => global::Multiplayer.Client.Patches.LocationGeneratorLayerKeyPatch.Applied = value;
                 public static void SetExecutingCmds(bool value) => MP.ExecutingCmds = value;
 
                 // A single-player game: no session, no game comp, no command.
@@ -941,6 +1392,51 @@ public class UnsafeActionCancelTest
                         typeof(CompPilotConsole).GetNestedType(closure).GetMethod("Launch");
 
                 public static string AskedLambda() => global::Multiplayer.Client.Util.MpMethodUtil.Asked;
+                public static string AskedLocalFunc() => global::Multiplayer.Client.Util.MpMethodUtil.Asked;
+
+                // An arrival action by kind; null for no action at all.
+                public static TransportersArrivalAction NewArrival(string kind) => kind switch
+                {
+                    "space" => new TransportersArrivalAction_VisitSpace(),
+                    "siteOrbit" or "siteSurface" => new TransportersArrivalAction_VisitSite(null),
+                    "land" => new TransportersArrivalAction_LandInSpecificCell(),
+                    "attack" => new TransportersArrivalAction_AttackSettlement(),
+                    "ship" => new TransportersArrivalAction_TransportShip(),
+                    "gift" => new TransportersArrivalAction_GiveGift(),
+                    "form" => new TransportersArrivalAction_FormCaravan(),
+                    _ => null,
+                };
+
+                // A destination tile on the named layer.
+                public static PlanetTile NewTile(string layer, int id) => new PlanetTile
+                {
+                    id = id,
+                    LayerDef = layer == "orbit" ? PlanetLayerDefOf.Orbit : layer == "modded" ? PlanetLayerDefOf.ModdedSpace : PlanetLayerDefOf.Surface,
+                };
+
+                // A map with no home flag: a generated location.
+                public static void AddMapAt(int id) => Find.Maps.Add(new Map { Tile = new PlanetTile { id = id } });
+
+                // A colony's home map: a parent faction that is a real player faction and the home answer. The rule reads
+                // neither whose colony issues the launch nor whose home it is, so one probe stands for own and another's.
+                public static void AddHomeMapAt(int id)
+                {
+                    var faction = new Faction();
+                    Find.Maps.Add(new Map { Tile = new PlanetTile { id = id }, ParentFaction = faction, homeOf = faction });
+                }
+
+                // A map whose parent faction is a real faction's but that is no home (a site that a colony visits).
+                public static void AddForeignMapAt(int id) =>
+                    Find.Maps.Add(new Map { Tile = new PlanetTile { id = id }, ParentFaction = new Faction() });
+
+                // A quest with one ordinary part, and the part that founds a colony when asked.
+                public static Quest NewQuest(bool foundsAColony)
+                {
+                    var quest = new Quest();
+                    quest.PartsListForReading.Add(new QuestPart_Other());
+                    if (foundsAColony) quest.PartsListForReading.Add(new QuestPart_NewColony());
+                    return quest;
+                }
             }
         }
         """;
@@ -1270,6 +1766,17 @@ public class UnsafeActionCancelTest
             }
         }
 
+        // D7: the sitter guard RitualSession.Start asks; the real one is run by SitterGuardWiringTest
+        namespace Multiplayer.Client.Factions
+        {
+            public static class SitterGuard
+            {
+                public static bool sitting;
+                public static List<string> asked = new List<string>();
+                public static bool Refuses(string what) { asked.Add(what); return sitting; }
+            }
+        }
+
         namespace Probe
         {
             using Verse;
@@ -1301,7 +1808,12 @@ public class UnsafeActionCancelTest
                     Log.Last = null;
                     Log.LastError = null;
                     Messages.Last = null;
+                    global::Multiplayer.Client.Factions.SitterGuard.sitting = false;
+                    global::Multiplayer.Client.Factions.SitterGuard.asked.Clear();
                 }
+
+                public static void SetSitting(bool value) => global::Multiplayer.Client.Factions.SitterGuard.sitting = value;
+                public static string Asked() => string.Join("|", global::Multiplayer.Client.Factions.SitterGuard.asked);
 
                 public static void SetAllowed(bool value) => MP.GameComp.unsafeActionsAllowed = value;
                 public static void SetExecutingCmds(bool value) => MP.ExecutingCmds = value;

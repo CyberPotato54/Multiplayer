@@ -64,6 +64,74 @@ public class SavedLoginStoreTest
         Assert.That(store.Count, Is.EqualTo(1));
     }
 
+    // v0.1.3 (A585): 0.1.2 wrote an IPv6 server text without brackets. The store reads it under the bracketed key.
+    private const string OldV6 = "lnl:2001:db8::1:5100";
+    private const string NewV6 = "lnl:[2001:db8::1]:5100";
+
+    [Test]
+    public void ALoginSavedOn012UnderAnUnbracketedIPv6Text_IsFoundUnderBothForms()
+    {
+        File.WriteAllText(StorePath,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<savedLogins version=\"3\">" +
+            "<login server=\"" + OldV6 + "\" user=\"bob\" saved=\"2026-11-01\" password=\"plain1:pw\" />" +
+            "</savedLogins>\n");
+        var store = new SavedLoginStore(StorePath);
+
+        Assert.That(store.Find(NewV6, "Bob"), Is.Not.Null);
+        Assert.That(store.Find(OldV6, "Bob"), Is.Not.Null);
+        Assert.That(store.Entries.Single().Server, Is.EqualTo(NewV6));
+    }
+
+    [Test]
+    public void SavingAnIPv6Login_WritesTheBracketedKeyOnce_AndMergesBothForms()
+    {
+        var store = new SavedLoginStore(StorePath);
+        store.Save(Login(OldV6, "Bob", "one"));
+        store.Save(Login(NewV6, "Bob", "two"));
+
+        Assert.That(store.Count, Is.EqualTo(1));
+        Assert.That(store.Find(OldV6, "bob")!.Password, Is.EqualTo("two"), "the newer wins");
+        var text = File.ReadAllText(StorePath);
+        Assert.That(text, Does.Contain("server=\"" + NewV6 + "\""));
+        Assert.That(text, Does.Not.Contain("server=\"" + OldV6 + "\""));
+    }
+
+    [Test]
+    public void ALoginSavedUnderTheBracketedKey_IsFoundByABracketedTextWithNoPort()
+    {
+        var store = new SavedLoginStore(StorePath);
+        store.Save(Login("lnl:[2001:db8::1]:30502", "bob"));
+
+        Assert.That(store.Find("lnl:[2001:db8::1]", "bob"), Is.Not.Null);
+        Assert.That(store.Find("lnl:2001:db8::1", "bob"), Is.Not.Null);
+    }
+
+    [Test]
+    public void TwoLoadedEntriesThatDifferOnlyByBrackets_MergeAndTheLaterLineWins()
+    {
+        File.WriteAllText(StorePath,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<savedLogins version=\"3\">" +
+            "<login server=\"" + OldV6 + "\" user=\"bob\" saved=\"2026-11-01\" password=\"plain1:old\" />" +
+            "<login server=\"" + NewV6 + "\" user=\"bob\" saved=\"2026-11-02\" password=\"plain1:new\" />" +
+            "</savedLogins>\n");
+        var store = new SavedLoginStore(StorePath);
+
+        Assert.That(store.Count, Is.EqualTo(1));
+        Assert.That(store.Find(NewV6, "bob")!.Password, Is.EqualTo("new"));
+    }
+
+    [Test]
+    public void IPv4AndHostEntries_AreNotChangedByTheBracketRule()
+    {
+        var store = new SavedLoginStore(StorePath);
+        store.Save(Login("lnl:1.2.3.4:5100", "bob"));
+        store.Save(Login("lnl:Host.Example:5100", "bob"));
+        store.Save(Login("steam:123", "bob"));
+
+        Assert.That(store.Entries.Select(e => e.Server),
+            Is.EqualTo(new[] { "lnl:1.2.3.4:5100", "lnl:host.example:5100", "steam:123" }));
+    }
+
     [Test]
     public void SecondSave_ReplacesTheEntry()
     {

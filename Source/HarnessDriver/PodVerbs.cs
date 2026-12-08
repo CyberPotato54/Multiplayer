@@ -114,6 +114,7 @@ namespace Multiplayer.Harness.Driver
         /// It sends the Designator command, which executes at once under god mode.</summary>
         public static void Designate(Map map, BuildableDef def, ThingDef stuff, IntVec3 cell)
         {
+            Mp.RequireInterface("build " + def.defName + " designation");
             if (Current.Game.CurrentMap != map)
                 Current.Game.CurrentMap = map;
             var designator = new Designator_Build(def);
@@ -456,6 +457,33 @@ namespace Multiplayer.Harness.Driver
         }
     }
 
+    /// <summary>forge-launch-orbit podThingId (v0.1.3, ODY-12): the synced CompLaunchable.TryLaunch of the loaded pod with the arrival action
+    /// the launch menu offers for a generated location in orbit (TransportersArrivalAction_VisitSpace), called without the menu, whose
+    /// options are greyed while the server does not allow unsafe actions. The target is the lowest id of a map parent on a space layer
+    /// that no colony calls home. The step sends only when the launch can be made (the pod can launch, a target exists, it is in range of
+    /// the pod's fuel: the read key orbit-launch says which) and writes `forge-launch-orbit` with the target; else it sends nothing and
+    /// writes `forge-launch-orbit-skip` with the reason, which the row's leg precondition on `orbit-launch` turns into an inconclusive run.
+    /// A command that is refused is refused in the command on every PC: nothing is consumed.</summary>
+    internal sealed class ForgeLaunchOrbitVerb : Verb
+    {
+        private readonly PlanRunner runner;
+
+        public ForgeLaunchOrbitVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (!Mp.Playing())
+                throw new InvalidOperationException("forge-launch-orbit needs a playing client, state is " + Mp.ClientState());
+            var podId = VerbArgs.Int("pod id", args[0]);
+            var verdict = Mp.ForgeLaunchToOrbit(podId, out var target);
+            runner.Events.Write(verdict == "ok" ? "forge-launch-orbit" : "forge-launch-orbit-skip", ("pod", args[0]),
+                ("target", target), ("verdict", verdict));
+        }
+    }
+
     /// <summary>caravan-goto caravanId tile: the synced WorldSelector.AutoOrderToTileNow.</summary>
     internal sealed class CaravanGotoVerb : Verb
     {
@@ -466,6 +494,36 @@ namespace Multiplayer.Harness.Driver
             var caravan = PodArgs.FindCaravan(VerbArgs.Int("caravan id", args[0]));
             var tile = VerbArgs.Int("tile", args[1]);
             Find.WorldSelector.AutoOrderToTileNow(caravan, tile);
+        }
+    }
+
+    /// <summary>caravan-teleport caravanId: the caravan's own debug command "DEV: Teleport to destination" (the synced, debug-only
+    /// lambda of Caravan.GetGizmos: the caravan's tile becomes its path's destination and it stops). The caravan must be on its way
+    /// (a `caravan-goto` before) and this PC must show dev gizmos (dev mode and god mode: `god-mode on` first); the server needs its
+    /// debug mode. It finishes at once; `wait-caravan` sees the arrival.</summary>
+    internal sealed class CaravanTeleportVerb : Verb
+    {
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (!Mp.Playing())
+                throw new InvalidOperationException("caravan-teleport needs a playing client, state is " + Mp.ClientState());
+            if (SettleTileFilter.CheckTeleport(args) is { } refusal)
+                throw new ArgumentException(refusal);
+            var caravan = PodArgs.FindCaravan(VerbArgs.Int("caravan id", args[0]));
+            if (!caravan.pather.Moving)
+                throw new InvalidOperationException("caravan-teleport: caravan " + args[0] + " has no destination (send caravan-goto first)");
+            if (!DebugSettings.ShowDevGizmos)
+                throw new InvalidOperationException("caravan-teleport needs dev mode and god mode on this PC (god-mode on)");
+            foreach (var gizmo in caravan.GetGizmos())
+            {
+                if (gizmo is Command command && command.defaultLabel == "DEV: Teleport to destination")
+                {
+                    command.ProcessInput(Event.current ?? new Event());
+                    return;
+                }
+            }
+
+            throw new InvalidOperationException("caravan-teleport: caravan " + args[0] + " offers no \"DEV: Teleport to destination\" command");
         }
     }
 
@@ -589,6 +647,51 @@ namespace Multiplayer.Harness.Driver
             runner.Signal(signal);
             runner.Bind(signal, Mp.Timer().ToString(CultureInfo.InvariantCulture));
             Destroy(this);
+        }
+    }
+
+    /// <summary>bind-settle-tile name caravanId [rock [teleport]]: binds $name to the valid empty settlement tile that the caravan reaches soonest by the
+    /// game's own arrival estimate (terrain and night rest; among the ten nearest within 6 tiles; none ends the step in error). With `rock`
+    /// only a tile with plain rock counts (`Mp.TileHasPlainRock`: SmallHills or more, no ore mutator) and the search reaches 14 tiles.
+    /// When the estimate is longer than SitterRows.SettleWalkTimers it writes the run-scope precondition `settle-walk`. The tile has no settlement on it or next to it, so a row can walk the
+    /// caravan there (`caravan-goto`, `wait-caravan`) and settle it: `select-tile` measures from map 0, not from the caravan, and a
+    /// caravan standing on another colony's settlement cannot settle where it stands. Writes the event `settle-tile`.</summary>
+    internal sealed class BindSettleTileVerb : Verb
+    {
+        private readonly PlanRunner runner;
+
+        public BindSettleTileVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (!Mp.Playing())
+                throw new InvalidOperationException("bind-settle-tile needs a playing client, state is " + Mp.ClientState());
+            if (SettleTileFilter.Check(args) is { } refusal)
+                throw new ArgumentException(refusal);
+            var rock = args.Count >= 3 && args[2] == SettleTileFilter.Rock;
+            var teleport = args.Count == 4;
+            var maxDistance = SettleTileFilter.MaxDistance(rock);
+            var caravan = PodArgs.FindCaravan(VerbArgs.Int("caravan id", args[1]));
+            var tile = Mp.NearestSettleTile(caravan, maxDistance, out var eta, rock);
+            if (tile < 0)
+                throw new InvalidOperationException("bind-settle-tile: no valid empty tile " + (rock ? "with plain rock " : "") + "within " +
+                                                    maxDistance.ToString(CultureInfo.InvariantCulture) + " tiles of caravan " + args[1]);
+            runner.Bind(args[0], tile.ToString(CultureInfo.InvariantCulture));
+            runner.Events.Write("settle-tile", ("name", args[0]), ("tile", tile.ToString(CultureInfo.InvariantCulture)),
+                ("from", caravan.Tile.tileId.ToString(CultureInfo.InvariantCulture)),
+                ("eta", eta.ToString(CultureInfo.InvariantCulture)),
+                ("filter", (rock ? SettleTileFilter.Rock : "none") + (teleport ? "," + SettleTileFilter.Teleport : "")),
+                ("tile-kind", Mp.TileKindText(tile)));
+            // The row gives the walk SettleWalkTimers: a longer walk would end the row red on the reads after it, so it is a
+            // run-scope precondition (inconclusive) instead.
+            // A caravan that is teleported (caravan-teleport) is not walked, so a long estimate is no precondition.
+            if (!teleport && eta > SitterRows.SettleWalkTimers)
+                Checks.WritePrecondition(runner, "settle-walk", false, "run", "settle-walk: the walk to tile " +
+                    tile.ToString(CultureInfo.InvariantCulture) + " is estimated at " + eta.ToString(CultureInfo.InvariantCulture) +
+                    " ticks, the row gives it " + SitterRows.SettleWalkTimers.ToString(CultureInfo.InvariantCulture));
         }
     }
 

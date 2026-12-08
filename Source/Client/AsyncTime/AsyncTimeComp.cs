@@ -204,6 +204,11 @@ namespace Multiplayer.Client
             randState = (uint)Gen.HashCombineInt(map.uniqueID, Find.World.ConstantRandSeed);
         }
 
+        // The map was removed from the game, in a tick of its own (a labyrinth's map component, the metal hell closing from
+        // a thing tick). Disposed is the end of Game.DeinitAndRemoveMap and stays false when a step after maps.Remove
+        // throws (Scenario.MapRemoved, Notify_MyMapRemoved), so a map that left Find.Maps counts too.
+        public bool MapGone => map.Disposed || !Find.Maps.Contains(map);
+
         public void Tick()
         {
             tickingMap = map;
@@ -237,20 +242,34 @@ namespace Multiplayer.Client
                 ClientTiming.Ticks.AddMapParts(map.uniqueID, viewed, TimingClock.Ms(pathStart, listsStart),
                     TimingClock.Ms(listsStart, listsEnd));
 
-                TickMapSessions();
+                // A map that removed itself in its tick lists (the metal hell from a thing tick) gets no more steps: vanilla's
+                // storyteller never targets a removed map, and the map's sessions and quests belong to it.
+                if (!MapGone)
+                {
+                    TickMapSessions();
 
-                Find.Storyteller.StorytellerTick();
-                Find.StoryWatcher.StoryWatcherTick();
+                    Find.Storyteller.StorytellerTick();
+                    Find.StoryWatcher.StoryWatcherTick();
 
-                QuestManagerTickAsyncTime();
+                    QuestManagerTickAsyncTime();
+                }
 
-                map.MapPostTick();
-                Find.TickManager.ticksThisFrame = 1;
-                map.postTickVisuals.ProcessPostTickVisuals();
-                Find.TickManager.ticksThisFrame = 0;
+                // The map is gone when it removed itself in this tick (a labyrinth's map component in the
+                // MapPostTick, the metal hell from a thing tick). Vanilla gives a removed map no more steps; its
+                // managers read a disposed map (NREs in TempTerrainManager with Odyssey). The map's own post tick can
+                // be the one that removes it, so the steps after it are checked again.
+                if (!MapGone)
+                    map.MapPostTick();
 
-                UpdateManagers();
-                CacheNothingHappening();
+                if (!MapGone)
+                {
+                    Find.TickManager.ticksThisFrame = 1;
+                    map.postTickVisuals.ProcessPostTickVisuals();
+                    Find.TickManager.ticksThisFrame = 0;
+
+                    UpdateManagers();
+                    CacheNothingHappening();
+                }
             }
             finally
             {
@@ -360,6 +379,9 @@ namespace Multiplayer.Client
             Scribe_Custom.LookULong(ref randState, "randState", 1);
         }
 
+        // Only ViewerCountCarry, after an in-process reload, puts a count back.
+        public void RestorePlayerCount(int count) => CurrentPlayerCount = count;
+
         public int IncreasePlayerCount() => CurrentPlayerCount += 1;
         // This should never go below 0, this is just defensive programming. Hopefully not needed anymore, but
         // nevertheless still left.
@@ -417,6 +439,7 @@ namespace Multiplayer.Client
             // The command's own faction id for the session owner checks (SessionIssuer). The previous value is taken here and
             // the id is entered as the first statement of the try, so the finally puts it back even if the setup throws
             var previousIssuer = SessionIssuer.executingFactionId;
+            var previousIssuerPlayer = SessionIssuer.executingPlayerId;
 
             int randDepth = Rand.stateStack.Count;
             PreContext();
@@ -436,6 +459,7 @@ namespace Multiplayer.Client
             try
             {
                 SessionIssuer.EnterCommand(cmd.factionId);
+                SessionIssuer.EnterPlayer(cmd.playerId);
                 if (cmdType == CommandType.Sync)
                 {
                     var handler = SyncUtil.HandleCmd(data);
@@ -472,7 +496,9 @@ namespace Multiplayer.Client
                     HandleDesignator(data);
                 }
 
-                UpdateManagers();
+                // A command that removed its own map (Regenerate Current Map, Generate Map With Caves) leaves nothing to update.
+                if (!MapGone)
+                    UpdateManagers();
             }
             catch (Exception e)
             {
@@ -501,6 +527,7 @@ namespace Multiplayer.Client
                 TickPatch.currentExecutingCmdIssuedBySelf = false;
                 TickPatch.currentExecutingCmdType = null;
                 SessionIssuer.LeaveCommand(previousIssuer);
+                SessionIssuer.LeavePlayer(previousIssuerPlayer);
                 executingCmdMap = null;
 
                 if (!keepTheMap)

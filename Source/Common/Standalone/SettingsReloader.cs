@@ -31,7 +31,8 @@ public sealed class SettingsReloader
 
     public static readonly string[] WorldKeys =
     {
-        "gameName", "asyncTime", "multifaction", "debugMode", "desyncTraces", "pauseOnLetter", "timeControl"
+        "gameName", "asyncTime", "multifaction", "debugMode", "desyncTraces", "pauseOnLetter", "timeControl",
+        "colonyDifficulty"
     };
 
     private const string SettingsName = "settings.toml";

@@ -93,6 +93,16 @@ public class ServerMemoryFileTest
         Assert.That(key, Does.Not.Contain("ann").And.Not.Contain("host"));
     }
 
+    [Test]
+    public void AnIPv6Connect_HasOneKeyInBothForms()
+    {
+        Assert.That(ServerMemoryKey.Of("lnl:2001:db8::1:5100", "ben"), Is.EqualTo(ServerMemoryKey.Of("lnl:[2001:db8::1]:5100", "ben")));
+    }
+
+    [Test]
+    public void AnIPv4Connect_KeepsItsExistingKey() =>
+        Assert.That(ServerMemoryKey.Of("lnl:play.example.net:30502", "ann"), Is.EqualTo("ca3b32fecc77"));
+
     [TestCase(30, "a moment ago")]
     [TestCase(12 * 60, "12 minutes ago")]
     [TestCase(60, "1 minute ago")]

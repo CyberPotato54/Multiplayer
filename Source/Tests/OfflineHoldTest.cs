@@ -1,4 +1,5 @@
 using Multiplayer.Common;
+using Multiplayer.Common.Util;
 
 namespace Tests;
 
@@ -155,6 +156,87 @@ public class OfflineHoldTest
         Assert.That(policy.Active, Is.False);
         Assert.That(policy.IsHeld(6), Is.False);
         Assert.That(policy.PendingMaps, Is.Empty);
+    }
+
+    private int Hints() => info.Count(l => l == OfflineTexts.HoldMapsMissing);
+
+    [Test]
+    public void HoldMapsMissing_InAnActiveWorld_LogsTheHintOnceAndChangesNothing()
+    {
+        LagFixtures.SetLag(server, new LagSettings());
+        var ben = Add("ben");
+        var policy = Attach();
+
+        Leave(ben);
+        Seconds(30);
+
+        Assert.That(Hints(), Is.EqualTo(1));
+        Assert.That(policy.Active, Is.True);
+        Assert.That(policy.IsHeld(6), Is.False);
+        Assert.That(policy.PendingMaps, Is.Empty);
+        Assert.That(OfflineTexts.HoldMapsMissing, Does.Contain("holdMaps = true").And.Contain("[offline]"));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void HoldMapsWritten_LogsNoHint(bool hold)
+    {
+        LagFixtures.SetLag(server, new LagSettings { HoldMaps = hold, HoldMapsWritten = true });
+
+        Attach();
+
+        Assert.That(Hints(), Is.EqualTo(0));
+    }
+
+    [Test]
+    public void HoldMapsMissing_InAnInactiveWorld_LogsNoHint()
+    {
+        LagFixtures.SetLag(server, new LagSettings());
+
+        Attach(async: false);
+
+        Assert.That(Hints(), Is.EqualTo(0));
+    }
+
+    // The file the first-run window writes: preset = "dropin", accounts off, so no faction memory.
+    [Test]
+    public void ClickThroughFile_OfflinePolicyIsInactive_LogsL420AndNoHint()
+    {
+        var settings = new ServerSettings();
+        SettingsPresets.ApplyFlat(settings, "dropin");
+        var read = SettingsFile.Read(TomlSettings.Serialize(settings));
+        Assert.That(read.Problem, Is.Null);
+        LagFixtures.SetLag(server, read.Tables.Lag);
+        server.factionMemory = null;
+
+        var policy = Attach();
+
+        Assert.That(policy.Active, Is.False);
+        Assert.That(info, Does.Contain(OfflineTexts.L420(OfflineTexts.ReasonNoFactionMemory)));
+        Assert.That(Hints(), Is.EqualTo(0));
+    }
+
+    // A coop preset writes holdMaps = false, so the file has the key and the hint stays quiet in an active world.
+    [Test]
+    public void CoopPresetRead_ThroughSettingsFile_LogsNoHint()
+    {
+        var read = SettingsFile.Read("preset = \"coop\"\n");
+        Assert.That(read.Problem, Is.Null);
+        LagFixtures.SetLag(server, read.Tables.Lag);
+
+        var policy = Attach();
+
+        Assert.That(policy.Active, Is.True);
+        Assert.That(read.Tables.Lag.HoldMaps, Is.False);
+        Assert.That(Hints(), Is.EqualTo(0));
+    }
+
+    [Test]
+    public void HoldMapsOn_LogsNoHint()
+    {
+        Attach();
+
+        Assert.That(Hints(), Is.EqualTo(0));
     }
 
     [Test]

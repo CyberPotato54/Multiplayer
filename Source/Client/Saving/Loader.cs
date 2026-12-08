@@ -78,7 +78,7 @@ public static class Loader
         Multiplayer.session.replayTimerStart = TickPatch.Timer;
 
         Multiplayer.game.ChangeRealPlayerFaction(
-            Find.FactionManager.GetById(Multiplayer.session.myFactionId) ?? Multiplayer.WorldComp.spectatorFaction
+            FactionMoves.PlayerFactionOrNull(Multiplayer.session.myFactionId) ?? Multiplayer.WorldComp.spectatorFaction
         );
         Multiplayer.game.myFactionLoading = null;
 

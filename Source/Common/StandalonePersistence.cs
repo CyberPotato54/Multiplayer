@@ -21,6 +21,9 @@ public class StandalonePersistence
     private string InfoPath => Path.Combine(SavedDir, "info.xml");
     private string StatePath => Path.Combine(SavedDir, "state.bin");
     private string CutPath => Path.Combine(SavedDir, "cut.bin");
+    private string SetAsidePath => Path.Combine(SavedDir, SetAsideTickFile);
+    private string BuildPath => Path.Combine(SavedDir, BuildRecordFile);
+    private string FactionsPath => Path.Combine(SavedDir, FactionListFile.FileName);
     private string IncompletePath => Path.Combine(SavedDir, IncompleteJoinPointMarker);
 
     private string MapCmdsPath(int mapId) => Path.Combine(MapsDir, $"{mapId}_cmds.dat");
@@ -31,6 +34,158 @@ public class StandalonePersistence
     }
 
     public const string IncompleteJoinPointMarker = "joinpoint.incomplete";
+
+    /// <summary>
+    /// The build that wrote the command files next to it: two lines, the protocol and the full build string (the
+    /// version with its git hash). A stored command names its handler by a position in the build's own registration
+    /// lists (a Sync command holds a syncId), so only the build that wrote a log can replay it.
+    /// </summary>
+    public const string BuildRecordFile = "build.txt";
+
+    /// <summary>
+    /// The ticks S and L (two ints) of a start that set player commands aside: the tick of the earliest command it set
+    /// aside, and the tick it resumed at. The server's tables of colonies and map claims were written while those
+    /// commands ran, and the colonies and maps they made do not exist in the replayed world; what was recorded in
+    /// [S, L] is suspect, and what was recorded after L came from commands that replay. The file stays until the tables
+    /// are cut by it (FinishSetAside), so a crash in between loses nothing, and one that stays by an error cuts only
+    /// that range. A file of four bytes (S only, an earlier form) reads as [S, the resume tick of the start that reads it].
+    /// </summary>
+    public const string SetAsideTickFile = "setaside.bin";
+
+    /// <summary>The earliest tick of a player command that this load, or an earlier load that was not cleared, set aside.</summary>
+    public int? SetAsideFromTick { get; private set; }
+
+    /// <summary>The tick the start resumed at when it set commands aside (L); the cut stops there, L included.</summary>
+    public int SetAsideToTick { get; private set; } = int.MaxValue;
+
+    /// <summary>
+    /// Whether a colony id was made by a command that is set aside: the id is at or above the faction counter of the join
+    /// point world (the list its upload carried). A colony the world had then (a claim or a membership recorded in the
+    /// span for it) stays. Without the list nothing says which is which, and every id counts as new.
+    /// </summary>
+    public static bool ColonyMadeBySetAside(MultiplayerServer server, int factionId) =>
+        server.worldData.factionList is not { } list || factionId >= list.NextId;
+
+    /// <summary>
+    /// Whether a colony id certainly did not exist at the join point: a list says so and the id is at or above its
+    /// counter. Without a list (every 0.1.2 log) nothing is known, and no claim is judged by its faction.
+    /// </summary>
+    public bool ColonyKnownNewSinceJoinPoint(MultiplayerServer server, int factionId) =>
+        (server.worldData.factionList is { } list && factionId >= list.NextId) || droppedColonies.Contains(factionId);
+
+    private readonly HashSet<int> droppedColonies = new();
+
+    /// <summary>
+    /// The identity module hands over the colony ids the faction memory dropped at this start. Without a faction list
+    /// (every 0.1.2 log) they are what stands for "a colony the span made": a claim or dispute by one is cut as well.
+    /// </summary>
+    public void NoteDroppedColonies(IEnumerable<int> ids) => droppedColonies.UnionWith(ids);
+
+    /// <summary>
+    /// Whether a map was made by a command that is set aside: the join point world has no save of it. The server has no
+    /// map id counter, but every map of the world is in a join point as a map save.
+    /// </summary>
+    public static bool MapMadeBySetAside(MultiplayerServer server, int mapId) => !server.worldData.mapData.ContainsKey(mapId);
+
+    private readonly Dictionary<string, bool> tablesCut = new();
+
+    /// <summary>A module reports that it cut its table at SetAsideFromTick and that the table is written (intact).</summary>
+    public void NoteTableCut(string table, bool intact) => tablesCut[table] = intact;
+
+    /// <summary>
+    /// Deletes setaside.bin once both tables, the colonies (factions.toml) and the map claims (mapowners.toml), are cut
+    /// and written, or have nothing to cut (no file). The file stays when one could not be read or written: the table
+    /// is retried at the next start, which cuts it again. Only what was recorded in [S, L] is cut, so the file does no
+    /// harm to the entries a later run records (a table that could not be read can still be written by the run).
+    /// </summary>
+    public void FinishSetAside()
+    {
+        if (SetAsideFromTick == null) return;
+        if (tablesCut.GetValueOrDefault("factions") && tablesCut.GetValueOrDefault("mapowners"))
+            ClearSetAsideTick();
+        else
+            ServerLog.Error($"Saved/{SetAsideTickFile} is kept: a table of colonies or map claims could not be cut and written. The next start cuts it again.");
+    }
+
+    /// <summary>
+    /// Forgets the tick. A file that cannot be deleted is overwritten with nothing, so a later start finds no tick and
+    /// cuts none of the entries a later run recorded.
+    /// </summary>
+    public void ClearSetAsideTick()
+    {
+        SetAsideFromTick = null;
+        SetAsideToTick = int.MaxValue;
+        ForgetSetAsideFile(SavedDir);
+    }
+
+    /// <summary>
+    /// Deletes Saved/setaside.bin; a file that cannot be deleted is emptied, which reads as no tick. Never throws, so a
+    /// join point or a restore that calls it cannot fail on it.
+    /// </summary>
+    public static void ForgetSetAsideFile(string savedDir)
+    {
+        var path = Path.Combine(savedDir, SetAsideTickFile);
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            try { File.WriteAllBytes(path, Array.Empty<byte>()); }
+            catch (Exception e2) when (e2 is IOException or UnauthorizedAccessException)
+            {
+                ServerLog.Error($"Could not delete or empty Saved/{SetAsideTickFile}: {e2.Message}. The next start cuts the tables at it again, in the range it holds.");
+            }
+        }
+    }
+
+    /// <summary>S and L of the file, or null when there is none, it is empty or damaged, or it cannot be read (logged).</summary>
+    private (int From, int? To)? ReadSetAsideTick()
+    {
+        try
+        {
+            if (!File.Exists(SetAsidePath)) return null;
+            var bytes = File.ReadAllBytes(SetAsidePath);
+            if (bytes.Length == sizeof(int)) return (BitConverter.ToInt32(bytes, 0), null);
+            if (bytes.Length == 2 * sizeof(int)) return (BitConverter.ToInt32(bytes, 0), BitConverter.ToInt32(bytes, sizeof(int)));
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            ServerLog.Error($"Could not read Saved/{SetAsideTickFile}: {e.Message}. This start cuts the tables of colonies and map claims by nothing.");
+            return null;
+        }
+    }
+
+    /// <summary>The suffix of the copies LoadInto keeps of a command file whose client commands it set aside.</summary>
+    public const string OtherBuildSuffix = ".otherbuild";
+
+    /// <summary>The record of the running build. The full build string (not only the protocol) is compared: the
+    /// protocol is not raised by every change of a handler table, and a build with another git hash is another
+    /// table until proven otherwise. A build without a hash (no MP_GIT_HASH) compares by its version alone.</summary>
+    public static string CurrentBuildRecord() => $"protocol={MpVersion.Protocol}\nbuild={MpVersion.Version}\n";
+
+    /// <summary>
+    /// The commands a stored log keeps when another build wrote it: those only the server sends, whose payloads do not
+    /// name a handler by position (PauseAll, CreateJoinPoint, InitPlayerData, UnsafeActions, Sitters), and PlayerCount
+    /// (the viewer baselines of a join point, two ints that only set VTR, relayed and rewritten by the server). The
+    /// ViewerBaseline closing logic reads only these. A client command (Sync, Designator and DebugTools name
+    /// handlers by position) is set aside, and so is a time command (TimeSpeedVote, GlobalTimeSpeed, MapTimeSpeed) of a
+    /// player. The same three types issued by the server itself (playerId NoPlayer: the pause on the last leave, a
+    /// reset of the votes, the hold pauses) stay: their payloads are a vote byte and an int, or one speed byte, as in
+    /// 0.1.2 (checked against lr-v0.1.2), so the pause survives the span.
+    ///
+    /// A server-only type added later survives here by itself (CommandGate.IsServerOnly). Its payload must then not
+    /// depend on a position in a handler table of the build, or it has to be set aside here instead.
+    /// </summary>
+    public static bool SurvivesAnotherBuild(ScheduledCommand cmd) =>
+        cmd.type == CommandType.PlayerCount || CommandGate.IsServerOnly(cmd.type) ||
+        (cmd.playerId == ScheduledCommand.NoPlayer &&
+         cmd.type is CommandType.TimeSpeedVote or CommandType.GlobalTimeSpeed or CommandType.MapTimeSpeed);
+
+    /// <summary>Writes the record of the running build next to the command files.</summary>
+    public void WriteBuildRecord()
+    {
+        EnsureDirectories();
+        AtomicFile.Write(BuildPath, System.Text.Encoding.UTF8.GetBytes(CurrentBuildRecord()));
+    }
 
     public void EnsureDirectories()
     {
@@ -119,6 +274,9 @@ public class StandalonePersistence
         // Session data (empty for replay format, but create the file)
         AtomicFile.Write(SessionPath, Array.Empty<byte>());
 
+        // The seeded commands are the ones this server was given to replay: they count as this build's.
+        WriteBuildRecord();
+
         if (worldSave != null)
             AtomicFile.Write(WorldPath, worldSave);
 
@@ -142,6 +300,10 @@ public class StandalonePersistence
             return null;
 
         server.worldData.savedGame = File.ReadAllBytes(WorldPath);
+        // A start, a rollback or restore applied at start, and a seeded save.zip all load the world here. Its faction
+        // list belongs to the world it was sent with, and an older world has a lower id counter.
+        server.worldData.ForgetFactionList();
+        LoadFactionList(server.worldData);
 
         server.worldData.sessionData = File.Exists(SessionPath) ? File.ReadAllBytes(SessionPath) : Array.Empty<byte>();
 
@@ -205,6 +367,7 @@ public class StandalonePersistence
         }
 
         var loadedTick = CutToConsistentPrefix(cmdFiles, ReadPersistedTick(), GetLatestTick(info));
+        SetAsideOtherBuildCommands(server, cmdFiles, loadedTick);
         server.commands.ContinueOrderAfterLoad();
 
         var worldCmdCount = server.worldData.mapCmds[ScheduledCommand.Global].Count;
@@ -213,6 +376,17 @@ public class StandalonePersistence
 
         server.gameTimer = loadedTick;
         server.startingTimer = loadedTick;
+
+        // The viewer counts are in no save and no player is connected at start. The stored PlayerCount commands stay, as
+        // every client that replays the log must replay the history that was played (the counts set VTR, the rate at which
+        // the things of a map tick). A view the log leaves open (the server was killed, or cut) is closed at the loaded
+        // tick, the first tick of the new run, so that a client counts nobody from there on. The closing commands are
+        // stored and relayed like any other: a joiner and a client that reconnects both apply them at this tick.
+        var closing = ViewerBaseline.ClosingPayloads(server.worldData.mapCmds[ScheduledCommand.Global]);
+        foreach (var payload in closing)
+            server.commands.Send(CommandType.PlayerCount, ScheduledCommand.NoFaction, ScheduledCommand.Global, payload);
+        if (closing.Count > 0)
+            ServerLog.Log($"Closed {closing.Count} open views at the loaded tick {loadedTick}.");
         server.worldData.standaloneWorldSnapshot.tick = loadedTick;
         server.worldData.NoteLoadedWorldSize();
 
@@ -229,6 +403,145 @@ public class StandalonePersistence
     }
 
     /// <summary>
+    /// The build record of Saved/ as text, or null when there is none (a log of 0.1.2, which wrote none) or it cannot
+    /// be read.
+    /// </summary>
+    private string? ReadBuildRecord()
+    {
+        try { return File.Exists(BuildPath) ? File.ReadAllText(BuildPath) : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static string DescribeBuild(string? record)
+    {
+        if (record == null) return "no build record";
+        var line = record.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("build=", StringComparison.Ordinal));
+        return line != null ? line.Substring("build=".Length) : "an unreadable build record";
+    }
+
+    /// <summary>
+    /// A stored command log is replayed by every client that joins, through the handler tables of the client's own
+    /// build; a command written by another build (or by none that recorded itself: 0.1.2) may name a different handler.
+    /// When the record is not the running build's, the client commands are taken out of the loaded log (the copies of
+    /// the files as they were are kept next to them as *.otherbuild, flushed first), the files are rewritten without
+    /// them and the record is written last, so a start that stops in between does it again. A log with no client
+    /// command is left as it is and gets the record with its next save. The server's own commands
+    /// stay (see SurvivesAnotherBuild). The world itself is not touched: it loads as before. The server still resumes at
+    /// the tick of its last command-log save, so a joiner replays from the join point to that tick without the players' orders.
+    /// </summary>
+    private void SetAsideOtherBuildCommands(MultiplayerServer server, List<StoredCmdFile> files, int resumeTick)
+    {
+        if (ReadSetAsideTick() is { } held0)
+        {
+            SetAsideFromTick = held0.From;
+            SetAsideToTick = held0.To ?? resumeTick;
+        }
+        var recorded = ReadBuildRecord();
+        var current = CurrentBuildRecord();
+        if (recorded != null && recorded.Replace("\r\n", "\n") == current) return;
+
+        static bool ClientCmd(byte[] raw) => !SurvivesAnotherBuild(ScheduledCommand.Deserialize(new ByteReader(raw)));
+        var affected = files.Where(f => f.Cmds.Any(ClientCmd)).ToList();
+        var removed = affected.Sum(f => f.Cmds.Count(ClientCmd));
+        var kept = files.Sum(f => f.Cmds.Count) - removed;
+        var keptCopies = true;
+
+        try
+        {
+            var stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            foreach (var file in affected)
+                AtomicFile.WriteFlushed($"{file.Path}.{stamp}{OtherBuildSuffix}", File.ReadAllBytes(file.Path));
+        }
+        catch (Exception e)
+        {
+            keptCopies = false;
+            ServerLog.Error($"Could not keep a copy of the stored command files ({e.Message}). The client commands are left out of this run's log; the files stay as they are until the next save of the command log, and a start before it does the set-aside again.");
+        }
+
+        if (removed > 0)
+        {
+            var earliest = affected.SelectMany(f => f.Cmds.Where(ClientCmd)).Min(c => TickOf(c));
+            SetAsideFromTick = SetAsideFromTick is { } held ? Math.Min(held, earliest) : earliest;
+            SetAsideToTick = SetAsideToTick == int.MaxValue ? resumeTick : Math.Max(SetAsideToTick, resumeTick);
+            try
+            {
+                AtomicFile.WriteFlushed(SetAsidePath,
+                    BitConverter.GetBytes(SetAsideFromTick.Value).Concat(BitConverter.GetBytes(SetAsideToTick)).ToArray());
+            }
+            catch (Exception e)
+            {
+                ServerLog.Error($"Could not write Saved/{SetAsideTickFile} ({e.Message}). A crash before the tables are cut loses it.");
+            }
+        }
+
+        foreach (var file in affected)
+            file.Cmds.RemoveAll(ClientCmd);
+
+        // The log of a map with no save that is left empty is not kept: it was made by commands that are set aside, and
+        // an empty one would hold one of the MaxUnsavedMapIds slots until the next join point. A map that is gone from
+        // mapCmds is the same as a map that never had commands, and the files are deleted only for ids with no save.
+        var emptied = affected.Where(f => f.MapId >= 0 && f.Cmds.Count == 0 && !server.worldData.mapData.ContainsKey(f.MapId)).ToList();
+        foreach (var file in emptied)
+            server.worldData.mapCmds.Remove(file.MapId);
+
+        if (keptCopies)
+        {
+            try
+            {
+                foreach (var file in affected)
+                {
+                    if (emptied.Contains(file)) File.Delete(file.Path);
+                    else AtomicFile.Write(file.Path, SerializeStoredCmds(file.Cmds));
+                }
+                // Only a log that lost commands is rewritten. One that held none of the player's has nothing to protect, and
+                // the record then comes with the next save of the files, which are all this build's from here on.
+                if (removed > 0) WriteBuildRecord();
+            }
+            catch (Exception e)
+            {
+                ServerLog.Error($"Failed to rewrite Saved/ without the commands of another build ({e.Message}). The next start does it again.");
+            }
+        }
+
+        if (removed > 0)
+            ServerLog.Log($"The stored command log was written by another build ({DescribeBuild(recorded)}); this is {MpVersion.Version}: " +
+                          $"set aside {removed} player commands of it (kept {kept} server commands). The world loads from its last join point, but the server resumes at tick {resumeTick}, " +
+                          $"so a player who joins replays the time up to there without the players' orders and the colonists run unattended. " +
+                          $"The commands are kept as Saved/*{OtherBuildSuffix} for diagnosis.");
+    }
+
+    /// <summary>
+    /// Reads Saved/factions.bin into the world data, for the world save just loaded. A missing file is no list (as for a
+    /// world no join point of this version has written); a file that cannot be used, or that another world's save
+    /// left behind, is no list either, with one log line.
+    /// </summary>
+    private void LoadFactionList(WorldData worldData)
+    {
+        if (!File.Exists(FactionsPath)) return;
+        string? reason;
+        FactionList? list;
+        try
+        {
+            list = FactionListFile.TryRead(File.ReadAllBytes(FactionsPath), worldData.savedGame!, out reason);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or IndexOutOfRangeException or ArgumentException)
+        {
+            // A list file must never stop a start.
+            list = null;
+            reason = e.Message;
+        }
+
+        if (list == null)
+        {
+            ServerLog.Log(FactionTexts.ListFileIgnoredLog(reason ?? "it cannot be read"));
+            return;
+        }
+
+        worldData.factionList = list;
+        ServerLog.Log(FactionTexts.ListLoadedLog(list.IsPlayerById.Count, list.IsPlayerById.Count(f => f.Value), list.NextId));
+    }
+
+    /// <summary>
     /// Writes a join point: the world save, the session, the map saves (deleting those of maps the save does not
     /// hold), every command file and the tick. Each file is replaced atomically but the set is not, so a marker file
     /// is written (flushed) first and deleted last: while it exists Saved/ may hold files of mixed age, and LoadInto
@@ -242,6 +555,12 @@ public class StandalonePersistence
         if (worldData.savedGame != null)
             AtomicFile.Write(WorldPath, worldData.savedGame);
 
+        // The faction list belongs to the world save written above: a world without one leaves no list file behind.
+        if (worldData is { savedGame: { } world, factionList: { } list })
+            AtomicFile.Write(FactionsPath, FactionListFile.Write(world, list));
+        else if (File.Exists(FactionsPath))
+            File.Delete(FactionsPath);
+
         AtomicFile.Write(SessionPath, worldData.sessionData ?? Array.Empty<byte>());
 
         DeleteStaleMapSaves(worldData.mapData.Keys.ToHashSet());
@@ -253,12 +572,13 @@ public class StandalonePersistence
 
         WritePersistedTick(tick);
         DeletePendingCut();
+        ClearSetAsideTick(); // the tables are those of the new world from here
         File.Delete(IncompletePath);
     }
 
     /// <summary>
     /// The files a join point puts into Saved/, as relative paths with their bytes: world.dat (when a save exists),
-    /// session.dat, world_cmds.dat, maps/id.dat for each map with a save, maps/id_cmds.dat for each map id in mapCmds
+    /// session.dat, factions.bin (when the world has a faction list), world_cmds.dat, maps/id.dat for each map with a save, maps/id_cmds.dat for each map id in mapCmds
     /// (those without a save: the lowest MaxUnsavedMapLogs, the rest listed in LeftOutMapLogs), state.bin last. The
     /// bytes are those WriteJoinPoint writes.
     /// </summary>
@@ -268,6 +588,8 @@ public class StandalonePersistence
         if (worldData.savedGame != null)
             files.Add(("world.dat", worldData.savedGame));
         files.Add(("session.dat", worldData.sessionData ?? Array.Empty<byte>()));
+        if (worldData is { savedGame: { } world, factionList: { } list })
+            files.Add((FactionListFile.FileName, FactionListFile.Write(world, list)));
         files.Add(("world_cmds.dat",
             SerializeStoredCmds(worldData.mapCmds.GetValueOrDefault(ScheduledCommand.Global) ?? [])));
 
@@ -325,6 +647,10 @@ public class StandalonePersistence
             if (mapId >= 0)
                 AtomicFile.Write(MapCmdsPath(mapId), SerializeStoredCmds(cmds));
         }
+
+        // Last: a write that stops before this leaves files of this build under an older record, and the next start
+        // sets aside commands it could have replayed, never the other way round.
+        WriteBuildRecord();
 
         foreach (var cmdsFile in Directory.GetFiles(MapsDir, "*_cmds.dat"))
         {

@@ -10,9 +10,10 @@ namespace Multiplayer.Harness;
 /// StartTimer is the timer the server loads the seed at, which is the first timer of a run that plays it: the later end
 /// of the last section of the info entry, as StandalonePersistence reads it. A seed written by SavedExport holds one
 /// section that starts and ends at the timer of its Saved directory, so the figure is exact there. The marks of an
-/// economy plan count from it. StartTick is the world's game tick in the seed's world save (WorldTick), or null.
+/// economy plan count from it. StartTick is the world's game tick in the seed's world save (WorldTick), or null. World is what the world save says of its
+/// storytellers and of the 0.1.3 repair marker (UpgradeSeed.Inspect), null when the seed holds no world save or a very large one.
 public sealed record SeedInfo(string Name, bool Multifaction, bool AsyncTime, int HostFactionId, IReadOnlyList<int> MapIds,
-    IReadOnlyList<SeedColony>? Colonies = null, int StartTimer = 0, int? StartTick = null)
+    IReadOnlyList<SeedColony>? Colonies = null, int StartTimer = 0, int? StartTick = null, SeedWorld? World = null)
 {
     private static readonly Regex ColonyLine = new(@"^faction=(-?\d+) map=(-?\d+)$", RegexOptions.CultureInvariant);
 
@@ -64,7 +65,7 @@ public sealed record SeedInfo(string Name, bool Multifaction, bool AsyncTime, in
 
         var start = info.sections.Count > 0 ? Math.Max(info.sections[^1].start, info.sections[^1].end) : 0;
         return new SeedInfo(name, info.multifaction, info.asyncTime, info.playerFaction, mapList, colonies, start,
-            WorldTick(zip));
+            WorldTick(zip), UpgradeSeed.Inspect(zip));
     }
 
     /// The world save's game tick, game/tickManager/ticksGame of the zip's world/000_save: the tick the `dump` line of

@@ -6,9 +6,10 @@ using Multiplayer.Common.Networking.Packet;
 namespace Tests;
 
 // Server side of Task 12 row 14: the command sequence that HarnessB sent in the pair-run on the two-colony seed. The
-// server logs the first transition once, relays all three and keeps the connection. These tests pass before and after
-// the client fix; the fix removes the first two transitions (1 -> 0 and 0 -> -2) from what a client sends; the third
-// becomes -1 -> 1.
+// server keeps the connection and relays the three moves from its own record of B's map, whatever B wrote as the
+// previous map (rig round 4, vtr-rejoin: a previous map that is interface state moved A's count). Before that change it
+// relayed B's own numbers and logged the first transition as an error; the client fix had already removed the first
+// two transitions (1 -> 0 and 0 -> -2) from what a client sends; the third becomes -1 -> 1.
 [TestFixture]
 public class Row14PlayerCountTest
 {
@@ -63,19 +64,17 @@ public class Row14PlayerCountTest
         var state = b.conn.GetState<ServerPlayingState>()!;
 
         state.HandleClientCommand(Pc(1, 0));
-        Assert.That(errors, Is.EqualTo(new[]
-        {
-            "Inconsistent player HarnessB map. Last known map: -1, however received command with transition: 1 -> 0"
-        }));
+        Assert.That(errors, Is.Empty, "the previous map B wrote is not trusted, so it is not an error");
         Assert.That(b.currentMapId, Is.EqualTo(0));
         Assert.That(b.hasReportedCurrentMap, Is.True);
 
         state.HandleClientCommand(Pc(0, -2));
         state.HandleClientCommand(Pc(-2, 1));
 
-        Assert.That(errors, Has.Count.EqualTo(1), "the two later transitions start where the server has B");
+        Assert.That(errors, Is.Empty);
         Assert.That(b.currentMapId, Is.EqualTo(1));
-        Assert.That(StoredPlayerCounts(), Is.EqualTo(new[] { (1, 1, 0), (1, 0, -2), (1, -2, 1) }));
+        Assert.That(StoredPlayerCounts(), Is.EqualTo(new[] { (1, -1, 0), (1, 0, -2), (1, -2, 1) }),
+            "each move starts where the server has B");
         Assert.That(connA.SentPackets.Count(p => p == Packets.Server_Command), Is.EqualTo(3), "relayed to A");
         Assert.That(connB.SentPackets.Count(p => p == Packets.Server_Command), Is.EqualTo(3), "relayed to B");
         Assert.That(connB.SentPackets, Does.Not.Contain(Packets.Server_MapResponse));
@@ -98,9 +97,7 @@ public class Row14PlayerCountTest
         // Audit 1.2 step 3 / audit-reload-desyncs R4: the server keeps the old map across a Try resync.
         var (b, _) = Add(1, "HarnessB", 1, true);
         b.conn.GetState<ServerPlayingState>()!.HandleClientCommand(Pc(-1, 0));
-        Assert.That(errors, Is.EqualTo(new[]
-        {
-            "Inconsistent player HarnessB map. Last known map: 1, however received command with transition: -1 -> 0"
-        }));
+        Assert.That(errors, Is.Empty);
+        Assert.That(StoredPlayerCounts(), Is.EqualTo(new[] { (1, 1, 0) }), "relayed from the server's map 1, not -1");
     }
 }

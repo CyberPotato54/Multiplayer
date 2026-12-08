@@ -373,9 +373,9 @@ public class FuzzFindingsTest
 
     // ---- F-12 ----
 
+    // F-12 is fixed (fix/v013-vtr): the server takes the previous map from its own record, so a wrong one is no error.
     [Test]
-    [Explicit("finding F-12: a PlayerCount command with the wrong previous map is logged and the connection is kept")]
-    public void F12_InconsistentPlayerCount_IsLoggedEveryTimeAndTheConnectionKept()
+    public void F12_InconsistentPlayerCount_IsNoErrorAndTheConnectionKept()
     {
         var server = NewServer();
         AddHonest(server, "alice");

@@ -40,10 +40,12 @@ namespace Multiplayer.Client
 
             SyncMethod.Register(typeof(Pawn_TimetableTracker), nameof(Pawn_TimetableTracker.SetAssignment));
             SyncMethod.Register(typeof(Pawn_WorkSettings), nameof(Pawn_WorkSettings.SetPriority));
-            SyncMethod.Register(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.TryTakeOrderedJob)).SetContext(SyncContext.QueueOrder_Down).ExposeParameter(0);
+            SyncMethod.Register(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.TryTakeOrderedJob))
+                .RefusedForSitters(args => SitterShuttles.BoardingRefused(args)).SetContext(SyncContext.QueueOrder_Down).ExposeParameter(0); // D7: a pawn ordered into a quest shuttle, which can leave by itself
             SyncMethod.Register(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.TryTakeOrderedJobPrioritizedWork)).SetContext(SyncContext.QueueOrder_Down).ExposeParameter(0);
             SyncMethod.Register(typeof(Pawn_TrainingTracker), nameof(Pawn_TrainingTracker.SetWantedRecursive));
-            SyncMethod.Register(typeof(Pawn_GuestTracker), nameof(Pawn_GuestTracker.SetExclusiveInteraction)).CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(Pawn_GuestTracker), nameof(Pawn_GuestTracker.SetExclusiveInteraction))
+                .RefusedForSitters(args => args[0] == PrisonerInteractionModeDefOf.Release).CancelIfAnyArgNull(); // Release a prisoner: a person leaves
             SyncMethod.Register(typeof(Pawn_GuestTracker), nameof(Pawn_GuestTracker.ToggleNonExclusiveInteraction)).CancelIfAnyArgNull();
             SyncMethod.Register(typeof(Zone), nameof(Zone.Delete));
             SyncMethod.Register(typeof(Plan), nameof(Plan.Delete));
@@ -125,7 +127,7 @@ namespace Multiplayer.Client
 
             SyncMethod.Register(typeof(Building_OrbitalTradeBeacon), nameof(Building_OrbitalTradeBeacon.MakeMatchingStockpile));
             SyncMethod.Register(typeof(Building_SunLamp), nameof(Building_SunLamp.MakeMatchingGrowZone));
-            SyncMethod.Register(typeof(Building_ShipComputerCore), nameof(Building_ShipComputerCore.TryLaunch));
+            SyncMethod.Register(typeof(Building_ShipComputerCore), nameof(Building_ShipComputerCore.TryLaunch)).OwnedBy(CommandOwners.OfThingMap).RefusedForSitters(); // The ship to the stars: the countdown ends the game and destroys the ship with the people in its caskets
             SyncMethod.Register(typeof(CompPower), nameof(CompPower.TryManualReconnect));
             SyncMethod.Register(typeof(CompTempControl), nameof(CompTempControl.InterfaceChangeTargetTemperature));
             SyncMethod.Lambda(typeof(CompTempControl), nameof(CompTempControl.CompGetGizmosExtra), 2);               // Reset temperature
@@ -135,20 +137,20 @@ namespace Multiplayer.Client
             SyncMethod.Register(typeof(StorageSettings), nameof(StorageSettings.CopyFrom)).ExposeParameter(0);
             // Set target fuel level from Dialog_Slider. This only handles changing the fuel level for multiple buildings at once (by shift-clicking to select multiple)
             SyncMethod.Lambda(typeof(Command_SetTargetFuelLevel), nameof(Command_SetTargetFuelLevel.ProcessInput), 2);
-            SyncMethod.Register(typeof(ITab_Pawn_Gear), nameof(ITab_Pawn_Gear.InterfaceDrop)).SetContext(SyncContext.MapSelected | SyncContext.QueueOrder_Down).CancelIfAnyArgNull().CancelIfNoSelectedMapObjects();
+            SyncMethod.Register(typeof(ITab_Pawn_Gear), nameof(ITab_Pawn_Gear.InterfaceDrop)).RefusedForSitters(_ => SitterGuard.IsOnAnotherColonysMap()).SetContext(SyncContext.MapSelected | SyncContext.QueueOrder_Down).CancelIfAnyArgNull().CancelIfNoSelectedMapObjects();
             SyncMethod.Register(typeof(FoodUtility), nameof(FoodUtility.IngestFromInventoryNow)).SetContext(SyncContext.MapSelected | SyncContext.QueueOrder_Down).CancelIfAnyArgNull().CancelIfNoSelectedMapObjects();
 
             SyncMethod.Register(typeof(Caravan_PathFollower), nameof(Caravan_PathFollower.Paused));
             SyncMethod.Register(typeof(CaravanFormingUtility), nameof(CaravanFormingUtility.StopFormingCaravan)).CancelIfAnyArgNull();
             SyncMethod.Register(typeof(CaravanFormingUtility), nameof(CaravanFormingUtility.RemovePawnFromCaravan)).CancelIfAnyArgNull();
             SyncMethod.Register(typeof(CaravanFormingUtility), nameof(CaravanFormingUtility.LateJoinFormingCaravan)).CancelIfAnyArgNull();
-            SyncMethod.Register(typeof(SettleInEmptyTileUtility), nameof(SettleInEmptyTileUtility.Settle)).CancelIfAnyArgNull();
-            SyncMethod.Register(typeof(SettleInExistingMapUtility), nameof(SettleInExistingMapUtility.Settle)).CancelIfAnyArgNull();
-            SyncMethod.Register(typeof(SettlementAbandonUtility), nameof(SettlementAbandonUtility.Abandon)).CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(SettleInEmptyTileUtility), nameof(SettleInEmptyTileUtility.Settle)).OwnedBy(CommandOwners.OfCaravan).RefusedForSitters().CancelIf(SettleGuard.RefusesOccupiedTile).CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(SettleInExistingMapUtility), nameof(SettleInExistingMapUtility.Settle)).OwnedBy(CommandOwners.OfMap).RefusedForSitters().CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(SettlementAbandonUtility), nameof(SettlementAbandonUtility.Abandon)).OwnedBy(CommandOwners.OfSettlement).RefusedForSitters().CancelIfAnyArgNull();
             SyncMethod.Register(typeof(WorldSelector), nameof(WorldSelector.AutoOrderToTileNow)).CancelIfAnyArgNull();
             SyncMethod.Register(typeof(CaravanMergeUtility), nameof(CaravanMergeUtility.TryMergeSelectedCaravans)).SetContext(SyncContext.WorldSelected);
-            SyncMethod.Register(typeof(PawnBanishUtility), nameof(PawnBanishUtility.Banish), [typeof(Pawn), typeof(PlanetTile), typeof(bool)]).CancelIfAnyArgNull();
-            SyncMethod.Register(typeof(SettlementUtility), nameof(SettlementUtility.Attack)).CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(PawnBanishUtility), nameof(PawnBanishUtility.Banish), [typeof(Pawn), typeof(PlanetTile), typeof(bool)]).OwnedBy(CommandOwners.OfPawn).RefusedForSitters().CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(SettlementUtility), nameof(SettlementUtility.Attack)).OwnedBy(CommandOwners.OfCaravan).RefusedForSitters().CancelIfAnyArgNull();
 
             SyncMethod.Register(typeof(WITab_Caravan_Gear), nameof(WITab_Caravan_Gear.TryEquipDraggedItem)).SetContext(SyncContext.WorldSelected).CancelIfNoSelectedWorldObjects().CancelIfAnyArgNull();
             SyncMethod.Register(typeof(WITab_Caravan_Gear), nameof(WITab_Caravan_Gear.MoveDraggedItemToInventory)).SetContext(SyncContext.WorldSelected).CancelIfNoSelectedWorldObjects();
@@ -169,6 +171,12 @@ namespace Multiplayer.Client
 
                 foreach (var method in methods) {
                     var sync = Sync.RegisterSyncMethod(method);
+
+                    // D7: a royal permit used on a map of another colony (an orbital strike, military aid, laborers, resources) acts
+                    // against that colony. The synced permit worker carries its map, which is the command's map, so the check reads
+                    // the command's own map.
+                    if (typeof(RoyalTitlePermitWorker_Targeted).IsAssignableFrom(method.DeclaringType))
+                        sync.RefusedForSitters(_ => SitterGuard.IsOnAnotherColonysMap());
 
                     if (method.DeclaringType == typeof(CompTargetable))
                     {
@@ -197,11 +205,11 @@ namespace Multiplayer.Client
             SyncMethod.Register(typeof(MonumentMarker), nameof(MonumentMarker.PlaceAllBlueprints));
             SyncMethod.Register(typeof(MonumentMarker), nameof(MonumentMarker.PlaceBlueprintsSimilarTo)).ExposeParameter(0);
 
-            SyncMethod.Register(typeof(TradeRequestComp), nameof(TradeRequestComp.Fulfill)).CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(TradeRequestComp), nameof(TradeRequestComp.Fulfill)).RefusedForSitters().CancelIfAnyArgNull();
             SyncMethod.Register(typeof(CaravanShuttleUtility), nameof(CaravanShuttleUtility.LaunchShuttle)).ExposeParameter(2);     // Launch shuttle from world map
             SyncMethod.Register(typeof(OutfitForcedHandler), nameof(OutfitForcedHandler.Reset));
             SyncMethod.Register(typeof(Pawn_StoryTracker), nameof(Pawn_StoryTracker.Title));
-            SyncMethod.Register(typeof(ShipUtility), nameof(ShipUtility.StartupHibernatingParts)).CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(ShipUtility), nameof(ShipUtility.StartupHibernatingParts)).OwnedBy(CommandOwners.OfFirstArgThingMap).CancelIfAnyArgNull(); // the reactor of the ship to the stars: only the colony whose map it stands on
 
             // Dialog_NodeTree
             Sync.RegisterSyncDialogNodeTree(typeof(IncidentWorker_CaravanMeeting), nameof(IncidentWorker_CaravanMeeting.TryExecuteWorker));
@@ -236,7 +244,9 @@ namespace Multiplayer.Client
             SyncMethod.Register(typeof(Pawn_InventoryStockTracker), nameof(Pawn_InventoryStockTracker.SetThingForGroup));
 
             // Used by "Set to standard playstyle" in storyteller settings
+            // Off in a game with colonies (it would edit the executing faction's difficulty in place); the colony window works on a draft.
             SyncMethod.Register(typeof(Difficulty), nameof(Difficulty.CopyFrom))
+                .CancelIf(HostOnlyDialGuard.Refuses)
                 .SetHostOnly()
                 .TransformTarget(Serializer.SimpleReader(() => Find.Storyteller.difficulty));
 
@@ -530,7 +540,7 @@ namespace Multiplayer.Client
 
             // The quest hand-off (G5): the owning colony gives an open offer to another colony. It has no map argument,
             // so it travels as a world command with the sender's faction, which the method checks (SessionIssuer).
-            SyncMethod.Register(typeof(QuestHandOff), nameof(QuestHandOff.Give)).CancelIfAnyArgNull();
+            SyncMethod.Register(typeof(QuestHandOff), nameof(QuestHandOff.Give)).RefusedForSitters().CancelIfAnyArgNull();
 
             // "My pawns" (F3): the three commands that write the claim table. The name is the payload's, cleaned by one pure
             // function; each command checks that the sender's faction owns the pawn (SessionIssuer).
@@ -559,6 +569,19 @@ namespace Multiplayer.Client
                         (Dialog_RenameBuildingStorage_CreateNew dialog) => dialog.building,
                         (IStorageGroupMember member) => new Dialog_RenameBuildingStorage_CreateNew(member)));
             }));
+
+            // Colony difficulty. The Difficulty travels as the game's own XML. Every argument must be present. The author's
+            // name is no argument: the announcement takes it from the executing command's player (SessionIssuer.executingPlayerId).
+            // AdminApply and the mode switch are host only: the server drops them from anyone else. A colony sitter may not change
+            // the dials (the refusal comes before the body, so it starts no cooldown).
+            SyncMethod.Register(typeof(ColonyDifficulty), nameof(ColonyDifficulty.Apply))
+                .RefusedForSitters().CancelIf(ColonyDifficulty.RefusesIncompleteCommand)
+                .ExposeParameter(3);
+            SyncMethod.Register(typeof(ColonyDifficulty), nameof(ColonyDifficulty.AdminApply))
+                .CancelIf(ColonyDifficulty.RefusesIncompleteCommand)
+                .SetHostOnly()
+                .ExposeParameter(3);
+            SyncMethod.Register(typeof(MultiplayerGameComp), nameof(MultiplayerGameComp.SetColonyDifficultyMode)).SetHostOnly();
         }
 
         [MpPrefix(typeof(PawnColumnWorker_CopyPasteTimetable), nameof(PawnColumnWorker_CopyPasteTimetable.PasteTo))]

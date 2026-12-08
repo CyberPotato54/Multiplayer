@@ -591,19 +591,28 @@ namespace Multiplayer.Client
         {
             var port = MultiplayerServer.DefaultPort;
 
+            // An empty field, or only colons, has no host: refused as 0.1.2 did, never read as the default host.
+            if (addr.Trim(':').Length == 0)
+            {
+                Messages.Message("MpInvalidAddress".Translate(), MessageTypeDefOf.RejectInput, false);
+                return false;
+            }
+
             // If IPv4 or IPv6 address with optional port
             if (Endpoints.TryParse(addr, MultiplayerServer.DefaultPort, out var endpoint))
             {
                 addr = endpoint.Address.ToString();
                 port = endpoint.Port;
             }
-            // Hostname with optional port
+            // Hostname with optional port, read as a saved join text is (1 to 65535, empty parts dropped)
+            else if (LnlAddress.TryParse(addr, MultiplayerServer.DefaultPort, out var parsedHost, out var parsedPort))
+            {
+                addr = parsedHost;
+                port = parsedPort;
+            }
             else
             {
-                var split = addr.Split(':');
-                addr = split[0];
-                if (split.Length == 2 && int.TryParse(split[1], out var parsedPort) && parsedPort is > IPEndPoint.MinPort and < IPEndPoint.MaxPort)
-                    port = parsedPort;
+                addr = addr.Split(':')[0];
             }
 
             Log.Message("Connecting directly");

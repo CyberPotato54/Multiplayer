@@ -140,6 +140,29 @@ public static class DlcChecks
         return names.Count == 0 ? "none" : string.Join(",", names);
     }
 
+    /// <summary>The fields of the `quest-parts` event line for a root and the raw part type names of its quest. Each name
+    /// becomes a valid event token: a character outside [A-Za-z0-9_.,`+-] turns into `_` (nested and generic names such as
+    /// `Outer+Inner` and ``QuestPart_Foo`1`` stay as they are), and an empty list or empty names give `none`. The event
+    /// writer's own Sanitize already turns whitespace into `_` and an empty value into `-`; this function also maps `=` and the
+    /// other characters outside the set and gives `none` for an empty list, so the line reads the same everywhere.</summary>
+    public static (string Key, string Value)[] QuestPartsEvent(string root, IEnumerable<string> typeNames)
+    {
+        var parts = QuestPartNames(typeNames.Select(QuestPartToken));
+        return [("root", root), ("parts", parts.Length == 0 ? "none" : parts)];
+    }
+
+    private static string QuestPartToken(string name)
+    {
+        var chars = name.ToCharArray();
+        for (var i = 0; i < chars.Length; i++)
+        {
+            var c = chars[i];
+            if (!(c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '.' or ',' or '`' or '+' or '-'))
+                chars[i] = '_';
+        }
+        return new string(chars);
+    }
+
     // ---- letter-note ----
 
     /// <summary>The note of a gift letter: the text between the quotes of the note format ("Their note: "{0}""), whose
@@ -201,7 +224,8 @@ public static class DlcChecks
     public enum ReadSubject
     {
         None, Thing, Window, FactionPair, Zone, Index, QuestRoot, UnsafeId, JobDef, FactionQueue, Map, LetterDef,
-        MapThing, FactionLetter, FactionQueueDef,
+        MapThing, FactionLetter, FactionQueueDef, PawnJob, Colony, ColonyDial, ColonyPair, MapPair,
+        RefusalReason, SitterRefusalReason, ChatText, PatchName, ScenarioDef, MapCondition, ColonyStamp, LogWarning,
     }
 
     /// <summary>The keys of expect-read and wait-read and their subjects, in the plan's table order. The driver's
@@ -224,6 +248,7 @@ public static class DlcChecks
         new("unsafe-actions", ReadSubject.None),
         new("cancels", ReadSubject.UnsafeId),
         new("job-count", ReadSubject.JobDef),
+        new("pawn-job", ReadSubject.PawnJob),
         new("queue", ReadSubject.FactionQueue),
         new("queue-fire", ReadSubject.FactionQueueDef),
         new("map-ticks", ReadSubject.Map),
@@ -239,9 +264,17 @@ public static class DlcChecks
         new("has-quest", ReadSubject.Thing),
         new("trade-sessions", ReadSubject.None),
         new("traders", ReadSubject.Map),
+        new("map-condition", ReadSubject.MapCondition),
         new("name-state", ReadSubject.Thing),
         new("newborns", ReadSubject.Map),
         new("naming-near", ReadSubject.Thing),
+        new("once-fired", ReadSubject.FactionQueueDef),
+        new("home-age", ReadSubject.Colony),
+        new("free-colonists", ReadSubject.Colony),
+        new("home-extreme", ReadSubject.Colony),
+        new("empire-hostile", ReadSubject.Colony),
+        new("empire-favor", ReadSubject.None),
+        new("title-holders", ReadSubject.Colony),
         new("quest-owner", ReadSubject.QuestRoot),
         new("quest-handed", ReadSubject.QuestRoot),
         new("quest-offer-left", ReadSubject.QuestRoot),
@@ -252,6 +285,82 @@ public static class DlcChecks
         new("letter-text", ReadSubject.Thing),
         new("letter-note", ReadSubject.Thing),
         new("letter-from", ReadSubject.Thing),
+        new("viewers", ReadSubject.Map),
+        new("own-faction", ReadSubject.None),
+        new("held-active", ReadSubject.None),
+        new("held-objects", ReadSubject.None),
+        new("held-maps", ReadSubject.None),
+        new("caravan-pos", ReadSubject.Thing),
+        new("caravan-food", ReadSubject.Thing),
+        new("caravan-health", ReadSubject.Thing),
+        new("caravan-rot", ReadSubject.Thing),
+        new("pods-progress", ReadSubject.None),
+        new("caravan-path", ReadSubject.Thing),
+        new("caravan-rest", ReadSubject.Thing),
+        new("caravan-rotting", ReadSubject.Thing),
+        new("colonists", ReadSubject.Map),
+        new("storyteller-def", ReadSubject.Colony),
+        new("difficulty-def", ReadSubject.Colony),
+        new("dial", ReadSubject.ColonyDial),
+        new("dial-line", ReadSubject.Colony),
+        new("dial-hash", ReadSubject.Colony),
+        new("comps", ReadSubject.Colony),
+        new("cooldown-left", ReadSubject.Colony),
+        new("last-change", ReadSubject.Colony),
+        new("difficulty-mode", ReadSubject.None),
+        new("same-difficulty", ReadSubject.ColonyPair),
+        new("difficulty-aliases", ReadSubject.None),
+        new("colonies", ReadSubject.None),
+        new("threat-ratio", ReadSubject.MapPair),
+        new("dont-sync", ReadSubject.None),
+        new("refusals", ReadSubject.RefusalReason),
+        new("threat-points", ReadSubject.Map),
+        new("threat-probe", ReadSubject.Map),
+        new("sitters", ReadSubject.None),
+        new("sitting", ReadSubject.None),
+        new("pawn-alive", ReadSubject.Thing),
+        new("sitter-guards", ReadSubject.None),
+        new("sitter-refusals", ReadSubject.SitterRefusalReason),
+        new("sitter-messages", ReadSubject.None),
+        new("chat-lines", ReadSubject.ChatText),
+        new("patch", ReadSubject.PatchName),
+        new("ritual-gaps", ReadSubject.Colony),
+        new("ritual-gap-count", ReadSubject.Colony),
+        new("colony-ticks", ReadSubject.Colony),
+        new("repair-phase", ReadSubject.Map),
+        new("ritual-age", ReadSubject.Colony),
+        new("ritual-corpse-age", ReadSubject.Colony),
+        new("clock-gap", ReadSubject.Map),
+        new("ritual-corpse-skew", ReadSubject.Colony),
+        new("scanner-signal", ReadSubject.Thing),
+        new("orbit-launch", ReadSubject.Thing),
+        new("orbit-possible", ReadSubject.Thing),
+        new("launch-state", ReadSubject.Thing),
+        new("colony-pawns", ReadSubject.Colony),
+        new("creation-refused", ReadSubject.ScenarioDef),
+        new("pocket-speed", ReadSubject.None),
+        new("pocket-clock", ReadSubject.None),
+        new("pocket-count", ReadSubject.None),
+        new("next-map-id", ReadSubject.None),
+        new("vat-state", ReadSubject.Thing),
+        new("vat-occupied", ReadSubject.Thing),
+        new("current-map", ReadSubject.None),
+        new("pods-state", ReadSubject.None),
+        new("quest-gen-faction", ReadSubject.QuestRoot),
+        new("quest-gen-mode", ReadSubject.QuestRoot),
+        new("quest-gen-spectator", ReadSubject.None),
+        new("quest-gen-story", ReadSubject.None),
+        new("quest-gen-story-spectator", ReadSubject.None),
+        new("quest-cooldown", ReadSubject.FactionQueueDef),
+        new("quest-weight", ReadSubject.FactionQueueDef),
+        new("epic-open", ReadSubject.Colony),
+        new("epic-gate-last", ReadSubject.Colony),
+        new("colony-stamp", ReadSubject.ColonyStamp),
+        new("log-warnings", ReadSubject.LogWarning),
+        new("map-size", ReadSubject.Map),
+        new("portal-gap", ReadSubject.Map),
+        new("portal-move", ReadSubject.None),
+        new("portal-raw", ReadSubject.None),
     ];
 
     /// <summary>The expected text that every read matches: the check records the value for a comparison of the two
@@ -260,17 +369,17 @@ public static class DlcChecks
 
     /// <summary>The start of an expected text that records the value and keeps it under a name: `*>name` holds like
     /// `*` and binds the value to $name, so a later expect-read can take `$name` as its expected text and compare two
-    /// readings of one role at different timers.</summary>
+    /// readings of one role at different timers. expect-read only.</summary>
     public const string BindPrefix = "*>";
 
     /// <summary>The start of an expected text that must differ from a reading: `!text` holds when the read is not
     /// `text`. The plan names a kept reading with it (`!$corpseCell`, which the runner substitutes before the check),
-    /// so a role's later reading must have moved off its earlier one. expect-read only.</summary>
+    /// so a role's later reading must have moved off its earlier one. A wait-read takes it too.</summary>
     public const string DiffersPrefix = "!";
 
     /// <summary>The comparison prefixes of an expected text, longest first: `&gt;=N`, `&lt;=N`, `&gt;N`, `&lt;N`. The read
     /// and N are whole numbers; the check holds when the read stands in that relation to N. N is a number or a `$name`
-    /// (the runner substitutes it before the check, as for `!$name`). expect-read only.</summary>
+    /// (the runner substitutes it before the check, as for `!$name`). A wait-read takes them too.</summary>
     public static readonly IReadOnlyList<string> CompareOps = [">=", "<=", ">", "<"];
 
     public static string? CompareOp(string expected) =>
@@ -333,36 +442,45 @@ public static class DlcChecks
             ReadSubject.Map => IdOrName(subject) ? null : "needs a map id",
             ReadSubject.LetterDef => IsDefName(subject) ? null : "needs a letter def name",
             ReadSubject.MapThing => IsIdDef(subject) ? null : "needs <mapId>:<ThingDef>",
+            ReadSubject.MapCondition => IsIdDef(subject) ? null : "needs <mapId>:<GameConditionDef>",
             ReadSubject.FactionLetter => IsIdDef(subject) ? null : "needs <factionId>:<LetterDef>",
             ReadSubject.FactionQueueDef => IsIdDef(subject) ? null : "needs <factionId>:<IncidentDef>",
+            ReadSubject.PawnJob => IsIdDef(subject) ? null : "needs <pawnId>:<JobDef>",
+            ReadSubject.ColonyStamp => IsColonyStamp(subject) ? null : "needs <factionId>:quest:<QuestScriptDef> or <factionId>:incident:<IncidentDef>",
+            ReadSubject.Colony => DifficultyRig.IsColonyRef(subject) ? null : "needs a faction id, spectator or newest",
+            ReadSubject.ColonyDial => DifficultyRig.IsColonyDial(subject) ? null : "needs <colony>:<dial>",
+            ReadSubject.ColonyPair => DifficultyRig.IsColonyPair(subject) ? null : "needs <colony>:<colony>",
+            ReadSubject.MapPair => DifficultyRig.IsMapPair(subject) ? null : "needs <mapId>:<mapId>",
+            ReadSubject.RefusalReason => RefusalLines.Keys.Contains(subject) ? null : "needs one of " + string.Join(", ", RefusalLines.Keys),
+            ReadSubject.SitterRefusalReason => SitterRows.Keys.Contains(subject) ? null : "needs one of " + string.Join(", ", SitterRows.Keys),
+            ReadSubject.ChatText => SitterRows.IsChatText(subject) ? null : "needs a text of letters, digits and _ ( ) . , ' : / -",
+            ReadSubject.ScenarioDef => IsDefName(subject) ? null : "needs a scenario def name",
+            ReadSubject.LogWarning => LogWarnings.Keys.Contains(subject) ? null : "needs one of " + string.Join(", ", LogWarnings.Keys),
+            ReadSubject.PatchName => PatchRows.IsName(subject) ? null : "needs one of " + string.Join(", ", PatchRows.Names),
             _ => TryCount(subject, out var n) && n >= 1 || IsName(subject) ? null : "needs a letter number of 1 or more",
         };
         if (bad != null)
             return $"{verb}: {key} {bad}, got '{subject}'";
         if (args[2].StartsWith(BindPrefix, StringComparison.Ordinal))
         {
-            if (verb == "wait-read")
+            if (verb != "expect-read")
                 return $"{verb}: {BindPrefix} is for expect-read, got '{args[2]}'";
             if (ReadBindName(args[2]) == null)
                 return $"{verb}: the name after {BindPrefix} must be a bind name, got '{args[2]}'";
         }
         if (args[2].StartsWith(DiffersPrefix, StringComparison.Ordinal))
         {
-            if (verb == "wait-read")
-                return $"{verb}: {DiffersPrefix} is for expect-read, got '{args[2]}'";
             if (args[2].Length == 1)
                 return $"{verb}: the text after {DiffersPrefix} must not be empty, got '{args[2]}'";
         }
         if (CompareOp(args[2]) is { } op)
         {
-            if (verb == "wait-read")
-                return $"{verb}: {op} is for expect-read, got '{args[2]}'";
             if (!CompareOperandOk(args[2].Substring(op.Length)))
                 return $"{verb}: the text after {op} must be a whole number or a $name, got '{args[2]}'";
         }
         if (args[2].StartsWith(WithinPrefix, StringComparison.Ordinal))
         {
-            if (verb == "wait-read")
+            if (verb != "expect-read")
                 return $"{verb}: {WithinPrefix} is for expect-read, got '{args[2]}'";
             if (!SplitWithin(args[2], out var limit, out var width) || !CompareOperandOk(limit) || !AsciiDigits(width))
                 return $"{verb}: the text after {WithinPrefix} must be <whole number or $name>/<width>, got '{args[2]}'";
@@ -371,6 +489,42 @@ public static class DlcChecks
             return $"{verb}: the signal must be [a-z0-9-]+, got '{args[3]}'";
         return null;
     }
+
+    /// <summary>The reason the arguments of cancel-read (one signal name) are refused, or null.</summary>
+    public static string? CheckCancelRead(IReadOnlyList<string> args)
+    {
+        const string verb = "cancel-read";
+        if (args.Count != 1)
+            return $"{verb} takes 1 arguments, got {args.Count}";
+        if (!IsSignal(args[0]))
+            return $"{verb}: the signal must be [a-z0-9-]+, got '{args[0]}'";
+        return null;
+    }
+
+    /// <summary>The scope word of a precondition that leaves the other legs of the row to decide.</summary>
+    public const string LegScope = "leg";
+
+    /// <summary>The reason the arguments of precondition (key subject expected name [leg]) are refused, or null. The read is the
+    /// one of expect-read, without a keep (`*>name`); the name is a signal-style word the event carries.</summary>
+    public static string? CheckPrecondition(IReadOnlyList<string> args)
+    {
+        const string verb = "precondition";
+        if (args.Count < 4 || args.Count > 5)
+            return $"{verb} takes 4 to 5 arguments, got {args.Count}";
+        if (!IsSignal(args[3]))
+            return $"{verb}: the name must be [a-z0-9-]+, got '{args[3]}'";
+        if (args.Count == 5 && args[4] != LegScope)
+            return $"{verb}: the fifth argument is {LegScope} or absent, got '{args[4]}'";
+        if (args[2].StartsWith(BindPrefix, StringComparison.Ordinal))
+            return $"{verb}: a precondition keeps no reading, got '{args[2]}'";
+        if (args[2].StartsWith(WithinPrefix, StringComparison.Ordinal))
+            return $"{verb}: {WithinPrefix} is for expect-read, got '{args[2]}'";
+        var read = CheckRead("expect-read", args.Take(3).ToList());
+        return read == null ? null : verb + read.Substring("expect-read".Length);
+    }
+
+    public static string PreconditionText(string name, string key, string subject, string expected, string read) =>
+        $"{name}: {ReadText(key, subject, expected, read)}";
 
     private static bool IsPair(string text)
     {
@@ -434,16 +588,38 @@ public static class DlcChecks
     public static string? CheckBindThing(IReadOnlyList<string> args)
     {
         const string verb = "bind-thing";
-        if (args.Count < 3 || args.Count > 4)
-            return $"{verb} takes 3 to 4 arguments, got {args.Count}";
+        if (args.Count < 3 || args.Count > 5)
+            return $"{verb} takes 3 to 5 arguments, got {args.Count}";
         if (!PlanText.IsBindName(args[0]))
             return $"{verb}: the name must be a bind name, got '{args[0]}'";
         if (!IsDefName(args[1]))
             return $"{verb}: the def must be one def name, got '{args[1]}'";
         if (!IdOrName(args[2]))
             return $"{verb}: the map must be a map id or a $name, got '{args[2]}'";
-        if (args.Count == 4 && args[3] != "newest" && args[3] != "oldest")
+        if (args.Count >= 4 && args[3] != "newest" && args[3] != "oldest")
             return $"{verb}: the order must be newest or oldest, got '{args[3]}'";
+        if (args.Count == 5 && args[4] != SoftWord)
+            return $"{verb}: the last argument is {SoftWord} or absent, got '{args[4]}'";
+        return null;
+    }
+
+    /// <summary>The last word of bind-thing that makes a miss no error: the name is bound to <see cref="MissId"/>, a thing id that
+    /// no thing has (int.MaxValue: a count-shaped id, which the read checks accept, where a negative one is refused), so the reads that follow say `gone` and a precondition on them ends the run inconclusive.</summary>
+    public const string SoftWord = "soft";
+
+    public const string MissId = "2147483647";
+
+    /// <summary>The reason the arguments of signal-after (timers, signal) are refused, or null.</summary>
+    public static string? CheckSignalAfter(IReadOnlyList<string> args)
+    {
+        const string verb = "signal-after";
+        if (args.Count != 2)
+            return $"{verb} takes 2 arguments, got {args.Count}";
+        if (!int.TryParse(args[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var timers) ||
+            timers < 1 || timers > 1000000)
+            return $"{verb}: the timers must be a whole number from 1 to 1000000, got '{args[0]}'";
+        if (!IsSignal(args[1]))
+            return $"{verb}: the signal must be [a-z0-9-]+, got '{args[1]}'";
         return null;
     }
 
@@ -463,11 +639,11 @@ public static class DlcChecks
     public static readonly IReadOnlyDictionary<string, int> DriveCounts = new Dictionary<string, int>
     {
         ["animal-column"] = 3, ["fish-zone"] = 2, ["fish-tab"] = 2, ["save-menu"] = 1, ["order-job"] = 3,
-        ["gizmo-click"] = 2, ["dialog-option"] = 2, ["expect-gizmo"] = 3, ["expect-option"] = 4,
+        ["gizmo-click"] = 2, ["gizmo-click-soft"] = 2, ["dialog-option"] = 2, ["expect-gizmo"] = 3, ["expect-option"] = 4,
         ["psychic-ritual"] = 2, ["forge-pilot"] = 2, ["forge-activate"] = 2,
         ["bind-caravan-pawn"] = 3, ["transfer-count"] = 2,
         ["form-open"] = 1, ["form-instant"] = 1, ["caravan-enter"] = 2,
-        ["set-has-quest"] = 2, ["bind-trader"] = 2, ["bind-newborn"] = 2,
+        ["set-has-quest"] = 2, ["bind-trader"] = 2, ["bind-newborn"] = 2, ["select-thing"] = 1,
     };
 
     /// <summary>The reason the arguments of a drive verb are refused, or null. A $name stands for an id.</summary>
@@ -495,7 +671,8 @@ public static class DlcChecks
                                     or >= '0' and <= '9' or '-' or '_'),
                 $"the name must be letters, digits, hyphens and underscores, got '{args[0]}'"),
             "order-job" => Thing(args[0], "pawn") ?? Def(args[1], "job") ?? Thing(args[2], "target"),
-            "gizmo-click" => Thing(args[0], "thing") ?? GizmoWord(verb, args[1]),
+            "select-thing" => Thing(args[0], "thing"),
+            "gizmo-click" or "gizmo-click-soft" => Thing(args[0], "thing") ?? GizmoWord(verb, args[1]),
             "dialog-option" => Def(args[0], "window type") ??
                                Need(TryCount(args[1], out _), $"the option must be an index of 0 or more, got '{args[1]}'"),
             "expect-gizmo" => Thing(args[0], "thing") ?? GizmoWord(verb, args[1]) ??
@@ -783,6 +960,13 @@ public static class DlcChecks
     }
 
     // ---- the subjects <id>:<DefName> (thing-count, archive-letters) ----
+
+    /// <summary>An id or a $name, then quest or incident, then one def name, separated by colons (the key of a colony stamp).</summary>
+    private static bool IsColonyStamp(string subject)
+    {
+        var parts = subject.Split(':');
+        return parts.Length == 3 && IdOrName(parts[0]) && (parts[1] == "quest" || parts[1] == "incident") && IsDefName(parts[2]);
+    }
 
     /// <summary>An id or a $name, a colon and one def name.</summary>
     private static bool IsIdDef(string subject)

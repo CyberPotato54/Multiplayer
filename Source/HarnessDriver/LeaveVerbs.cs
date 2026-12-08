@@ -47,10 +47,13 @@ namespace Multiplayer.Harness.Driver
     /// <summary>
     /// The leave list in plan runs. Before a quit-save or quit-window step the runner writes the list the client
     /// would show (via=the verb). A batch instance presses the list's Leave anyway as soon as it shows, after a
-    /// leave-anyway event, so a plan never waits on the window; a windowed instance leaves the list to a person.
+    /// leave-anyway event, so a plan never waits on the window; a windowed instance leaves the list to a person unless the step is `quit-save anyway`.
     /// </summary>
     internal static class LeaveEvents
     {
+        /// <summary>Set by `quit-save anyway`: a windowed instance presses Leave anyway as a batch instance does.</summary>
+        public static bool PressWhenWindowed;
+
         public static void Write(PlanRunner runner, string via)
         {
             runner.Events.Write(LeaveCheckLine.EventName, LeaveCheckLine.Fields(via, Mp.LeaveItems()));
@@ -65,7 +68,7 @@ namespace Multiplayer.Harness.Driver
 
         public static void OnFrame(PlanRunner runner)
         {
-            if (!Application.isBatchMode || !Mp.LeaveListOpen())
+            if (!(Application.isBatchMode || PressWhenWindowed) || !Mp.LeaveListOpen())
                 return;
             runner.Events.Write(LeaveCheckLine.PressName,
                 ("count", Mp.LeaveItems().Count.ToString(CultureInfo.InvariantCulture)));

@@ -8,6 +8,14 @@ namespace Multiplayer.Client
     {
         public int lastMap = -1;
         public int worldPawnRemoveTick = -1;
+
+        // Saved so that a join point (every client saves and reloads) keeps a pending rebase instead of dropping it.
+        // The nodes are new in 0.1.3: an older save loads as -1, and an older game never reads them.
+        public override void PostExposeData()
+        {
+            Scribe_Values.Look(ref lastMap, "mpLastMap", -1);
+            Scribe_Values.Look(ref worldPawnRemoveTick, "mpWorldPawnRemoveTick", -1);
+        }
     }
 
     [HarmonyPatch(typeof(ThingWithComps), nameof(ThingWithComps.InitializeComps))]

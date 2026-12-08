@@ -1,3 +1,5 @@
+using Multiplayer.Client.Guardrails;
+using Multiplayer.Common;
 using Multiplayer.Common.Social;
 using Multiplayer.Client.AsyncTime;
 using System.Collections.Generic;
@@ -22,7 +24,22 @@ namespace Multiplayer.Client
         private static string factionNameTextField;
         private static Color factionColor = new Color32(0x00, 0xBC, 0xD8, 255);
         private static bool setupNextMapFromTickZero;
-        private static ScenarioDef chosenScenario = ScenarioDefOf.Crashlanded;
+        private static ScenarioDef chosenScenarioField = ScenarioDefOf.Crashlanded;
+
+        // The pick that the sidebar shows, the pages use and the creation command carries. A scenario that the server blocks
+        // (ODY-10) is never kept: the pick falls back to Crashlanded the moment it is read while blocked, so a player who
+        // picked The Gravship while the flag was on learns at the first page, not when the command refuses at the last.
+        private static ScenarioDef chosenScenario
+        {
+            get
+            {
+                if (ScenarioGuard.Effective(chosenScenarioField?.defName, UnsafeActions.Allowed, ScenarioDefOf.Crashlanded?.defName) !=
+                    chosenScenarioField?.defName)
+                    chosenScenarioField = ScenarioDefOf.Crashlanded;
+                return chosenScenarioField;
+            }
+            set => chosenScenarioField = value;
+        }
 
         /// <summary>The scenario picked on the Create Faction tab. The creation pages show it through CreationScenario;
         /// the game's own scenario stays the world's.</summary>
@@ -573,6 +590,12 @@ namespace Multiplayer.Client
             else if (!TileFinder.IsValidTileForNewSettlement(Find.WorldInterface.SelectedTile, tileError))
             {
                 ShowRejectInputMessage(tileError.ToString());
+                return false;
+            }
+            else if (Current.Game.FindMap(Find.WorldInterface.SelectedTile) != null)
+            {
+                // IsValidTileForNewSettlement accepts a tile with a Camp on it, also while the camp's map is up
+                ShowRejectInputMessage(SettleTexts.ColonyTileHasMapReason);
                 return false;
             }
             return true;

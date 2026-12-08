@@ -23,6 +23,9 @@ public static class PawnClaimGate
             return null;
         if (pawn.Faction == null || pawn.Faction != Multiplayer.RealPlayerFaction)
             return null;
+        // A local sitter is not gated: the claims are etiquette between the owner's own friends, and the command refuses him itself
+        if (SitterGuard.LocalIsSitterOf(pawn.Faction))
+            return null;
 
         var claimant = Multiplayer.game.worldComp?.pawnClaims?.Table.ClaimantOf(pawn.thingIDNumber);
         return claimant != null && PawnClaimRule.GatesOrders(claimant, Multiplayer.username)

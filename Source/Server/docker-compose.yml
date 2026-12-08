@@ -1,7 +1,7 @@
 services:
   rimworld-mp:
     # The release image. Its tag matches the build of the Workshop mod; docs/hosting.md says how to move to a new one.
-    image: ghcr.io/cyberpotato54/multiplayer:0.1.2
+    image: ghcr.io/cyberpotato54/multiplayer:0.1.3
     # Building the image yourself is optional. `docker compose up` pulls the image above and builds only when the pull
     # fails. To build, check out the release tag and pass the release build id, the one line of
     # deploy/release-build.txt, never the hash of your checkout:
@@ -20,8 +20,9 @@ services:
       - "30502:30502/udp"
     # The image runs as uid 99, gid 100. Create ./data before the first start and give that user ownership of it:
     #   mkdir -p data && sudo chown 99:100 data && sudo chmod 700 data
-    # Put settings.toml in it before the first start (docs/hosting.md, "Preparing the data"). The data directory is
-    # the only writable directory on disk; /tmp is a small tmpfs, and Docker's /dev/shm stays writable.
+    # The first start uses deploy/settings.first-run.toml; the play settings (accounts, owned colonies, colony holds) come
+    # from deploy/settings.example.toml (docs/hosting.md, First-time setup). Put settings.toml in the data directory
+    # before the first start (docs/hosting.md, "Preparing the data"). The data directory is the only writable directory on disk; /tmp is a small tmpfs, and Docker's /dev/shm stays writable.
     volumes:
       - ./data:/data
     read_only: true

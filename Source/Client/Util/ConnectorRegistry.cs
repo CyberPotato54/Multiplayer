@@ -72,22 +72,9 @@ public class LiteNetConnector(string address, int port) : IConnector
     /// Does not check if Prefix matches. Use ConnectorRegistry instead if that's desired.
     public static bool TryParse(string connString, out IConnector connector)
     {
-        var split = connString.Split(':', StringSplitOptions.RemoveEmptyEntries);
-        if (split.Length == 0)
+        if (LnlAddress.TryParse(connString, MultiplayerServer.DefaultPort, out var host, out var port))
         {
-            connector = new LiteNetConnector("127.0.0.1", MultiplayerServer.DefaultPort);
-            return true;
-        }
-
-        if (split.Length == 1)
-        {
-            connector = new LiteNetConnector(split[0], MultiplayerServer.DefaultPort);
-            return true;
-        }
-
-        if (split.Length == 2 && int.TryParse(split[1], out int port))
-        {
-            connector = new LiteNetConnector(split[0], port);
+            connector = new LiteNetConnector(host, port);
             return true;
         }
 
@@ -95,7 +82,7 @@ public class LiteNetConnector(string address, int port) : IConnector
         return false;
     }
 
-    public string GetConnectionString() => $"{Prefix}:{address}:{port}";
+    public string GetConnectionString() => $"{Prefix}:{LnlAddress.Format(address, port)}";
 
     public (ConnectionBase, BaseConnectingWindow) Connect(string username) =>
         (ClientLiteNetConnection.Connect(address, port, username), new ConnectingWindow(address, port));

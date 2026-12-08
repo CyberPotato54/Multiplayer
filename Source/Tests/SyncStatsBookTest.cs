@@ -52,4 +52,88 @@ public class SyncStatsBookTest
                 row.DivergedTick, row.Segments.Count),
             Is.EqualTo(("alice", true, 0, 0, 0, -1, -1, 0)));
     }
+
+    [Test]
+    public void ADivergedPlayer_ClearsAfterACleanWindowOfALaterSegment()
+    {
+        var book = new SyncStatsBook(_ => true);
+        book.Compared("bob", "alice", 3000, "hash differs");
+        book.Close("bob", "forget");
+        book.Compared("bob", "alice", 4000, null);
+
+        var bob = book.Stats(null).Single();
+        Assert.That((bob.Diverged, bob.DivergedTick, bob.Mismatch), Is.EqualTo((false, 3000, (string?)null)));
+    }
+
+    [Test]
+    public void ACleanWindowInTheSameOpenSegment_DoesNotClear()
+    {
+        var book = new SyncStatsBook(_ => true);
+        book.Compared("bob", "alice", 3000, "hash differs");
+        book.Compared("bob", "alice", 3500, null);
+
+        var bob = book.Stats(null).Single();
+        Assert.That((bob.Diverged, bob.DivergedTick, bob.Mismatch), Is.EqualTo((true, 3000, "hash differs")));
+    }
+
+    [Test]
+    public void ADivergedPlayer_ClearsAfterACleanWindowFollowingACloseAll()
+    {
+        var book = new SyncStatsBook(_ => true);
+        book.Compared("bob", "alice", 3000, "hash differs");
+        book.CloseAll("reference");
+        book.Compared("bob", "carol", 4000, null);
+
+        var bob = book.Stats(null).Single();
+        Assert.That((bob.Diverged, bob.DivergedTick, bob.Mismatch), Is.EqualTo((false, 3000, (string?)null)));
+    }
+
+    [Test]
+    public void ASecondDivergence_SetsTheFlagAndTheNewTick()
+    {
+        var book = new SyncStatsBook(_ => true);
+        book.Compared("bob", "alice", 3000, "first");
+        book.Close("bob", "forget");
+        book.Compared("bob", "alice", 4000, null);
+        book.Compared("bob", "alice", 9000, "second");
+
+        var bob = book.Stats(null).Single();
+        Assert.That((bob.Diverged, bob.DivergedTick, bob.Mismatch), Is.EqualTo((true, 9000, "second")));
+    }
+
+    [Test]
+    public void APlayerThatNeverReturns_StaysDiverged()
+    {
+        var book = new SyncStatsBook(_ => false);
+        book.Compared("bob", "alice", 3000, "hash differs");
+        book.Close("bob", "forget");
+
+        var bob = book.Stats(null).Single();
+        Assert.That((bob.Diverged, bob.DivergedTick), Is.EqualTo((true, 3000)));
+    }
+
+    [Test]
+    public void ACleanPlayer_IsNeverTouched()
+    {
+        var book = new SyncStatsBook(_ => true);
+        book.Compared("bob", "alice", 3000, null);
+        book.Close("bob", "forget");
+        book.Compared("bob", "alice", 4000, null);
+
+        var bob = book.Stats(null).Single();
+        Assert.That((bob.Diverged, bob.DivergedTick, bob.Mismatch), Is.EqualTo((false, -1, (string?)null)));
+    }
+
+    [Test]
+    public void AMismatchAfterTheOldSegmentClosed_IsANewDivergence()
+    {
+        var book = new SyncStatsBook(_ => true);
+        book.Compared("bob", "alice", 3000, "first");
+        book.Close("bob", "forget");
+        book.Compared("bob", "alice", 5000, "second");
+        book.Compared("bob", "alice", 5100, null);
+
+        var bob = book.Stats(null).Single();
+        Assert.That((bob.Diverged, bob.DivergedTick, bob.Mismatch), Is.EqualTo((true, 5000, "second")));
+    }
 }

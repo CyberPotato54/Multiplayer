@@ -23,6 +23,13 @@ public class UnhandledPacketTest
 
     private static ByteReader Cursor() => new([(byte)Packets.Client_Cursor]);
 
+    // A cursor packet as a client sends it: the id byte, then the serialized payload (map 1, an icon, a position).
+    private static ByteReader RealCursor()
+    {
+        var packet = new ClientCursorPacket(1) { map = 1, icon = 1, x = 5, z = 6 }.Serialize();
+        return new ByteReader([(byte)Packets.Client_Cursor, ..packet.data]);
+    }
+
     [Test]
     public void UnauthenticatedConnection_OnAStandaloneServer_IsClosedByAnUnreliableUnhandledPacket()
     {
@@ -80,5 +87,51 @@ public class UnhandledPacketTest
 
         Assert.That(stranger.conn.State, Is.EqualTo(ConnectionStateEnum.ServerJoining));
         Assert.That(errors.Count(e => e.StartsWith("No handler for packet")), Is.EqualTo(10));
+    }
+
+    // Rig round 4 (cd-rejoin) logged "No handler for packet Client_Cursor in state ServerLoading" about 0.2 s before a join
+    // point completed, around a rejoin: the rejoin request moves the server to ServerLoading and the client's cursor
+    // packets (every 50 ms, unreliable, so not ordered with the reliable request) can still arrive.
+    // A joiner stays in ServerLoading while a join point is being created, which these tests start.
+    private static ServerPlayer LoadingJoiner(MultiplayerServer server)
+    {
+        var issuer = server.playerManager.OnConnected(new RecordingConnection("issuer"));
+        issuer.conn.ChangeState(ConnectionStateEnum.ServerPlaying);
+        Assert.That(server.worldData.TryStartJoinPointCreation(true, issuer), Is.True);
+
+        var bob = server.playerManager.OnConnected(new RecordingConnection("bob"));
+        bob.conn.ChangeState(ConnectionStateEnum.ServerLoading);
+        Assert.That(bob.conn.State, Is.EqualTo(ConnectionStateEnum.ServerLoading));
+        return bob;
+    }
+
+    [Test]
+    public void CursorPacket_InTheLoadingState_IsDroppedWithoutALogLine_AndNothingIsRelayed()
+    {
+        var server = TestServers.Standalone();
+        var bob = LoadingJoiner(server);
+        var watcher = new RecordingConnection("watcher");
+        var other = new ServerPlayer(2, watcher);
+        watcher.serverPlayer = other;
+        watcher.ChangeState(ConnectionStateEnum.ServerPlaying);
+        server.playerManager.Players.Add(other);
+
+        for (var i = 0; i < 20; i++)
+            bob.HandleReceive(RealCursor(), reliable: false);
+
+        Assert.That(errors, Is.Empty, "no 'No handler' line and no 'Packet was not fully consumed' line");
+        Assert.That(bob.conn.State, Is.EqualTo(ConnectionStateEnum.ServerLoading));
+        Assert.That(watcher.SentPackets, Does.Not.Contain(Packets.Server_Cursor));
+    }
+
+    [Test]
+    public void OtherUnhandledPackets_InTheLoadingState_AreStillLogged()
+    {
+        var server = TestServers.Standalone();
+        var bob = LoadingJoiner(server);
+
+        bob.HandleReceive(new ByteReader([(byte)Packets.Client_WorldReady]), reliable: false);
+
+        Assert.That(errors, Is.EqualTo(new[] { "No handler for packet Client_WorldReady in state ServerLoading" }));
     }
 }

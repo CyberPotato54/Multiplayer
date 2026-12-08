@@ -47,6 +47,9 @@ namespace Multiplayer.Common
         // Hosted game: a command type only the server sends came from this player and that was logged.
         public bool serverOnlyRefusalLogged;
 
+        /// <summary>The faction whose command drop was logged for this player (FactionIdRules.IsHeldNpc), or -1.</summary>
+        public int npcDropLoggedFaction = -1;
+
         public string Username => conn.username;
         public int Latency => conn.Latency;
         public int FactionId { get; set; }

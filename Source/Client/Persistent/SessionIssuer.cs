@@ -38,6 +38,24 @@ public static class SessionIssuer
     public static void LeaveCommand(int? previous) => executingFactionId = previous;
 
     /// <summary>
+    /// The player id of the command that is executing (cmd.playerId, stamped by the server from the sending connection), or
+    /// null while no command is executing. It is set and cleared where <see cref="executingFactionId"/> is. It names the author
+    /// in texts, and since D7 the sitter guard reads it: the server stamps it, so every client reads the same value, and the
+    /// guard judges it with the saved sitter table (SitterGuard), never with a local fact.
+    /// </summary>
+    public static int? executingPlayerId;
+
+    /// <summary>Records the player id of the command about to run. The result goes to <see cref="LeavePlayer"/>.</summary>
+    public static int? EnterPlayer(int playerId)
+    {
+        var previous = executingPlayerId;
+        executingPlayerId = playerId;
+        return previous;
+    }
+
+    public static void LeavePlayer(int? previous) => executingPlayerId = previous;
+
+    /// <summary>
     /// The faction of the command that is executing (resolved from its own faction id, never from Faction.OfPlayer), or
     /// null while no command executes or when the id names no faction. Allows judges by the same value.
     /// </summary>

@@ -280,6 +280,10 @@ What does not come back:
 - A view older than 24 hours, a map that no longer exists, a colonist who is gone or has died, and everything for a
   player without a colony (a spectator).
 
+On a server that does not remember your colony, you join as a spectator and pick your colony afterwards. The game then
+waits for that for 60 seconds: when you pick your colony in that time, your last view comes back at that moment, once.
+Until then the game does not save a new view, so the view you remembered is not lost.
+
 Press Escape within 3 seconds after the join to skip the restore.
 
 The restore changes the map you look at the same way a click on another map does, so the other players see that you are
@@ -379,6 +383,52 @@ flight, your people on a map that is not your colony's, and open trades, caravan
 other open dialogs. "Leave anyway" goes on and "Stay" returns to the game. A second press of the window's X or Alt+F4
 while the list shows also leaves. When nothing keeps moving, no list shows and the leave goes on as before.
 
+When your server holds colonies that are away, your caravans and transport pods in flight wait with your maps, and they
+start again when your colony is played: press play to start your colony, and your caravans start with it. A caravan of a
+friend's held colony shows a lock on the world map. Quests with a timer keep running while you are away. A new server
+starts with these colony holds on; an older server whose owner has not switched them on keeps absent colonies running.
+
+### Letting a friend run your colony
+
+You can let a friend run your colony while you are away, for a limited time, on a server that has sitters on (the host sets
+`sitterMaxHours`; 0 means off).
+
+1. Before you leave, type `/sitter Sam 12` in the chat, with your friend's name and the hours. Leave the hours out for 24. The
+   server answers with the end time. A sit is never longer than the server's limit (48 hours unless the host changed it), and
+   the server says so when it cuts yours. A colony has one sitter at a time, and a friend can sit one colony at a time.
+2. Leave the game as usual. Your colony is held, as in section 8.
+3. Your friend types `/sitter take` when nobody from your colony is in the game (the take is refused while a member plays), or picks
+   your colony in the Factions window. The game moves them into your colony. They press play on a map to start it, and run it.
+4. The sit ends when the time is up, when a member of the colony types `/sitter end`, when your friend types `/sitter back`, or as
+   soon as one of you joins the game again. Your friend is then back in their own colony, and you get one mail that says how
+   long they ran it and how many threats and deaths your colony's machines reported. `/sitter list` shows the grants you gave
+   and received and the time left. A grant that was never used is told only when it ran out.
+
+A friend can still keep the colony alive and use everything it owns: orders, bills, zones, drafting, caravan orders, research,
+royal permits on the colony's own map. A sitter cannot give the colony away or act against another colony. A sitter cannot:
+
+| Group | What is refused |
+|---|---|
+| Giving goods or silver | trade, gifts to a faction, tribute, a ransom, the price of an AI core request, a trade request, gear dropped on another colony's map |
+| Giving people or quests | hand over a quest, banish, release a prisoner, free a slave, claim a pawn, abandon, settle |
+| Sending things away | pods or a shuttle sent to give things to another faction or colony or to attack, a caravan ordered to attack a settlement or to enter another colony's map, the loaded quest shuttle sent away, loading a quest shuttle |
+| Starting what cannot be undone | launch the ship to the stars, launch a gravship |
+| Acting on another colony | change the relations between colonies, use a royal permit on another colony's map |
+| Changing the colony's settings | change the colony's storyteller or difficulty (the button in the Factions window is greyed for a sitter) |
+
+A quest shuttle can leave by itself, so what is loaded into it can be gone: a sitter cannot load one, press its autoload toggle
+or order a colonist to board it. Without the Odyssey expansion, a shuttle a Royalty permit calls counts as a quest shuttle too.
+The shuttle of your own colony and transport pods are judged at their launch. A sitter can still release the colony's
+animals. When a sitter does something from the list, nothing happens and nothing is spent, and the sitter sees a message
+that names the owner. The `/sitter take` message lists the same refusals.
+
+If a later game or mod update changes something a guard hooks into, each player's game log (Player.log, not the
+server's log) shows one error naming the guard (`Sitter guard ... is not applied`). The guard then fails closed for a
+sitter: the matching action of a sitter is refused until the guard is fixed. Owners are never affected.
+
+With accounts off on the server, anyone who joins under your friend's name gets the grant. The server says so when you give it.
+Turn accounts on if that matters, or only grant a name you trust.
+
 ## 9. History and letters
 
 Your History tab lists what happened to your caravans, pods and quests while you were away. It also lists news about
@@ -402,6 +452,20 @@ quest row in your Quests tab shows "Handed over by <colony>". The quest stays an
 counted on your own map's clock. Only your colony may accept it; the Accept button of every other colony is greyed with the
 reason. You can let it expire like any offer. A colony can have at most 3 handed-over offers waiting, and a quest can be
 handed over once.
+
+Royalty's two opening quests, the hunted noble (day 8, with three colonists) and the deserter (day 26), come once to each
+colony, on that colony's own days, counted on its home map's clock. The noble needs three colonists and nobody with a royal
+title; neither quest comes to a colony on an extreme biome, and a colony the server holds waits. A colony founded in a world
+that is already past those days is offered them when it starts, unless it was created from tick zero.
+
+A quest that another quest starts, such as a sub-quest of a relic hunt or a follow-up of a refugee quest, belongs to the
+colony of the first quest. A quest that an item or a hack on a site map starts belongs to the colony working there.
+Each shows in that colony's Quests tab and is made with that colony's difficulty settings, except that a quest from an
+item or a scanner on a site map still takes its threat points from the default settings.
+
+The rare quests that wait out a cooldown (the Sanguophage quests, the orbital fugitive, the survey site, the gravship
+wreckage and the Anomaly distress signal) wait per colony, on the world clock: a quest offered to another colony does not
+delay yours. A colony's open relic hunt no longer stops the other colonies being offered one.
 
 ### Threat and death reports
 
@@ -429,6 +493,29 @@ ahead or behind. A colony that nobody plays keeps the tick it had when its playe
 
 Hold the pointer over a player in the chat list to read the colony's speed and clock. The window only reads. It closes
 with the X.
+
+### Colony difficulty
+
+Each colony has its own storyteller and difficulty, the dials of the game's storyteller picker. Raids, quests and
+events on a map follow the dials of the colony that owns it, and the other colonies keep their own. The Factions window
+shows the dials under each colony's name, as in "Storyteller: Cassandra Classic. Difficulty: Rough.", and every player
+sees the line of every colony. A game without colonies (multifaction off) has none of this and works as before.
+
+To change your colony's dials, press "Colony difficulty" on your colony's row in the Factions window. In a
+multifaction game, the Options "Change storyteller" page opens the same window. The window edits a copy of the dials.
+Change what you want, then press "Apply to <colony>" to send it, or "Reset my changes" to drop your changes. Nothing
+changes for anyone until you apply. The button is greyed when your colony cannot change its dials now, and its tooltip
+gives the reason. If the server is set to locked, only an admin can change the dials.
+
+A colony can change its dials once a day of world time (60,000 ticks). A new colony can make its first change at once. A
+refused change says how long is left, and a change that is refused after you pressed Apply shows you the reason. Every
+change is announced in chat to everyone, with the name of the player who made it, so everyone can see who changed what.
+The announcement changes nothing in the game and nothing in a save.
+
+Classic mortars is the same for the whole world. The Anomaly playstyle is copied from the world default when a colony
+is made and never changes. A new colony starts with a copy of the world default, which is at first the storyteller the
+world was created with and which an admin can change.
+Caravans, temporary maps and world events follow the world default.
 
 ## Appendix A. Without Steam
 

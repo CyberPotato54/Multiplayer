@@ -123,3 +123,24 @@ public sealed class KnownErrors
         return null;
     }
 }
+
+/// <summary>Errors that are known for one row only. The row's own failed check is the verdict there: the line says the same
+/// as the check, so it must not turn the run `inconclusive` (`error-unknown`) ahead of the failed check (R-SIT6: a missing
+/// sitter guard is logged once as `Sitter guard ... is not applied: ...` and `sitter-guards - ok` reads the guard's name).
+/// Every other row, the server and the replays treat the line as unknown.</summary>
+public static class RowKnownErrors
+{
+    public static readonly IReadOnlyDictionary<string, Regex> ByScenario = new Dictionary<string, Regex>
+    {
+        [SitterScenarios.GuardsRow] = new(@"^Sitter guard .+ is not applied: ", RegexOptions.CultureInvariant),
+    };
+
+    /// <summary>Whether this scenario lists the error's first line as known for itself. A simulation text never is.</summary>
+    public static bool Covers(string? scenario, string text)
+    {
+        if (scenario == null || !ByScenario.TryGetValue(scenario, out var pattern) || KnownErrors.IsSimulationText(text))
+            return false;
+        var newline = text.IndexOfAny([(char)13, (char)10]);
+        return pattern.IsMatch(newline < 0 ? text : text[..newline]);
+    }
+}

@@ -13,6 +13,10 @@ public static class LeaveCheckLine
     /// <summary>The event the batch driver writes before it presses the list's Leave anyway.</summary>
     public const string PressName = "leave-anyway";
 
+    /// <summary>The optional argument of `quit-save`: a windowed instance presses the leave list's Leave anyway too (rig round 8,
+    /// sitter-refuse: A's quit save stood at the caravan warning). A batch instance presses it without the argument.</summary>
+    public const string AnywayArgument = "anyway";
+
     public static (string Key, string Value)[] Fields(string via, IReadOnlyList<string[]> items)
     {
         var kinds = new List<string>();

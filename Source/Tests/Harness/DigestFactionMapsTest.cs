@@ -91,6 +91,30 @@ public class DigestFactionMapsTest
         mp.Should().Contain("map.zoneManager").And.Contain("map.designationManager");
     }
 
+    // A PawnFlyer's Position is written by drawing (RecomputePosition from DrawPos and DynamicDrawPhaseAt, decompile
+    // RimWorld/PawnFlyer.cs), so the client that views the map moves an in-flight flyer and the other does not (rig round 9, dlc-mono3,
+    // thing 82652, a PawnFlyer_Stun of a pit gate emergence). The digest hashes no position for it.
+    [Test]
+    public void AFlyersPosition_IsNotHashed_EveryOtherThingsIs()
+    {
+        FlyerDigest.Cell(true, 10, 0, 20).Should().Equal(FlyerDigest.Unowned, FlyerDigest.Unowned, FlyerDigest.Unowned);
+        FlyerDigest.Cell(true, 11, 0, 20).Should().Equal(FlyerDigest.Cell(true, 10, 0, 20));
+        FlyerDigest.Cell(false, 10, 0, 20).Should().Equal(10, 0, 20);
+        FlyerDigest.Cell(false, 11, 0, 20).Should().NotEqual(FlyerDigest.Cell(false, 10, 0, 20));
+        FlyerDigest.Unowned.Should().Be(-2);
+    }
+
+    [Test]
+    public void TheDigest_HashesAThingThroughTheFlyerRule()
+    {
+        var digest = File.ReadAllText(Path.Combine(Root(), "Source", "HarnessDriver", "Digest.cs"));
+        var at = digest.IndexOf("private static int[] ThingInts", StringComparison.Ordinal);
+        at.Should().BeGreaterThan(0);
+        var body = digest.Substring(at, 700);
+        body.Should().Contain("FlyerDigest.Cell(t is PawnFlyer").And.Contain("cell[0], cell[1], cell[2]")
+            .And.NotContain("t.def.shortHash, t.positionInt.x");
+    }
+
     private static string Root()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

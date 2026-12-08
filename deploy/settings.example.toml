@@ -18,6 +18,10 @@ autosaveInterval = 1.0
 autosaveUnit = "Days"
 standaloneDesyncCheck = "Log"
 pauseOnJoin = false
+# The colony difficulty mode a NEW world starts with: "free" (a colony's players change their own storyteller and dials, once a
+# world day) or "locked" (only an admin does). The world keeps its own mode from then on; an admin switches it in the Factions window.
+# colonyDifficulty = "free"
+# A 0.1.2 server ignores this line (it has no colony difficulty), so nothing needs to be deleted before going back.
 # Greyed-out actions that are not safe in multiplayer yet stay greyed out while this is false. Keep it false on a
 # world people play; see "Allowing unsafe actions for tests" in docs/hosting-unraid.md.
 allowUnsafeActions = false
@@ -40,20 +44,27 @@ factions = "Owned"
 message = ["Welcome to Example Rim."]
 
 # Lag and offline colonies; see "Lag and colonies on their own clocks" in docs/hosting-unraid.md.
-# After the owner checks pass: waitSeconds = 20 on any world; holdMaps = true and mapSpeed = "Owners"
-# on a world uploaded with async time.
+# A new server starts with the safe setup: a colony whose players are all away is paused (the colony holds), only a
+# colony's own players set the speed of its maps, and a player who holds the clock for 20 seconds is skipped. The hold
+# needs a world uploaded with async time and factions = "Owned" or "Remember" (see "Colonies that stay paused while the
+# players are away"). A settings.toml that leaves these keys out keeps them off.
 [lag]
 pauseBehindTicks = 90
 maxSlowdownPercent = 200
 maxFrameTimePercent = 400
-waitSeconds = 0
+waitSeconds = 20
 catchUpTicks = 30
 
 [offline]
-holdMaps = false
+holdMaps = true
 reassertSeconds = 300
 maxMapsPerFaction = 8
-mapSpeed = "Everyone"
+mapSpeed = "Owners"
+# sitterMaxHours (0 to 336, default 48) is the longest a friend may run an absent player's colony after /sitter.
+# 0 turns sitters off. Needs holdMaps = true and factions = "Owned". A 0.1.2 server refuses to start with
+# sitterMaxHours in [offline] (it reads it as an unknown key): delete it before going back. It is commented out here
+# so that a copy of this file starts on the default (48) and can go back without the edit.
+# sitterMaxHours = 48
 
 # Desync healing (needs standaloneDesyncCheck = "Log"). A player whose game differs from the reference is told in the
 # chat and reloaded from a join point that the reference makes. heal = false turns it off; a reload applies it.

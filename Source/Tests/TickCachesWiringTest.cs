@@ -20,6 +20,9 @@ public class TickCachesWiringTest
 
     private static MethodDeclarationSyntax Reset() => ClientSource.Method(HelperSource, "TickCaches", "Reset");
 
+    // The two CanRun loops live in ResetCanRun, which Reset calls (CanRunResetWiringTest pins that call).
+    private static MethodDeclarationSyntax ResetCanRun() => ClientSource.Method(HelperSource, "TickCaches", "ResetCanRun");
+
     private static string Squash(string text) => string.Concat(text.Where(c => !char.IsWhiteSpace(c)));
 
     private static ConstructorDeclarationSyntax GameConstructor()
@@ -73,7 +76,7 @@ public class TickCachesWiringTest
     [Test]
     public void EveryIncidentWorkerThatExistsGetsItsDefaults()
     {
-        var reset = Reset();
+        var reset = ResetCanRun();
         var loop = LoopOver(reset, "IncidentDef");
         Assert.That(WrittenMembers(loop), Is.EquivalentTo(new[] { "lastCheckCanRunTick=0", "lastCanRunResult=false" }));
 
@@ -87,7 +90,7 @@ public class TickCachesWiringTest
     public void TheResetNeverCreatesAWorker()
     {
         // IncidentDef.Worker creates the worker of a def that no one has asked yet. A fresh process has none.
-        var names = Reset().DescendantNodes().OfType<IdentifierNameSyntax>().Select(i => i.Identifier.Text).ToList();
+        var names = ResetCanRun().DescendantNodes().OfType<IdentifierNameSyntax>().Select(i => i.Identifier.Text).ToList();
         Assert.That(names, Has.None.EqualTo("Worker"));
         Assert.That(names, Does.Contain("workerInt"));
     }
@@ -95,7 +98,7 @@ public class TickCachesWiringTest
     [Test]
     public void EveryQuestScriptGetsItsDefaults()
     {
-        var reset = Reset();
+        var reset = ResetCanRun();
         var loop = LoopOver(reset, "QuestScriptDef");
         var variable = loop.Identifier.Text;
         Assert.That(Assignments(loop), Is.EquivalentTo(new[]
@@ -172,10 +175,14 @@ public class TickCachesWiringTest
     [Test]
     public void TheResetWritesNothingElse()
     {
-        Assert.That(WrittenMembers(Reset()), Is.EquivalentTo(new[]
+        // The five CanRun members are written by ResetCanRun, which Reset calls.
+        Assert.That(WrittenMembers(ResetCanRun()), Is.EquivalentTo(new[]
         {
             "lastCheckCanRunTick=0", "lastCanRunResult=false",
-            "lastCheckCanRunTick=0", "lastCheckCanRunPoints=0", "lastCanRunResult=false",
+            "lastCheckCanRunTick=0", "lastCheckCanRunPoints=0", "lastCanRunResult=false"
+        }));
+        Assert.That(WrittenMembers(Reset()), Is.EquivalentTo(new[]
+        {
             "fireCount=0", "lastFireCountUpdateTick=0",
             "lastCalculatedCandidatesTick=-99999",
             "canGetResourcesCacheTick=-1",

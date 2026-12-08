@@ -179,6 +179,7 @@ public class BootstrapWindowWiringTest
             "Async time: on\n" +
             "Multifaction: on\n" +
             "Time control: Everyone controls\n" +
+            "Colony difficulty: Colonies choose\n" +
             "The world keeps them for good. To change them, edit settings.toml on the server and restart it before you " +
             "create the game."));
 
@@ -215,6 +216,17 @@ public class BootstrapWindowWiringTest
         Assert.That(calls, Does.Contain("SettingsPresets.ApplyFlat"));
         Assert.That(ClientSource.Root("Windows/BootstrapConfiguratorWindow.SettingsUi.cs").ToString(),
             Does.Not.Contain("serverRules"));
+    }
+
+    // Item 1 of the scale stream: the window opens on Drop-in world, so a click-through server reads the safe setup (only the wait rule is active until accounts and owned colonies are on).
+    [Test]
+    public void TheConstructor_OpensOnTheDropInPlayStyle()
+    {
+        var ctor = ClientSource.Root(Window).DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+            .Single(c => c.Identifier.Text == Type).ToString();
+
+        Assert.That(ctor, Does.Contain("SettingsPresets.ApplyFlat(settings, \"dropin\")"));
+        Assert.That(ctor, Does.Not.Contain("settings.preset = \"\";"));
     }
 
     [Test]

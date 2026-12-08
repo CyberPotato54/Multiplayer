@@ -182,6 +182,36 @@ public class SessionIssuerTest
         Assert.That(Executing(), Is.Null);
     }
 
+    // The executing player id (D7) is entered and left like the faction id, so a nested command restores the outer author
+    [Test]
+    public void ANestedCommand_PutsTheOuterPlayerBack()
+    {
+        object? Executing() => asm.GetType(IssuerArea.Helper)!.GetField("executingPlayerId")!.GetValue(null);
+
+        var outer = IssuerArea.Static(asm, IssuerArea.Helper, "EnterPlayer", 3);
+        var inner = IssuerArea.Static(asm, IssuerArea.Helper, "EnterPlayer", 8);
+        Assert.That(Executing(), Is.EqualTo(8));
+        IssuerArea.Static(asm, IssuerArea.Helper, "LeavePlayer", inner);
+        Assert.That(Executing(), Is.EqualTo(3));
+        IssuerArea.Static(asm, IssuerArea.Helper, "LeavePlayer", outer);
+        Assert.That(Executing(), Is.Null);
+    }
+
+    [Test]
+    public void ThePlayerIdAndTheFactionId_AreIndependent_SoOneLeaveDoesNotClearTheOther()
+    {
+        object? Faction() => asm.GetType(IssuerArea.Helper)!.GetField("executingFactionId")!.GetValue(null);
+        object? Player() => asm.GetType(IssuerArea.Helper)!.GetField("executingPlayerId")!.GetValue(null);
+
+        var f = IssuerArea.Static(asm, IssuerArea.Helper, "EnterCommand", 11);
+        var p = IssuerArea.Static(asm, IssuerArea.Helper, "EnterPlayer", 4);
+        IssuerArea.Static(asm, IssuerArea.Helper, "LeavePlayer", p);
+        Assert.That(Faction(), Is.EqualTo(11));
+        Assert.That(Player(), Is.Null);
+        IssuerArea.Static(asm, IssuerArea.Helper, "LeaveCommand", f);
+        Assert.That(Faction(), Is.Null);
+    }
+
     // ---- The synced transferable count (SyncFields.SyncTradeableCount) ----
 
     private bool RefusesCount(object session)

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Net;
+using Multiplayer.Common.Multifaction;
 using Multiplayer.Common.Networking.Packet;
 using Multiplayer.Common.Util;
 
@@ -37,6 +38,9 @@ namespace Multiplayer.Common
         public bool allowUnsafeActions;
         // The play-style preset of settings.toml ("" for none, else a name of SettingsPresets). Read by SettingsFile.
         public string preset = "";
+        // The colony difficulty mode a NEW world starts with ("free": a colony's players change their own dials, "locked": only an
+        // admin does). The world owns the mode from then on (MultiplayerGameComp.colonyDifficultyMode).
+        public ColonyDifficultyMode colonyDifficulty = ColonyDifficultyPolicy.DefaultMode;
 
         /// <summary>A copy with every setting. Each field is a value or a string, so nothing is shared.</summary>
         public ServerSettings Copy() => (ServerSettings)MemberwiseClone();
@@ -86,6 +90,7 @@ namespace Multiplayer.Common
             ScribeLike.Look(ref standaloneDesyncCheck, "standaloneDesyncCheck", StandaloneDesyncCheck.Log);
             ScribeLike.Look(ref allowUnsafeActions, "allowUnsafeActions");
             ScribeLike.Look(ref preset!, "preset", "");
+            ScribeLike.Look(ref colonyDifficulty, "colonyDifficulty", ColonyDifficultyPolicy.DefaultMode);
         }
 
         // allowUnsafeActions and password are left out: only settings.toml sets them.
@@ -118,6 +123,10 @@ namespace Multiplayer.Common
             buf.BindEnum(ref settings.timeControl);
             // protocol 5711: the preset's name
             buf.Bind(ref settings.preset, maxLength: 16);
+            // protocol 5712: the colony difficulty mode of a new world. A byte that is no mode reads as the default.
+            buf.BindEnum(ref settings.colonyDifficulty);
+            if (!buf.isWriting && ColonyDifficultyModes.FromByte((byte)settings.colonyDifficulty) == null)
+                settings.colonyDifficulty = ColonyDifficultyPolicy.DefaultMode;
         };
     }
 

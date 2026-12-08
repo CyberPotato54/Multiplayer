@@ -33,6 +33,9 @@ public sealed class FactionMemory
         public int Since;
         public readonly SortedSet<string> Members = new(StringComparer.Ordinal);
         public string? ClaimedBy;
+
+        /// <summary>Members an admin or the console recorded (provenance). A member who got in by their own move is not here.</summary>
+        public readonly SortedSet<string> Vouched = new(StringComparer.Ordinal);
     }
 
     private sealed class PendingInvite
@@ -95,6 +98,17 @@ public sealed class FactionMemory
 
     public bool IsMember(string key, int factionId) =>
         entries.TryGetValue(factionId, out var entry) && entry.Members.Contains(key);
+
+    /// <summary>
+    /// True when an admin or the console recorded a member of the colony. A colony that only members of their own move
+    /// (a claim) hold is no record the server can trust: a forged move into any id makes one (final check, trust rule).
+    /// </summary>
+    public bool IsVouched(int factionId) =>
+        entries.TryGetValue(factionId, out var entry) && entry.Members.Overlaps(entry.Vouched);
+
+    /// <summary>True when the key is a member of the colony and an admin or the console recorded that membership.</summary>
+    public bool IsVouchedMember(string key, int factionId) =>
+        entries.TryGetValue(factionId, out var entry) && entry.Members.Contains(key) && entry.Vouched.Contains(key);
 
     public string? ClaimedBy(int factionId) => entries.TryGetValue(factionId, out var entry) ? entry.ClaimedBy : null;
 
@@ -245,6 +259,7 @@ public sealed class FactionMemory
         if (entry != null && entry.Members.Contains(key))
         {
             invites.Remove((key, factionId));
+            if (entry.Vouched.Add(key)) WriteNow();
             return true;
         }
 
@@ -255,6 +270,7 @@ public sealed class FactionMemory
         if (entry == null)
             entries[factionId] = entry = new Entry { Since = server.gameTimer };
         entry.Members.Add(key);
+        entry.Vouched.Add(key);
         invites.Remove((key, factionId));
         ServerLog.Log($"{name} is now a member of faction {factionId}, by {source}.");
         WriteNow();
@@ -264,6 +280,7 @@ public sealed class FactionMemory
     public bool RemoveMember(string key, string name, int factionId, string source)
     {
         if (!entries.TryGetValue(factionId, out var entry) || !entry.Members.Remove(key)) return false;
+        entry.Vouched.Remove(key);
         if (entry.ClaimedBy == key) entry.ClaimedBy = null;
         if (homes.TryGetValue(key, out var home) && home == factionId) homes.Remove(key);
         ServerLog.Log($"{name} is no longer a member of faction {factionId}, by {source}.");
@@ -288,6 +305,7 @@ public sealed class FactionMemory
         foreach (var entry in entries.Values)
         {
             if (entry.Members.Remove(key)) changed = true;
+            entry.Vouched.Remove(key);
             if (entry.ClaimedBy == key)
             {
                 entry.ClaimedBy = null;
@@ -413,6 +431,10 @@ public sealed class FactionMemory
             sb.Append("members = [")
                 .Append(string.Join(", ", pair.Value.Members.Select(m => "\"" + m + "\"")))
                 .Append("]\n");
+            if (pair.Value.Vouched.Count > 0)
+                sb.Append("vouched = [")
+                    .Append(string.Join(", ", pair.Value.Vouched.Where(v => pair.Value.Members.Contains(v)).Select(m => "\"" + m + "\"")))
+                    .Append("]\n");
             if (pair.Value.ClaimedBy != null) sb.Append("claimedBy = \"").Append(pair.Value.ClaimedBy).Append("\"\n");
             sb.Append('\n');
         }
@@ -423,8 +445,29 @@ public sealed class FactionMemory
         return sb.ToString();
     }
 
-    public void Load(int loadedTick)
+    /// <summary>True when the last Load could read the file and write what it dropped (or had nothing to drop).</summary>
+    public bool CutIntact { get; private set; } = true;
+
+    /// <summary>The colony ids the last Load dropped (recorded after the loaded tick, or by commands that were set aside).</summary>
+    public IReadOnlyList<int> DroppedByLoad => droppedIds;
+
+    private readonly List<int> droppedIds = new();
+
+    /// <summary>
+    /// Reads the file and drops the colonies recorded after loadedTick. When a start set player commands aside, the
+    /// colonies recorded at or after setAsideFrom whose id madeBySetAside names are dropped too: the commands that
+    /// made them are gone. A colony the world had stays.
+    /// </summary>
+    public void Load(int loadedTick, int? setAsideFrom = null, Func<int, bool>? madeBySetAside = null, int setAsideTo = int.MaxValue)
     {
+        LoadCore(loadedTick, setAsideFrom, madeBySetAside, setAsideTo);
+        CutIntact = !readFailed && !writeFailing;
+    }
+
+    private void LoadCore(int loadedTick, int? setAsideFrom, Func<int, bool>? madeBySetAside, int setAsideTo)
+    {
+        writeFailing = false;
+        droppedIds.Clear();
         entries.Clear();
         homes.Clear();
         invites.Clear();
@@ -457,14 +500,19 @@ public sealed class FactionMemory
         }
 
         var dropped = false;
-        foreach (var id in entries.Where(p => p.Value.Since > loadedTick).Select(p => p.Key).ToList())
+        foreach (var id in entries.Where(p => p.Value.Since > loadedTick ||
+                     (setAsideFrom is { } from && p.Value.Since >= from && p.Value.Since <= setAsideTo &&
+                      madeBySetAside?.Invoke(p.Key) != false))
+                     .Select(p => p.Key).ToList())
         {
             var since = entries[id].Since;
+            droppedIds.Add(id);
             entries.Remove(id);
             foreach (var key in homes.Where(h => h.Value == id).Select(h => h.Key).ToList())
                 homes.Remove(key);
-            ServerLog.Log($"Faction memory: dropped faction {id}, recorded at tick {since}, " +
-                          $"after the loaded tick {loadedTick}.");
+            ServerLog.Log(since > loadedTick
+                ? $"Faction memory: dropped faction {id}, recorded at tick {since}, after the loaded tick {loadedTick}."
+                : $"Faction memory: dropped faction {id}, recorded at tick {since}, from commands that were set aside.");
             dropped = true;
         }
 
@@ -548,6 +596,19 @@ public sealed class FactionMemory
                         if (item is not string key || !AccountFile.KeyPattern.IsMatch(key))
                             return LineOf(tablePath + ".members");
                         entry.Members.Add(key);
+                    }
+                }
+
+                // Provenance (absent in a file of an older server: every member then counts as a claim).
+                if (table.TryGetValue("vouched", out var vouchedValue))
+                {
+                    if (vouchedValue is not TomlArray vouched) return LineOf(tablePath + ".vouched");
+                    if (vouched.Count > MaxMembers) return LineOf(tablePath + ".vouched");
+                    foreach (var item in vouched)
+                    {
+                        if (item is not string key || !AccountFile.KeyPattern.IsMatch(key))
+                            return LineOf(tablePath + ".vouched");
+                        if (entry.Members.Contains(key)) entry.Vouched.Add(key);
                     }
                 }
 

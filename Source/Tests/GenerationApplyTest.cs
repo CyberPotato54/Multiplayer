@@ -97,6 +97,14 @@ public class GenerationApplyTest
     }
 
     [Test]
+    public void JoinPointFinish_ForgetsTheTickOfAnEarlierSetAside()
+    {
+        SavedFile("setaside.bin", new byte[8]);
+        Finish(joinPoint: true);
+        Assert.That(File.Exists(SavedPath("setaside.bin")), Is.False);
+    }
+
+    [Test]
     public void RollbackFinish_MakesListedFilesEqual_RemovesWalkableUnlisted_KeepsBadAndLarge()
     {
         File.WriteAllText(SavedPath("factions.toml"), "a = 2\n");

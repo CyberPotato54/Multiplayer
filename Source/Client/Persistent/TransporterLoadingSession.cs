@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Multiplayer.API;
+using Multiplayer.Client.Factions;
 using Multiplayer.Client.Persistent;
 using RimWorld;
 using Verse;
@@ -63,6 +64,7 @@ namespace Multiplayer.Client
         public void TryAccept()
         {
             if (!SessionIssuer.Allows(this)) return;
+            if (SitterShuttles.LoadingRefused(transporters)) return; // D7: a quest shuttle can leave by itself
 
             if (PrepareDummyDialog().TryAccept())
                 Remove();

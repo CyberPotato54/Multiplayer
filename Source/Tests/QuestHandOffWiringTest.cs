@@ -161,7 +161,7 @@ public class QuestHandOffWiringTest
         var init = Squash(ClientSource.Method("Syncing/Game/SyncMethods.cs", "SyncMethods", "Init").ToString());
 
         Assert.That(init, Does.Contain(
-            "SyncMethod.Register(typeof(QuestHandOff),nameof(QuestHandOff.Give)).CancelIfAnyArgNull();"));
+            "SyncMethod.Register(typeof(QuestHandOff),nameof(QuestHandOff.Give)).RefusedForSitters().CancelIfAnyArgNull();"));
     }
 
     [Test]

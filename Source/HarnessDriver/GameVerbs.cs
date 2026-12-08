@@ -463,7 +463,8 @@ namespace Multiplayer.Harness.Driver
 
     /// <summary>quit-save: asks the menu's own quit to main menu, which runs the client's quit save when its
     /// saveOnQuit setting says so. It finishes once no flow runs and the game is at the entry state. The flow's own
-    /// limits (10, 120 and 120 s) add up below the verb's 300 s.</summary>
+    /// limits (10, 120 and 120 s) add up below the verb's 300 s. `quit-save anyway` also presses the leave list's Leave anyway on a
+    /// windowed instance (a batch instance does it without the argument), for a role that quits with a caravan out.</summary>
     internal sealed class QuitSaveVerb : Verb
     {
         private readonly PlanRunner runner;
@@ -480,6 +481,7 @@ namespace Multiplayer.Harness.Driver
         {
             if (!Mp.ClientPlaying())
                 throw new InvalidOperationException("quit-save needs a playing client, state is " + Mp.ClientState());
+            LeaveEvents.PressWhenWindowed = args.Count == 1 && args[0] == LeaveCheckLine.AnywayArgument;
             runner.Events.Write("quit-save", ("timer", Mp.Timer().ToString(CultureInfo.InvariantCulture)));
             runner.Events.Flush();
             Mp.BeginQuitSave();

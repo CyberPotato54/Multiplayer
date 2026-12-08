@@ -1,5 +1,6 @@
 using HarmonyLib;
 using LudeonTK;
+using Multiplayer.Client.Patches;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using RimWorld;
@@ -63,6 +64,13 @@ namespace Multiplayer.Client
 
             Log.Message($"Debug tool {source} ({cursorX}, {cursorZ}) {currentHash} {path}");
 
+            // A global command of an action that reads Find.CurrentMap runs with no current map on every PC, so each PC
+            // takes the sender's world path (Add Game Condition adds to the world). The view is put back in the finally.
+            bool pinnedNoMap = false;
+            sbyte prevMapIndex = 0;
+            var prevWantedMode = WorldRenderMode.None;
+            var prevLastRenderMode = WorldRenderMode.None;
+
             try
             {
                 if (source == DebugSource.Tree)
@@ -70,6 +78,15 @@ namespace Multiplayer.Client
                     var node = RecreateGraphAndGetNode(path);
                     if (node != null)
                     {
+                        if (Multiplayer.MapContext == null && DebugCommandScopePolicy.ReadsCurrentMap(path))
+                        {
+                            pinnedNoMap = true;
+                            prevMapIndex = Current.Game.currentMapIndex;
+                            prevWantedMode = Find.World.renderer.wantedMode;
+                            prevLastRenderMode = WorldRenderModePatch.LastRenderMode;
+                            Current.Game.currentMapIndex = -1;
+                        }
+
                         node.Enter(null);
                         if (node.actionType is DebugActionType.ToolMap or DebugActionType.ToolWorld or DebugActionType.ToolMapForPawns)
                         {
@@ -101,6 +118,13 @@ namespace Multiplayer.Client
             }
             finally
             {
+                if (pinnedNoMap)
+                {
+                    Current.Game.currentMapIndex = prevMapIndex;
+                    Find.World.renderer.wantedMode = prevWantedMode;
+                    WorldRenderModePatch.LastRenderMode = prevLastRenderMode;
+                }
+
                 if (TickPatch.currentExecutingCmdIssuedBySelf && DebugTools.curTool != null && DebugTools.curTool != state.tool)
                 {
                     var map = Multiplayer.MapContext;
@@ -269,6 +293,39 @@ namespace Multiplayer.Client
         }
     }
 
+    // Vanilla's "Do incident" family asks the private DebugActionsIncidents.GetTarget, which reads the
+    // executing PC's view: the world while WorldSelected, else Find.CurrentMap. A PC in the world view, or a joiner
+    // with no map yet, then fired the incident at the world where the sender fired it at a map, and the PCs
+    // diverged. While a debug command runs, the target comes from the command: its map, else the world object the
+    // command rebuilt as the selection, else the world (DebugIncidentTargetPolicy).
+    [HarmonyPatch]
+    static class DebugIncidentTargetPatch
+    {
+        static MethodBase TargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(DebugActionsIncidents), "GetTarget")
+            ?? throw new MissingMethodException("DebugActionsIncidents.GetTarget is gone; the incident target of a synced debug command is no longer pinned");
+
+        static bool Prefix(ref IIncidentTarget __result)
+        {
+            if (Multiplayer.Client == null || !Multiplayer.ExecutingCmdDebugTool) return true;
+
+            var selected = Find.WorldSelector.SingleSelectedObject as IIncidentTarget;
+            switch (DebugIncidentTargetPolicy.Decide(Multiplayer.MapContext != null, selected != null))
+            {
+                case DebugIncidentTarget.Map:
+                    __result = Multiplayer.MapContext;
+                    break;
+                case DebugIncidentTarget.SelectedWorldObject:
+                    __result = selected;
+                    break;
+                default:
+                    __result = Find.World;
+                    break;
+            }
+            return false;
+        }
+    }
+
     [HarmonyPatch(typeof(DebugActionNode), nameof(DebugActionNode.Enter))]
     static class DebugActionNodeEnter
     {
@@ -291,16 +348,29 @@ namespace Multiplayer.Client
             public DebugActionNode node;
             public Action original;
 
+            // A global command sets no map index, so an action that reads Find.CurrentMap would read each PC's own view.
+            // The sender's current map goes with the command for those actions even from the world view; a sender with no
+            // map stays global (DebugCommandScopePolicy).
             public void Action()
             {
                 if (Multiplayer.Client == null || Multiplayer.ExecutingCmds || !DebugSync.ShouldHandle())
                     original();
+                else if (DebugCommandScopePolicy.Decide(
+                             node.NodePath(),
+                             Find.CurrentMap != null,
+                             WorldRendererUtility.WorldSelected
+                         ) == DebugCommandScope.Refuse)
+                    Messages.Message(DebugCommandScopeTexts.OpenAMapFirst, MessageTypeDefOf.RejectInput, false);
                 else
                     DebugSync.SendCmd(
                         DebugSource.Tree,
                         0,
                         node.NodePath(),
-                        WorldRendererUtility.WorldSelected ? null : Find.CurrentMap
+                        DebugCommandScopePolicy.Decide(
+                            node.NodePath(),
+                            Find.CurrentMap != null,
+                            WorldRendererUtility.WorldSelected
+                        ) == DebugCommandScope.Map ? Find.CurrentMap : null
                     );
             }
         }

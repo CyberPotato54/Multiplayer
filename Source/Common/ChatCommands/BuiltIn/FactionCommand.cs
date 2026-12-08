@@ -132,8 +132,10 @@ public class FactionCommand : ChatCommand
         memory.SetHome(key, id);
         if (OnlinePlayer(key) is { } target && target.FactionId != id)
         {
+            var old = target.FactionId;
             target.FactionId = id;
             Server.SendToPlaying(new ServerSetFactionPacket(target.id, id));
+            Server.sitters?.OnFactionChanged(target, old);
         }
 
         context.Source.SendMsg($"{shown} is now a member of faction {id}.");
@@ -167,6 +169,7 @@ public class FactionCommand : ChatCommand
             var spectators = Server.worldData.spectatorFactionId;
             target.FactionId = spectators;
             Server.SendToPlaying(new ServerSetFactionPacket(target.id, spectators));
+            Server.sitters?.OnFactionChanged(target, id);
         }
 
         context.Source.SendMsg($"{shown} is no longer a member of faction {id}.");
@@ -258,6 +261,7 @@ public class FactionCommand : ChatCommand
                 var spectators = Server.worldData.spectatorFactionId;
                 caller.FactionId = spectators;
                 Server.SendToPlaying(new ServerSetFactionPacket(caller.id, spectators));
+                Server.sitters?.OnFactionChanged(caller, id);
                 context.Source.SendMsg($"You left faction {id}.");
                 break;
             case LeaveResult.LastMember:

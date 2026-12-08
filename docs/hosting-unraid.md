@@ -1,6 +1,6 @@
 # Hosting the dedicated server on Unraid
 
-Status: this runbook describes the release image of v0.1.2, `ghcr.io/cyberpotato54/multiplayer:0.1.2`.
+Status: this runbook describes the release image of v0.1.3, `ghcr.io/cyberpotato54/multiplayer:0.1.3`.
 
 This runbook runs the fork's dedicated server as a Docker container on an Unraid server `<server>` (`<server-ip>`).
 It is also the deeper reference for every host: `docs/hosting.md` is the short guide for Linux Docker and Docker
@@ -22,12 +22,12 @@ and "close the tunnel" switching it off.
 The release image is on the GitHub container registry. Pull it on the server:
 
 ```bash
-docker pull ghcr.io/cyberpotato54/multiplayer:0.1.2
+docker pull ghcr.io/cyberpotato54/multiplayer:0.1.3
 ```
 
-The image's tag names the mod's build. Image `0.1.2` is the server of the Workshop build of version 0.1.2 (protocol
-5711, build id in `deploy/release-build.txt`), and a client joins only a server of its own build. Version 0.1.1 ran
-protocol 5710, and its games cannot join a 0.1.2 server. Use the tag that matches the mod your players run, never `latest`. When the Workshop
+The image's tag names the mod's build. Image `0.1.3` is the server of the Workshop build of version 0.1.3 (protocol
+5712, build id in `deploy/release-build.txt`), and a client joins only a server of its own build. Version 0.1.2 ran
+protocol 5711 and 0.1.1 ran 5710, and their games cannot join a 0.1.3 server. Use the tag that matches the mod your players run, never `latest`. When the Workshop
 mod updates, move to the image of the new build (see "Updating to a new main"). The image is about 206 MB.
 
 ### Building the image yourself
@@ -36,8 +36,8 @@ A local build is the same server only when it builds the same source with the re
 tag and build from `Source/` with the id in `deploy/release-build.txt`:
 
 ```bash
-git checkout v0.1.2
-docker build --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t ghcr.io/cyberpotato54/multiplayer:0.1.2 -f Source/Server/Dockerfile Source
+git checkout v0.1.3
+docker build --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t ghcr.io/cyberpotato54/multiplayer:0.1.3 -f Source/Server/Dockerfile Source
 ```
 
 The Dockerfile needs BuildKit. `docker build` uses it when the buildx plugin is installed (`docker buildx version`
@@ -45,7 +45,7 @@ prints a version), and the legacy builder stops at the first `FROM`. `docker bui
 works.
 
 The id goes in by hand because the Docker context has no `.git` directory, and `Common.csproj` would otherwise take it
-from `git describe`. The server reports it as its build (`0.1.2+` and the id), and a client with `sameBuildOnly` (the
+from `git describe`. The server reports it as its build (`0.1.3+` and the id), and a client with `sameBuildOnly` (the
 default) joins only a server whose build string equals its own. The id is the short hash of the commit the Workshop mod
 was built from, in the fork's development repository. This repository receives each release as one snapshot commit
 with another hash, so `git rev-parse` gives a build string that no released client accepts. Use the id in
@@ -79,7 +79,7 @@ Each release keeps its own tag, so an older release can be put back by running i
 | Setting | Value |
 | --- | --- |
 | Name | `rimworld-mp` |
-| Repository | `ghcr.io/cyberpotato54/multiplayer:0.1.2` |
+| Repository | `ghcr.io/cyberpotato54/multiplayer:0.1.3` |
 | Network | `bridge` |
 | Port | `30502` UDP to `30502` |
 | Path | `/data` to `/mnt/user/appdata/rimworld-mp` |
@@ -168,6 +168,8 @@ The container keeps everything under `/data`, which is `/mnt/user/appdata/rimwor
 | `players.toml` | The accounts: names, password verifiers, device key hashes and admin flags, mode 600. Present only with accounts on. See "Accounts and admins". |
 | `server-secret.bin` | 32 random bytes that the server makes at its first start, mode 600. It keeps the login challenge of a name that does not exist looking like a real one, and it salts a plain `password` of `settings.toml`. Keep it in backups. A start with a file of another length stops with `server-secret.bin in the data directory must hold 32 bytes. Restore it from your backup, or delete it and the server makes a new one.` A file the server cannot read or write stops the start with a line that says the user the server runs as must own the data directory and everything in it. |
 | `Saved/factions.toml` | Who belongs to which colony. The server writes it, and it belongs to the world in `Saved/`. |
+| `Saved/factions.bin` | The list of the world's factions from the last join point (which are player colonies, and the next faction number). The server writes it with the world and loads it at start, so refused moves stay refused after a restart. It belongs to the `world.dat` next to it: another world's file is ignored. Safe to delete; the server then has no list until the next join point. |
+| `Saved/sitters.toml` | The colony sitter grants. The server writes it and it belongs to the world in `Saved/`. See "Colony sitters". |
 | `history/` | The stored generations of the world: one directory per join point, each with the world files and a `generation.toml`. The server writes it and keeps it inside the budget of `[history]`. See "Rolling back the world". |
 | `restore.request` | A one-line file `id = "<generation id>"` that you write to roll the world back. The next start applies it and deletes it. |
 | `restore.request.bad` | A request the server refused, kept for you to read. The log line `Rollback: refused the request` says why. When the rename fails the server deletes the request instead, and the line says which. |
@@ -268,7 +270,7 @@ The second asks for that password without showing it, and prints the line that `
 `password`. Type the password (or paste it) at its prompt:
 
 ```bash
-docker run --rm -it ghcr.io/cyberpotato54/multiplayer:0.1.2 --server-password
+docker run --rm -it ghcr.io/cyberpotato54/multiplayer:0.1.3 --server-password
 ```
 
 The output is a line `passwordVerifier = "scram-sha256$..."`. A password of fewer than 12 characters, or a common one,
@@ -318,7 +320,7 @@ docker run -d --name rimworld-mp --restart unless-stopped --stop-timeout 10 \
   --memory 1g --memory-swap 1g --pids-limit 128 \
   -l net.unraid.docker.managed=dockerman -e TZ=<server-timezone> -e HOST_OS=Unraid \
   -e HOST_CONTAINERNAME=rimworld-mp -p 30502:30502/udp -v /mnt/user/appdata/rimworld-mp:/data \
-  ghcr.io/cyberpotato54/multiplayer:0.1.2
+  ghcr.io/cyberpotato54/multiplayer:0.1.3
 ```
 
 Replace `<server-timezone>` with the timezone the server uses. This command shows the value Unraid sets on its own
@@ -375,6 +377,9 @@ yet. For the upload and the LAN checks of "Before opening the tunnel", set `acco
 `pin = "Off"` in `[mods]`: with pin `On` and accounts off, a server that holds a world refuses every joiner. Then turn
 accounts on with the steps of "Accounts and admins", set `pin = "On"` once you are an admin, and only then open the
 tunnel.
+
+With the example's values the colony holds are already active during the first LAN test, because they need an async
+world and faction memory, not accounts: a colony whose player leaves is paused until they return.
 
 1. In RimWorld, open Multiplayer, Connect, and enter `<server-ip>:30502`.
 2. Enter the server password from your notes when asked. The bootstrap window appears. It lists the world rules the
@@ -446,6 +451,24 @@ Only then open the tunnel: forward UDP 30502 on the router to `<server-ip>`, or 
 `<server-ip>:30502`. Then join through the public address from outside the LAN. If a join stalls at the download, test the same join on the LAN before suspecting
 anything but the tunnel.
 
+### Colony difficulty mode
+
+The top-level key `colonyDifficulty` in `settings.toml` sets who may change a colony's storyteller and difficulty.
+`"free"` (the default) lets each colony's own players change their dials, once a day of world time. `"locked"` lets only
+an admin change them. The key applies when a world is created: the game that creates the world takes it from the
+bootstrap rules, and the world keeps that mode. The key has no effect on a world that already exists, or on a game
+without colonies (multifaction off), which has no colony difficulty at all and works as 0.1.2 did. An admin switches the
+mode later in the Factions window, with the checkbox "Lock colony difficulty", and the switch takes effect at once.
+
+An admin (the host, or an account the server marks as admin) sees more controls in the Factions window. "Admin: change"
+on a colony's row opens that colony's dials, also while the mode is locked. "Edit the world default" opens the
+storyteller that new colonies copy and that caravans, temporary maps and world events follow. An admin change is not
+limited by the one-day rule, and the admin can change any colony's dials and the world default.
+
+Going back to 0.1.2: a 0.1.2 server ignores the `colonyDifficulty` key (it does not refuse it), so nothing needs to be
+deleted before going back. The two new saved values are ignored as well, each colony keeps the dials it saved, and the
+host changes them as it did before.
+
 ### Play-style presets
 
 `preset = "..."` in `settings.toml` fills in the keys you leave out, so one line sets up a whole play style. There are two
@@ -472,7 +495,8 @@ unknown name, a name in capitals and a value that is not text are refused like a
 settings. `asyncTime`, `multifaction` and `timeControl` matter only for a world that does not exist yet (see "The world
 rules come from settings.toml"); on a world that exists they change the server's checks only.
 
-The first-run window has a Play style row with three buttons: Custom, Co-op night and Drop-in world. A preset button copies
+The first-run window has a Play style row with three buttons: Custom, Co-op night and Drop-in world. It opens on Drop-in
+world, so an owner who changes nothing gets the Drop-in values. A preset button copies
 the preset's flat values onto the two tabs, where you can still change them, and sends the preset's name. Custom changes no
 value. The server then writes `settings.toml` with `preset` and every flat key, so the values you saw in the window are
 the ones in the file, and the `[lag]` and `[offline]` keys come from the preset when the server reads it.
@@ -481,6 +505,9 @@ A preset leaves out three things on purpose. It does not switch on accounts or t
 admin may connect while no world exists, and a new server has no admin, so follow "Accounts and admins" after the first
 upload. Hostility between players and visit links are rules of the game and not keys of `settings.toml`, so no preset sets
 them. `standaloneDesyncCheck` stays at `Log`; choose `Report` by hand after "Switching to Report".
+
+A preset does not set `colonyDifficulty` either, so both presets leave it at `"free"`. To create a world that is locked,
+set the key by hand before the upload (see "Colony difficulty mode").
 
 On a reload, a change of `preset` (or removing it) applies the table keys at once: `[lag]` and `[offline]` take their new
 values, and so does `pauseOnJoin`. `asyncTime`, `multifaction` and `timeControl` wait for a restart, and even then they change
@@ -1625,13 +1652,59 @@ In the last three cases the player reads `The server has not saved your new colo
 A creator whose game is still catching up when the colony is made cannot send the request and reads the same text.
 A Save from the Escape menu then asks for an ordinary join point, under the `saveRequestMinSeconds` rule above.
 
-The server also checks the faction a player moves into. It does not know the world's list of factions, so a colony made a
-moment ago is a number it has not seen. It accepts an unknown number up to 100000 above the highest colony it knows, and
-refuses a higher one with `The server does not know that colony. If you just created it, use Save in the Escape menu and
-tell an admin.` A refusal leaves one log line, `Refused: <name> tried to move <name> into faction <n>, which the server does
-not know and which is far above the ones it knows.`, at most ten a minute. Search the log for `tried to move`, because
-`Refused:` also starts the lines of colony refusals of another kind. No setting changes the bound. If an honest creation is
-ever refused by it, tell the maintainer. A negative number is refused silently, in a hosted game too.
+The server also checks the faction a player moves into. It learns the faction numbers from the join point: the upload
+of every join point ends with the numbers of the world's factions, which of them are player colonies, and the next
+number the world will give out. A move into a faction that the last join point lists as an NPC faction, or into a number
+below the next number that the list does not hold, is refused with `The server does not know that colony. If you just
+created it, use Save in the Escape menu and tell an admin.` A new colony has a number from the next number up to 10000
+above it, and is accepted. The join point log line `Join point faction list: <n> factions, <p> player colonies, next id
+<c>.` shows what the server learned. A server that has no list yet (it has just started, or it has loaded another world) uses
+the older bound: it accepts an unknown number up to 100000 above the highest colony it knows, and refuses a higher one
+with the same text. A join point upload without a usable list (a game version where the server cannot read the counter,
+or a tail that cannot be read) keeps the earlier list: if the world then gives out more than 10000 numbers after the
+list's next number, a new colony is refused until a join point with a usable list replaces it. A list whose next number
+cannot be right for the list it came with (negative, not above the largest number it lists, or more than 100000 above
+it) is ignored with one log line, `Ignored the faction list of the join point upload: ...`, the world is still stored,
+and the earlier list stays. This check catches a counter that cannot be right for its own list; it does not stop a lying
+issuer. The server trusts the player whose game issues a join point for the list as it does for the world, so a false
+list lasts until the next join point or a restart. If new colonies are refused for no reason, the remedy is a new join
+point from a trusted player (Save in the Escape menu) or a restart of the server. A refusal leaves one log line, `Refused: <name> tried to move <name> into faction
+<n>, ...`, at most ten a minute, and the end of the line says which rule refused (`which is not a colony of the world (join
+point list)` or `which the server does not know and which is far above the ones it knows`). Search the log for `tried to
+move`, because `Refused:` also starts the lines of colony refusals of another kind. No setting changes the bound. If an
+honest creation is ever refused by it, tell the maintainer. A negative number is refused silently, in a hosted game too.
+
+The list belongs to the world it came with. The server saves it with the world in `Saved/factions.bin`. Every join
+point writes it while the server has a list. It is deleted only when the server has no list after the join point: a
+join point whose upload has no usable list keeps the previous list, and so keeps the file. The server loads the file at
+start, so the refusals hold after a restart, from the first minute. The file names the world save it was written for (a
+hash of `world.dat`): a start that finds a `world.dat` of another world next to it (a rollback, a restored checkpoint,
+a seeded `save.zip`, a hand copy) ignores the file with one log line, `Ignored Saved/factions.bin, so the server has
+no faction list until the next join point: ...`, and the older bound applies until the next join point. A file that is
+empty, cut short or unreadable is ignored the same way and never stops the start. A restored generation brings back the
+file it was saved with, or none. A start that loads the file logs `Loaded the faction list from Saved/: ...`. A world
+that no join point of this version has saved has no file, and the older bound applies until its first join point.
+A list comes from one client, so it can refuse moves and hold the players of a faction the server does not know as a
+colony, and it never moves the members of a colony the server knows and never changes the faction memory. The server
+knows a colony from sources that no player's own move can create: the host and spectator factions, a map that an admin
+or the console assigned or that a vouched member claimed, and a colony in `Saved/factions.toml` with a member that an
+admin or the console recorded (`faction add`, an admin's move; `factions.toml` keeps them in a `vouched` list, and a
+file from an older server has none, so its members count as claims). `offline claim` refuses a faction that the list
+marks as no colony and that the server does not know as a colony. A player in a faction that the list marks as no
+colony and that the server does not know this way (for example a move accepted before the list existed) is held as a
+spectator for the session: the server moves them to the spectators as soon as it takes a list, with one log line for
+each player, `Moved <name> out of faction <n> to the spectator faction: ...`, and an account that the memory has in
+such a faction joins as a spectator. The memory entry stays as it is, so a false list holds the members of an unknown
+colony only until the next honest join point and loses nothing; an admin removes a forged membership with `faction
+remove`, and any map it claimed with `offline unclaim`. A colony the server knows is left alone, with one log line for
+each faction and run, `The join point list marks faction <n> as no colony, but the server knows it as a colony. ...`.
+Before the first list nothing is held and commands pass. After it, a player who is still in a faction that stopped
+being known during the session has their commands dropped until the next list moves them (one log line for each player
+and faction, `Dropped a command from <name>: faction <n> is not a colony of the world (join point list).`). A member
+can claim a map number before the map exists (the game's own claim of a new colony's first map arrives before the join
+point that stores it, so the server cannot tell the two apart); an admin clears such a claim with `offline unclaim`,
+and the server drops claims on maps that never appear at its next join point. A forged number inside the window still
+costs the account one claim with `Remember` or `Owned`.
 
 With `factions = "Off"` the server accepts any unknown number inside the bound, because in that mode anyone may enter any
 colony. With `Remember` or `Owned`, a forged number inside the bound costs the account one of its claims.
@@ -1989,7 +2062,7 @@ goes on without it. The server also refuses a socket directory or a socket path 
 block for an admin and the console:
 
 ```
-Build 0.1.2+abc1234, protocol 5711. Up 2 h 14 min.
+Build 0.1.3+abc1234, protocol 5712. Up 2 h 14 min.
 Last join point: 12 min ago.
 Pin: pinned by Dylan on 2026-11-18 12:00 UTC.
 Planned list: none.
@@ -2254,14 +2327,17 @@ refuses assemblies that were not built with the commit's hash and works from any
 invite line, or the address, the name and the server password. The friend
 sets a personal password at the first login with `Set up my login`, as `docs/joining.md` says.
 
-**The invite line.** Set `publicAddress` under `[onboarding]` in `settings.toml` to the address your friends use (a host
-name or an IP, with a port when it is not the one in `directAddress`) and send SIGHUP. Any player then presses `Copy
-invite` in the chat window, or types `/invite`, and gets one line such as `rwmp1:...`. A friend opens `Direct`, presses
-`Paste invite`, reads the address the game shows and presses `Join`. The line holds the address, the port, the server's
-build and the fork's Workshop item, so a game on an older build is offered `Update now` before it joins. The line holds no
-password and no code and grants nothing: it only saves typing. The server never works out its own public address; with
-`publicAddress` empty, `/invite` says so. The key holds no secret. The value is a host name, an IPv4 address or an IPv6 address in square brackets, with an
-optional port; a name whose last part is a number is refused.
+**The invite line.** Set `publicAddress` under `[onboarding]` in `settings.toml` to the address your friends use (a
+host name or an IP, with a port when it is not the one in `directAddress`) and send SIGHUP. Any player then presses
+`Copy invite` in the chat window, or types `/invite`, and gets one line such as `rwmp1:...`. A friend opens `Direct`,
+presses `Paste invite`, reads the address the game shows and presses `Join`. The line holds the address, the port, the
+server's build and the fork's Workshop item, so a game on an older build is offered `Update now` before it joins. An
+invite with an IPv6 address is offered `Update now` like any other, and the pending join file that carries the join
+across the restart holds the address in square brackets. Going back to 0.1.2 afterwards does not find the saved login
+of an IPv6 server, because 0.1.3 saves it under the bracketed text. The line holds no password and no code and grants
+nothing: it only saves typing. The server never works out its own public address; with `publicAddress` empty,
+`/invite` says so. The key holds no secret. The value is a host name, an IPv4 address or an IPv6 address in square
+brackets, with an optional port; a name whose last part is a number is refused.
 
 Going back to 0.1.1: a 0.1.1 server reads the `[onboarding]` table and does not know `publicAddress`, so it refuses a
 `settings.toml` that has the key. Delete the line before going back.
@@ -2373,7 +2449,7 @@ A player who comes back after at least 10 minutes away reads up to three chat li
 ```
 [Back] Last visit 2 days ago.
 [Back] Played since: Ben, Cid and 2 more.
-[Back] Since then: the server moved to build 0.1.2+abc1234; the world was rolled back once; the mod list changed.
+[Back] Since then: the server moved to build 0.1.3+abc1234; the world was rolled back once; the mod list changed.
 ```
 
 The first line comes only when one of the others does. The names line lists up to four other accounts in the order
@@ -2440,9 +2516,11 @@ pushed by a player at the rate limit, so the chronicle is a friendly summary and
 ## Lag and colonies on their own clocks
 
 This section covers three rules of a standalone server that keep one slow player or one absent colony from holding
-everyone else. Each rule has its own setting and each is off until you switch it on, so a copy of `settings.example.toml`
-changes nothing about play. The rules live in the tables `[lag]` and `[offline]` of `settings.toml`. A wrong value or an
-unknown key stops the start with exit code 1, and `reload` refuses it.
+everyone else. Each rule has its own setting. A new server started from `settings.example.toml` has the colony holds on:
+`waitSeconds = 20`, `holdMaps = true` and `mapSpeed = "Owners"`. A `settings.toml` that does not name a key keeps the old
+meaning of the key (the hold off, `mapSpeed = "Everyone"`, `waitSeconds = 0`), so a server that you upgrade plays as it
+did. The rules live in the tables `[lag]` and `[offline]` of `settings.toml`. A wrong value or an unknown key stops the
+start with exit code 1, and `reload` refuses it.
 
 What the server refuses on every standalone server, with the rules off: a command that no honest client sends (a type
 that only the server issues, a payload of the wrong length, a speed value out of range, a time vote reset from a player
@@ -2473,8 +2551,9 @@ Both commands print 1. A world uploaded without async time keeps the colony rule
 By default the clock waits for every player who is up to 90 ticks behind (`pauseBehindTicks`). `waitSeconds` limits how
 long. With `waitSeconds = 20` the server stops waiting for a player who has held the clock for 20 seconds. That player
 is skipped: the game goes on, everyone reads who is far behind, and the player's game catches up by itself and then
-counts again. `maxSlowdownPercent` and `maxFrameTimePercent` bound how much a slow player can slow the clock. Leave
-`waitSeconds` at 0 until the checks in the game have passed, then set 20. It works on any world.
+counts again. `maxSlowdownPercent` and `maxFrameTimePercent` bound how much a slow player can slow the clock. A new server
+starts with `waitSeconds = 20` from the example file; a file that leaves the key out waits without limit, as before. The
+rule works on any world.
 
 A player who lags but stays inside the slowdown band never holds the clock, so the wait rule says nothing about them.
 The server then writes a notice instead. When lag has kept the clock at 80 % of its normal rate or lower for 10 seconds
@@ -2507,10 +2586,20 @@ The console and the chat know three forms:
 
 ### Colonies that stay paused while the players are away
 
-The hold needs the faction memory, so it needs `multifaction = true` and `factions = "Owned"` in `[identity]`, with
-accounts as the precondition, as "Turning ownership on" says. Add `holdMaps = true` to `[offline]` once the checks in the
-game have passed. A colony's maps are then paused when no member of the colony is in the game, and they stay paused until
-a member plays again. Set `mapSpeed = "Owners"` and only a colony's own players change the speed of its maps.
+The hold needs the faction memory, so it needs `multifaction = true` and `factions` set to `Owned` or `Remember` in
+`[identity]`; accounts are not required (they only make the names safe, as "Turning ownership on" says). A new server has
+`holdMaps = true` and `mapSpeed = "Owners"` from the example file. An older server sets both in `[offline]`, one `reload`
+each: a file that leaves `holdMaps` out, or still has the 0.1.2 example's `holdMaps = false` and `mapSpeed = "Everyone"`,
+keeps the hold off, and nothing changes until you set them. The server
+logs one line at its start to say so only when the world was created with async time and the faction memory is on
+(`factions` is `Owned` or `Remember`, `multifaction` is on). The host check has one line for it (`holds.hint`) that
+it can only base on `settings.toml`: it suggests `holdMaps = true` when `factions` is `Owned` or `Remember`,
+`multifaction` is on (a key or the `dropin` preset) and neither `holdMaps` nor a `preset` is written, and it words the
+suggestion as "if your world uses async time and remembered colonies", because only the world knows that. A written
+`holdMaps = false` is reported as SKIP too (colonies whose players are away keep running; set it to `true` to pause them),
+although the server's own log line stays silent for any written value. It is never a failure. A colony's maps are paused when no member of the colony is in the game,
+and they stay paused until a member plays again. With `mapSpeed = "Owners"` only a colony's own players change the speed of
+its maps.
 
 Admins follow the same rule for a speed key, with one exception. A key never runs a colony that is not the admin's:
 the speed buttons, Space and a vote are refused on a held colony's map and, under `mapSpeed = "Owners"`, on the map of
@@ -2558,8 +2647,16 @@ player's report. So assign each home map: it is what protects a colony while its
 A player can also look at a colony map in the game and type `/offline claim`. If two colonies claim one map, the map is
 disputed: it is not held, everyone can change its speed, and an admin settles it with `offline assign`. The other forms
 are `offline` (the state of each colony), `offline unclaim <mapId>` and `offline release <player or factionId>`, which
-lifts the hold on a colony that is away and lets admins run it with the keys. Bring caravans home before you leave. The
-hold pauses maps, and a caravan on the world map is outside them.
+lifts the hold on a colony that is away and lets admins run it with the keys. Caravans wait only while the colony is
+held: with holds off, with a colony that has no map (it is never held), or while a player of the colony is in the game,
+they keep moving, so bring them home before you leave a server that does not hold. With holds on, a held colony's
+caravans and transport pods in flight wait with its maps: they do not move or eat, the people in them
+do not get hungry or bleed, and what they carry does not rot, until a player of the colony plays again and starts a map, or an admin releases the colony
+and runs it. Quests with a world timer (offers that expire, colonists lent to a faction), shuttles standing on a map and
+the gravship are not held, and the age on a character card follows the calendar. Things that count days since
+something happened (an ideoligion's "no human meat in 8 days" thought, a scheduled drug) keep counting and fire on
+release. No new event is aimed at a held caravan, but an area effect on another colony's map, such as a toxic spewer,
+still reaches a held caravan in its range.
 
 If an admin removes the last member of a colony that owns maps (`faction remove`, or `player remove`, which takes the
 player out of every colony), the colony has nobody to come back and stays held. `offline` shows it as
@@ -2578,6 +2675,54 @@ Each pause is a log line `Offline: sent a pause for map <id> of faction <id> at 
 quit, and the server held the colony before it stored the world, see the quit save under "What a stop loses") or
 `reassert` (the repeat every `reassertSeconds`, logged as detail only).
 
+### Colony sitters
+
+A colony sitter lets a friend run an absent player's colony for a limited time (`/sitter`). The hold lifts for the colony while
+the sitter plays, and the owner gets a summary by mail. The key is `sitterMaxHours` in `[offline]`: 0 to 336, default 48, the longest
+a sit may last. 0 turns sitters off. A 0.1.2 server refuses to start with the key in its settings, because it reads it as an
+unknown key: see "Going back to 0.1.2" below. The key is read at the start and at every `reload`.
+
+Sitters need three things: `sitterMaxHours` above 0, `[offline] holdMaps = true` and `factions = "Owned"` in `[identity]`, and a
+world created with async time. A server that lacks one answers a `/sitter` command with the first missing rule (`Sitters need
+holdMaps = true and factions = "Owned" on this server.`). A grant already given ends when one of them stops being true, and
+lowering `sitterMaxHours` does not shorten a grant already given: only 0 ends them all.
+
+| Command | Who | Effect |
+|---|---|---|
+| `/sitter <name> [hours]` | a member of the colony, or an admin with the colony's faction id as a last word | Gives the grant. Hours default to 24 and are cut to `sitterMaxHours` (the answer says so). One active grant per colony and per sitter |
+| `/sitter end` | a member of the colony, or an admin with the faction id | Ends the grant. A sitter inside is moved out |
+| `/sitter take` | the sitter | Moves the sitter into the colony. Refused while any member of the colony is in the game |
+| `/sitter back` | the sitter | Leaves and ends the grant |
+| `/sitter` or `/sitter list` | everyone | The caller's grants: given, received, time left |
+
+With accounts off, a grant belongs to a name: anyone who joins under it is the sitter. The server says so when it gives the
+grant. A sitter is not a member of the colony: `/sitter`, `/faction invite` and `/faction leave` refuse them there.
+
+The grants are kept in `Saved/sitters.toml`, which the server writes and which belongs to the world in `Saved/`. They survive a
+restart, but nobody sits after a start: the sitter types `/sitter take` again. A rollback of the world (see "Rolling back the
+world") restores the file of that generation, so check `/sitter list` afterwards: the grants of that time come back, an ended
+one included if its time has not run out. A file the server cannot read is kept as `sitters.toml.bad` (the log line says why)
+and the table starts empty.
+
+The events `colony.sitter_started` and `colony.sitter_ended` go to the webhook when you add them with `eventsAdd`; they are not
+in the default list. Each carries names and a colony label and no text a player typed. The end reasons are the time ran out, a
+member was back, a member, an admin or the sitter ended it, no members were left, and sitters were turned off.
+
+When the sit ends, every member of the colony gets one mail from the server: `<sitter> ran <colony> for <time> (<reason>).
+Reported by the colony's machines: <n threats and m deaths>.` The mail needs the notes and mail features on.
+
+The sitter cannot give the colony away or act against another colony: the refusals are listed in section 8 of
+`docs/joining.md` and in the take message. A refusal is decided by the game on every client, from the command's own player and
+colony, so every client refuses the same commands. If the game cannot find a place a guard hooks into (a game or mod update), the
+game log of each player (Player.log; the server's own log does not have it) shows one error line naming it,
+`SitterGuard.MissingGuards` lists it, and that guard fails closed for a sitter: the sitter's
+matching action is refused until the guard is fixed. Owners are never affected.
+
+**Going back to 0.1.2.** End the sits first (`/sitter end` for each colony, or set `sitterMaxHours = 0` and `reload`), so nobody
+is inside a colony that is not their own. Then delete `sitterMaxHours` from `[offline]` in `settings.toml`: a 0.1.2 server
+refuses to start with it. `Saved/sitters.toml` and the sitter table saved in the world are ignored by 0.1.2. After a later
+return to 0.1.3, run `/sitter list` and end what you do not want.
+
 ### The visit link
 
 The visit link joins the clocks of two colonies while one colony's colonists visit the other's map. The host colony is
@@ -2589,9 +2734,9 @@ It needs async time and multifaction on in the world, and the admin switch on. A
 keeps the link inactive for good, as "Async time in the world" says for the colony rules.
 
 The admin switch is on in every new world, so the link starts by itself with the first visit. `holdMaps = true` is the
-condition for using the link on a standalone server. With `holdMaps = false` an absent colony stays linked and runs at
-the friend's speed, because nothing pauses its maps while its players are away. Until `holdMaps = true` is set, an admin
-switches visit links off.
+condition for using the link on a standalone server, and a new server has it. With `holdMaps = false` an absent colony
+stays linked and runs at the friend's speed, because nothing pauses its maps while its players are away. On a server
+without `holdMaps = true`, an admin switches visit links off.
 
 With `mapSpeed = "Owners"` a visitor can set the host's map speed while the link stands, because the two maps share one
 speed. The host's End, its decline and its Keep are the remedy. End takes effect within a second and the two clocks
@@ -2623,13 +2768,17 @@ Timer value, linked or not, so the lowest command of the wait wins and the playe
 
 ### Order to switch the rules on
 
-1. Run the server with the defaults and check `lag` and `offline` in the console.
-2. After the checks in the game for the wait rule: `waitSeconds = 20`, on any world.
-3. After the checks in the game for the hold, on a world uploaded with async time: `holdMaps = true`,
-   `mapSpeed = "Owners"` and `pauseOnJoin = false`.
-4. After step 3, leave visit links on. Before it, an admin switches them off.
+A new server started from `settings.example.toml` already has the three rules: `waitSeconds = 20` (any world),
+`holdMaps = true` and `mapSpeed = "Owners"` (a world uploaded with async time and `factions = "Owned"`). Check
+`lag` and `offline` in the console once. The rig rows `offline-hold` and `lag-stall` cover both rules, so no further check
+in the game gates them.
 
-Each change is a `reload` away.
+An older server whose `settings.toml` leaves the keys out, or still has the 0.1.2 example's values (`waitSeconds = 0`,
+`holdMaps = false`, `mapSpeed = "Everyone"`), sets them, one `reload` each; nothing changes until it does:
+
+1. `waitSeconds = 20`, on any world.
+2. `holdMaps = true`, `mapSpeed = "Owners"` and `pauseOnJoin = false`, on a world uploaded with async time.
+3. After step 2, leave visit links on. Before it, an admin switches them off.
 
 ### Handed quests and gift pods
 
@@ -2701,6 +2850,13 @@ syncstats end players=<n> segments=<n>
 ```
 
 A missing tick prints as `-1`. Players are sorted by name, then come the segments of each player, oldest first.
+
+The `diverged` flag clears at a player's first clean window after the segment that held the difference closed: after a
+rejoin (a heal reloads the player) or a reference change. `at` keeps the tick of the first difference of the latest divergence (a later
+difference in the same stretch does not move it), so `diverged=false at=2999` reads as a player that differed and matches
+now. After a reference change the first clean window is judged against the new reference, so the flag can clear while
+the player still differs from the old one; the monitor's own heal decisions do not read this flag. A player who left while diverged and never returned stays
+marked, as the last known state.
 
 One "matches" line per player means the check works. A player whose counts show windows that were never compared and
 none that were compared was not checked at all, even though no "differs" line names it: its opinions arrived too late
@@ -2865,7 +3021,7 @@ A few more facts about the heal:
   bound how many a differing player can cause.
 - A player who ignores the reload request is released after 60 seconds and gets the `could not reload it` line once.
 
-`status.json` shows `desync.heal` (true while the heal can act) and `desync.healed` (reload requests since the server
+`status.json` shows `desync.heal` (true while the heal can act; false when `heal = false` or the desync mode is not `Log`) and `desync.healed` (reload requests since the server
 started).
 
 **The heal-storm breaker.** A heal that does not hold can repeat: with two players the server cannot tell which game

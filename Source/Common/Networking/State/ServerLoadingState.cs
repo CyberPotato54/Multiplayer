@@ -29,6 +29,19 @@ public class ServerLoadingState : AsyncConnectionState
             Player.keepAliveId++;
     }
 
+    /// <summary>
+    /// A client sends its cursor every 50 ms on the unreliable channel. A rejoin moves the server to this state
+    /// (ServerPlayingState.HandleRejoin) while cursor packets sent before the client's own state change are still on
+    /// their way, and the unreliable channel does not keep the order of the reliable one. The cursor is cosmetic and
+    /// the playing state would relay it to the others, which are not to see a player who is loading: it is dropped
+    /// here without a line in the log. The packet is read, as ServerPlayingState.HandleCursor reads it, so that no
+    /// "Packet was not fully consumed" line follows. Every other packet that this state does not handle is still logged.
+    /// </summary>
+    [TypedPacketHandler]
+    public void HandleClientCursor(ClientCursorPacket _)
+    {
+    }
+
     protected override async Task RunState()
     {
         // On a standalone server every joiner waiting for the join point resumes on the server thread, which ends it.

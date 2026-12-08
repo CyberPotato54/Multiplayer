@@ -56,6 +56,8 @@ public class HostedServerOnlyCommandTest
 
     [TestCase(CommandType.PauseAll)]
     [TestCase(CommandType.CreateJoinPoint)]
+    [TestCase(CommandType.UnsafeActions)]
+    [TestCase(CommandType.Sitters)]
     public void AGuestsOtherServerOnlyTypes_AreDropped(CommandType type)
     {
         Send(type);
@@ -95,7 +97,7 @@ public class HostedServerOnlyCommandTest
         Assert.That(serverOnly, Is.EquivalentTo(new[]
             {
                 CommandType.PauseAll, CommandType.CreateJoinPoint, CommandType.InitPlayerData,
-                CommandType.UnsafeActions
+                CommandType.UnsafeActions, CommandType.Sitters
             }));
     }
 }

@@ -187,12 +187,24 @@ public static class HealCheck
         if (core.Differs.Count == 0)
             return Result(HealKind.Once, v, null, 0, -1);
 
-        // The stats book never clears the diverged flag of a player (SyncStatsBook.Compared sets it once), so after a correct
-        // heal the poll still says diverged. The evidence of health is a segment of B that opened after the join point and
-        // compared at least one window.
+        // The stats book clears the diverged flag of a player at its first clean window after its reload (SyncStatsBook, v0.1.3),
+        // and keeps the tick of the last divergence as `at`. Two things are needed in the last poll: a segment of B that opened
+        // after the join point and compared at least one window (the evidence that B was compared again), and B's flag cleared
+        // (the evidence that the book saw the clean window). A 0.1.2 server never clears the flag, so this check reads RED on it
+        // by design: that server is the control of the check. R-HEAL3 (JudgeTwice) does not read the flag: its second fault
+        // leaves B diverged.
         if (f.Polls.Count == 0) v.Add("no syncstats poll");
-        else if (!f.Polls[^1].Segments.Any(s => s.Player == f.NameB && s.First >= core.J && s.Compared >= 1))
-            v.Add($"the last syncstats poll holds no segment of {f.NameB} that compared a window after the join point at {core.J}");
+        else
+        {
+            var last = f.Polls[^1];
+            if (!last.Segments.Any(s => s.Player == f.NameB && s.First >= core.J && s.Compared >= 1))
+                v.Add($"the last syncstats poll holds no segment of {f.NameB} that compared a window after the join point at {core.J}");
+            var line = last.Players.FirstOrDefault(p => p.Player == f.NameB);
+            if (line == null)
+                v.Add($"the last syncstats poll holds no player line for {f.NameB}");
+            else if (line.Diverged)
+                v.Add($"the last syncstats poll still shows {f.NameB} diverged after the heal");
+        }
 
         JudgeStatus(f.StatusJson, expectHealed: 1, v);
         Digests(f, v, core, untilTick: null);

@@ -167,6 +167,18 @@ public class InviteLineTest
         Assert.Throws<ArgumentException>(() => InviteLine.Encode(new InviteData("play.example.org", 1, "", Item)));
     }
 
+    // The invite and the join text must agree on what an IPv6 address is, or Update now restarts into no join.
+    [TestCase("::ffff:01.2.3.4", false)]
+    [TestCase("::ffff:1.2.3.4", true)]
+    [TestCase("2001:db8::1", true)]
+    [TestCase("1.2.3.4", true)]
+    [TestCase("play.example.net", true)]
+    public void TheInviteAndTheJoinTextAgreeOnIPv6(string address, bool valid)
+    {
+        Assert.That(InviteLine.IsValidAddress(address), Is.EqualTo(valid));
+        if (valid && address.IndexOf(':') >= 0) Assert.That(LnlAddress.IsIPv6Literal(address), Is.True);
+    }
+
     [Test]
     public void AnIPv6WithAZone_IsRefused()
     {

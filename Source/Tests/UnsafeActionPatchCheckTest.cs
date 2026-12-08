@@ -17,6 +17,7 @@ public class UnsafeActionPatchCheckTest
     [
         "CancelDialogBeginRitual", "RitualSession", "OrderedJobCancel", "ChooseDestinationCancel", "LandingConfirmCancel",
         "MonolithOrderActivationCancel", "MonolithActivateCancel",
+        "ArchonexusAcceptCancel", "OrbitTravelCancel",
     ];
 
     // RitualSession's cancel (C4) is code in RitualSession.Start, so the class is no patch class.
@@ -222,6 +223,12 @@ public class UnsafeActionPatchCheckTest
 
             [HarmonyPatch(typeof(Probe.Target), nameof(Probe.Target.Run))]
             static class MonolithActivateCancel { static bool Prefix() => true; }
+
+            [HarmonyPatch(typeof(Probe.Target), nameof(Probe.Target.Run))]
+            static class ArchonexusAcceptCancel { static bool Prefix() => true; }
+
+            [HarmonyPatch(typeof(Probe.Target), nameof(Probe.Target.Run))]
+            static class OrbitTravelCancel { static bool Prefix() => true; }
         }
 
         namespace Multiplayer.Client.Persistent

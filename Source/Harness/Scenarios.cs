@@ -15,7 +15,10 @@ public abstract record RigAction;
 
 public sealed record ConsoleAt(int Tick, string Command) : RigAction;
 
-public sealed record RestartServerAfterMark(string Mark) : RigAction;
+/// Restarts the server once every role marked Mark. AfterJoinPoint: the plan sent a console join point (JoinPointBeforeRejoin), so the
+/// stop first waits for "Join point completed" (a stop before it aborts the join point and the replay would start at the seed), within
+/// the phase limit; with none the restart goes on and the verdict is `inconclusive joinpoint-order`.
+public sealed record RestartServerAfterMark(string Mark, bool AfterJoinPoint = false) : RigAction;
 
 /// Restarts Role's instance with Plan after its process exited after done. A role's restarts run in list order, one
 /// per exit. DelaySeconds runs from the latest event the restart needs (RestartDue): the role's own exit and, when
@@ -46,7 +49,8 @@ public sealed record ScenarioPlan(string Name, int EndTick, Plan PlanA, Plan Pla
     string ClientSaveOnQuit = "Never", IReadOnlyDictionary<string, IReadOnlyList<int>>? OwnMaps = null,
     IReadOnlyList<HeldHash>? HeldHashes = null, IReadOnlyList<int>? CheckpointTicks = null,
     IReadOnlyList<LinkExpect>? LinkExpects = null, LinkSeriesExpects? LinkSeries = null,
-    IReadOnlyList<string>? AbsentServerLines = null, HealKind Heal = HealKind.None);
+    IReadOnlyList<string>? AbsentServerLines = null, HealKind Heal = HealKind.None,
+    FactionListExpect? FactionList = null, bool ViewerAgree = false, bool JoinPointBeforeRejoin = false, int ViewRestores = 0);
 
 /// The scenarios of the first slices (spec section 3.3) as two plans, server settings and rig actions.
 public static class Scenarios
@@ -59,13 +63,23 @@ public static class Scenarios
             "second-colony", "lag-stall", "lag-joinpoint", "held-reload",
             "stock-view", "cable-first-use", "raid-delay",
             "offline-hold", "hold-refuse-restart", "solo-cycles", "pair-speeds", "pair-churn", "pair-lag", "pair-long",
-            "presence", "presence-rejoin", "presence-restart"
+            "presence", "presence-rejoin", "presence-restart", "presence-late"
         };
 
     /// The scenarios of the solo sessions plan: they run with the solo settings (SS5) on a seed with async time,
     /// multifaction and two colonies.
     public static readonly IReadOnlyList<string> SoloNames =
         new[] { "offline-hold", "hold-refuse-restart", "solo-cycles", "pair-speeds", "pair-churn", "pair-lag", "pair-long" };
+
+    /// The Paused limit of the heal rows, in seconds. The rule ends a run when the last reference opinion stands for this
+    /// long while the clock moves and every role plays; during a heal reload B's windows are not compared, so the opinion
+    /// stands. Rig round 2, run B4r: B joined at tick 5030, the join point was at 8630, no reference opinion came after
+    /// 8641 and the reload on the slower rig took over the default 60 s, so the run ended Paused. The Hang rule still
+    /// catches a stopped clock at its own limit. RigTimings.Scaled and phaseScale are not touched.
+    public const int HealPausedSeconds = 240;
+
+    private static readonly RigTimings HealTimings =
+        RigTimings.Default with { Paused = TimeSpan.FromSeconds(HealPausedSeconds) };
 
     /// The B faction name of second-colony's create-faction step.
     public const string ColonyBName = "HarnessColonyB";
@@ -84,6 +98,16 @@ public static class Scenarios
         ? DlcScenarios.DefaultTicks(scenario)
         : GameStateScenarios.Names.Contains(scenario)
         ? GameStateScenarios.DefaultTicks(scenario)
+        : RowsAScenarios.Names.Contains(scenario)
+        ? RowsAScenarios.DefaultTicks(scenario)
+        : ColonyDifficultyScenarios.Names.Contains(scenario)
+        ? ColonyDifficultyScenarios.DefaultTicks(scenario)
+        : SitterScenarios.Names.Contains(scenario)
+        ? SitterScenarios.DefaultTicks(scenario)
+        : MapGenDialsScenarios.Names.Contains(scenario)
+        ? MapGenDialsScenarios.DefaultTicks(scenario)
+        : DlcRowsScenarios.Names.Contains(scenario)
+        ? DlcRowsScenarios.DefaultTicks(scenario)
         : scenario switch
         {
             "second-colony" or "cable-first-use" or "raid-delay" => 9000,
@@ -106,14 +130,18 @@ public static class Scenarios
     /// Every scenario a rig run takes: the scenarios of the first slices, the economy scenarios and the visit link's.
     public static IReadOnlyList<string> AllNames =>
         Names.Concat(ExchangeScenarios.Names).Concat(VisitScenarios.Names).Concat(WorldNewsScenarios.Names)
-            .Concat(DlcScenarios.Names).Concat(GameStateScenarios.Names).ToList();
+            .Concat(DlcScenarios.Names).Concat(GameStateScenarios.Names).Concat(RowsAScenarios.Names)
+
+            .Concat(ColonyDifficultyScenarios.Names).Concat(SitterScenarios.Names).Concat(DlcRowsScenarios.Names).Concat(MapGenDialsScenarios.Names).ToList();
 
     /// Scenarios that build with god mode or the debug tools need the server's debug mode (`--debugmode`): three of
     /// the economy scenarios, every visit link scenario and cable-first-use.
     public static bool NeedsDebugMode(string scenario) =>
         ExchangeScenarios.NeedsDebugMode(scenario) || VisitScenarios.NeedsDebugMode(scenario) ||
         WorldNewsScenarios.NeedsDebugMode(scenario) || DlcScenarios.NeedsDebugMode(scenario) ||
-        GameStateScenarios.NeedsDebugMode(scenario) ||
+        GameStateScenarios.NeedsDebugMode(scenario) || RowsAScenarios.NeedsDebugMode(scenario) ||
+        ColonyDifficultyScenarios.NeedsDebugMode(scenario) || SitterScenarios.NeedsDebugMode(scenario) ||
+        DlcRowsScenarios.NeedsDebugMode(scenario) || MapGenDialsScenarios.NeedsDebugMode(scenario) ||
         scenario is "cable-first-use";
 
     /// G66: the planned minutes of a rig scenario. Both instances generate a 250 by 250 map in second-colony while the
@@ -124,7 +152,9 @@ public static class Scenarios
             : scenario == SoloScenarios.Name
             ? SoloScenarios.PlannedMinutes(ticks, solo ?? new SoloOptions())
             : Guard.PlannedMinutes(ticks + (SeedGeneration.MakesSeed(scenario) ? SeedGeneration.JoinPointGrace : 0)) +
-              (scenario is "second-colony" or "econ-seed-b" ? 3 : 0) + SoloExtraMinutes(scenario);
+              (scenario is "second-colony" or "econ-seed-b" ? 3 : 0) + SoloExtraMinutes(scenario) +
+              ColonyDifficultyScenarios.ExtraMinutes(scenario) + SitterScenarios.ExtraMinutes(scenario) +
+              DlcRowsScenarios.ExtraMinutes(scenario) + MapGenDialsScenarios.ExtraMinutes(scenario);
 
     // Guard + 2 for offline-hold and pair-churn, Guard + 4 for hold-refuse-restart (a server restart and two returns),
     // Guard + 1 for the pair rows (section 5, Task 11).
@@ -140,7 +170,9 @@ public static class Scenarios
     /// `solo` is the --solo flag of an economy scenario, which then needs the solo scenarios' seed too.
     public static string? Refusal(string scenario, SeedInfo seed, bool solo = false) =>
         VisitScenarios.Refusal(scenario, seed) ?? DlcScenarios.Refusal(scenario, seed) ??
-        GameStateScenarios.Refusal(scenario, seed) ??
+        GameStateScenarios.Refusal(scenario, seed) ?? RowsAScenarios.Refusal(scenario, seed) ??
+        ColonyDifficultyScenarios.Refusal(scenario, seed) ?? SitterScenarios.Refusal(scenario, seed) ??
+        DlcRowsScenarios.Refusal(scenario, seed) ?? MapGenDialsScenarios.Refusal(scenario, seed) ??
         ((SoloNames.Contains(scenario) || WorldNewsScenarios.Names.Contains(scenario)) && !HasSoloSeed(seed)
             ? $"{scenario} needs a seed with async time, multifaction and two colonies"
             : WorldNewsScenarios.Refusal(scenario, seed) is { } worldNews
@@ -199,7 +231,12 @@ public static class Scenarios
         (ExchangeScenarios.MissingFact(scenario, facts) ??
          WorldNewsScenarios.MissingFact(scenario, facts) ??
          DlcScenarios.MissingFact(scenario, facts) ??
-         GameStateScenarios.MissingFact(scenario, facts)) is { } missing
+         GameStateScenarios.MissingFact(scenario, facts) ??
+         RowsAScenarios.MissingFact(scenario, facts) ??
+         ColonyDifficultyScenarios.MissingFact(scenario, facts) ??
+         SitterScenarios.MissingFact(scenario, facts) ??
+         DlcRowsScenarios.MissingFact(scenario, facts) ??
+         MapGenDialsScenarios.MissingFact(scenario, facts)) is { } missing
             ? $"seed {seed.Name} has no fact {missing} (the scenario {scenario} reads it): " +
               $"run facts <run folder> {seed.Name}"
             : ExchangeScenarios.BeaconRefusal(scenario, seed, facts)
@@ -208,7 +245,9 @@ public static class Scenarios
     /// A text when an economy scenario's frame does not fit in the ticks, else null.
     public static string? TicksRefusal(string scenario, int ticks) =>
         Math.Max(Math.Max(ExchangeScenarios.MinTicks(scenario), SoloMinTicks(scenario)),
-            VisitScenarios.MinTicks(scenario)) is var min && ticks < min
+            Math.Max(Math.Max(VisitScenarios.MinTicks(scenario), RowsAScenarios.MinTicks(scenario)),
+                Math.Max(SitterScenarios.Names.Contains(scenario) ? SitterScenarios.MinTicks(scenario) : 0,
+                    MapGenDialsScenarios.Names.Contains(scenario) ? MapGenDialsScenarios.MinTicks(scenario) : 0))) is var min && ticks < min
             ? $"{scenario} needs --ticks of at least {min}"
             : null;
 
@@ -258,6 +297,16 @@ public static class Scenarios
             return DlcScenarios.Build(o);
         if (GameStateScenarios.Names.Contains(o.Scenario))
             return GameStateScenarios.Build(o);
+        if (RowsAScenarios.Names.Contains(o.Scenario))
+            return RowsAScenarios.Build(o);
+        if (ColonyDifficultyScenarios.Names.Contains(o.Scenario))
+            return ColonyDifficultyScenarios.Build(o);
+        if (SitterScenarios.Names.Contains(o.Scenario))
+            return SitterScenarios.Build(o);
+        if (MapGenDialsScenarios.Names.Contains(o.Scenario))
+            return MapGenDialsScenarios.Build(o);
+        if (DlcRowsScenarios.Names.Contains(o.Scenario))
+            return DlcRowsScenarios.Build(o);
         if (!Names.Contains(o.Scenario))
             throw new ArgumentException($"unknown scenario '{o.Scenario}'", nameof(o));
         if (o.Scenario == SoloScenarios.Name)
@@ -277,6 +326,10 @@ public static class Scenarios
 
         var aSteps = new List<Item>();
         var bSteps = new List<Item>();
+        // The presence rows that return B to its colony at the join run with faction memory on, as a real player on a memory-on
+        // server gets its colony back at the join. presence-late is the memory-off variant: B returns as a spectator.
+        if (o.Scenario is "presence-rejoin" or "presence-restart")
+            extraToml = PresenceMemoryToml;
         if (o.Scenario != "second-colony")
         {
             bSteps.AddRange(SpeedStepTimer(n / 4, 2, seed));
@@ -302,12 +355,14 @@ public static class Scenarios
                 // fault is 3,000 timers after B's first playing frame, not at the absolute timer 3,000: on a slow rig B
                 // plays tens of seconds after A (rig round 1, B1), and an absolute fault then fires at the join.
                 bSteps.Add(new Item(3000, After(3000, "fault-count")));
+                timings = HealTimings;
                 break;
             case "fault-heal-twice":
                 // R-HEAL3: the same fault again after the heal, with one reload an hour allowed, so the server leaves
                 // the second one as it is. fault-count draws once per call, so the verb runs twice. Both faults count from
                 // B's first playing frame, so a slow join keeps their distance and the second comes after the heal (B4).
                 bSteps.Add(new Item(3000, After(3000, "fault-count")));
+                timings = HealTimings;
                 // The second fault is timed from the first (fault-count-later), not with `timer +=`, which counts from the step
                 // before it: the speed steps between the faults would move it past the end of a run with a slow join.
                 bSteps.Add(new Item(SecondFaultTimer, When(Playing(), "fault-count-later", Num(SecondFaultTimer - 3000))));
@@ -396,6 +451,8 @@ public static class Scenarios
                 break;
             case "rejoin":
             case "presence-rejoin":
+                if (o.Scenario == "presence-rejoin")
+                    bSteps.AddRange(PresenceViewSteps(seed));
                 bSteps.Add(new Item(n / 3, Timer(n / 3, "rejoin")));
                 // The return leaves B's time speed vote reset and the game paused (A61 b), so B sends the speed again.
                 bSteps.AddRange(SpeedStepsAfterReturn(n / 3, o.Speed, seed));
@@ -403,6 +460,9 @@ public static class Scenarios
                 break;
             case "restart":
             case "presence-restart":
+            case "presence-late":
+                if (o.Scenario is "presence-restart" or "presence-late")
+                    bSteps.AddRange(PresenceViewSteps(seed));
                 foreach (var list in new[] { aSteps, bSteps })
                 {
                     list.Add(new Item(n / 2, Timer(n / 2, "mark", "restart")));
@@ -453,16 +513,29 @@ public static class Scenarios
             b.AddRange(SpeedStepPlaying(o.Speed, seed));
             b.Add(When(Playing(), "speed", Num(o.Speed), "colony"));
         }
+        else if (seed.Multifaction && o.Scenario is "presence-rejoin" or "presence-restart")
+        {
+            // Faction memory is on: the host faction has no member, and the server refuses a non-admin's move into it ("No members;
+            // an admin can use faction add", rig round 7). The rig's console puts A in at its first loop pass (an action runs only
+            // after both roles play), so B enters once that has been executed.
+            actions.Add(new ConsoleAt(0, "faction add HarnessA " + Num(JoinFactionId(seed))));
+            b.Add(After(PresenceJoinAfter, "join-faction", Num(JoinFactionId(seed))));
+        }
         else if (seed.Multifaction)
             b.Add(When(Playing(), "join-faction", Num(JoinFactionId(seed))));
         if (o.Scenario == "stock-view")
             b.Add(When(Playing(), "stock-read", Num(seed.HostFactionId), "1"));
-        if (o.Scenario is "presence" or "presence-rejoin" or "presence-restart")
+        if (o.Scenario is "presence" or "presence-rejoin" or "presence-restart" or "presence-late")
         {
             // The presence stream (rows R-PRES1 to R-PRES3): B reads the Who is on facts and the snapshots, and reports each restore.
             b.Add(When(Playing(), "presence-read", "1"));
             b.Add(When(Playing(), "view-recall"));
         }
+        // The heal rows: a reload that lands after B's speed steps leaves B paused (the speed vote is reset by the return), so
+        // B carries the resume watchers of A (rig round 2, rig A: B joined at timer about 1,090). The watchers survive the
+        // in-process rejoin: they sit on the runner's game object, which HarnessBoot marks DontDestroyOnLoad.
+        if (BKeepsSpeed(o.Scenario, seed))
+            b.AddRange(ResumeSteps(seed, o.Speed));
         b.AddRange(Sorted(bSteps));
         if (endSteps)
         {
@@ -502,7 +575,26 @@ public static class Scenarios
             settings = settings with { DesyncHeal = true, HealsPerHour = heal == HealKind.Twice ? 1 : 3 };
         // The marks of a plan count from the seed's start timer (StartShift).
         return StartShift.Apply(o, new ScenarioPlan(o.Scenario, n, MakePlan("a", o, a), MakePlan("b", o, b), settings,
-            actions, timings, output, Heal: heal));
+            actions, timings, output, Heal: heal, ViewRestores: PresenceRows.Returns(o.Scenario)));
+    }
+
+    /// The timers after B's first playing frame at which B enters the host faction on the memory-on presence rows (the console's
+    /// `faction add HarnessA` goes out in the rig's first loop pass; 300 timers are several seconds at the rig's 30 to 53 a second).
+    internal const int PresenceJoinAfter = 300;
+
+    // The server settings of the presence rows that return B to its colony at the join: faction memory on.
+    internal const string PresenceMemoryToml = "[identity]" + "\n" + "factions = \"Remember\"" + "\n";
+
+    // R-PRES2 and R-PRES3: B gives the view memory something to remember before it leaves (a windowed client captures the view at
+    // its leave): the camera away from the default (view-map with a cell, 40,40 is inside the smallest map and away from every map's
+    // center) and one selected colonist (select-thing of the oldest human of the map, a colonist at the start).
+    private static IEnumerable<Item> PresenceViewSteps(SeedInfo seed)
+    {
+        var map = Num(seed.MapIds.Count > 0 ? seed.MapIds[0] : 0);
+        var at = PresenceRows.ViewAt;
+        yield return new Item(at, Timer(at, "bind-thing", "viewer", "Human", map, "oldest"));
+        yield return new Item(at, Timer(at, "view-map", map, "40,40"));
+        yield return new Item(at, Timer(at, "select-thing", "$viewer"));
     }
 
     /// `--devmode a|b|ab` (Task 16): whether the role's plan starts with the devmode step.
@@ -611,6 +703,13 @@ public static class Scenarios
     // runs share; a run on a seed with one colony accepts the risk of a letter pause and carries no watcher.
     internal static bool CarriesLetterPauses(string scenario, SeedInfo seed) =>
         scenario is "joinpoint" or "autosave" or "fault-count" or "fault-heal" or "fault-heal-twice" or "cable-first-use" && seed.Colonies is { Count: >= 2 };
+
+    // The heal rows give B the resume watchers on every seed: the reload of a heal can land after B's absolute speed steps, and
+    // the watcher sends the plan's speed again when a map reads Paused. The documented run names no seed, so it runs on the
+    // plain seed, which has no async time and no colony list: ResumeSteps gives the world watcher there and one per map on an
+    // async seed. A's own watchers still follow CarriesLetterPauses (two colonies).
+    public static bool BKeepsSpeed(string scenario, SeedInfo seed) =>
+        scenario is "fault-heal" or "fault-heal-twice";
 
     // The speed steps that follow a return (a rejoin, a restart or a reconnect), ordered by the return's threshold.
     internal static IEnumerable<Item> SpeedStepsAfterReturn(int key, int v, SeedInfo seed) =>

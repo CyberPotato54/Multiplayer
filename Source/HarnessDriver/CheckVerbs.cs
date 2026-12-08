@@ -16,6 +16,13 @@ namespace Multiplayer.Harness.Driver
         {
             runner.Events.Write("check", ("verb", verb), ("ok", ok ? "true" : "false"), (EventLine.TextKey, text));
         }
+
+        /// <summary>A precondition: not a check (the verdict counts no failed check for it), its own event. The text is the last field.</summary>
+        public static void WritePrecondition(PlanRunner runner, string name, bool ok, string scope, string text)
+        {
+            runner.Events.Write("precondition", ("name", name), ("ok", ok ? "true" : "false"), ("scope", scope),
+                (EventLine.TextKey, text));
+        }
     }
 
     /// <summary>expect-allowed mapId factionId yes|no thingId,...: one check event per id. The check holds when the thing

@@ -713,6 +713,9 @@ public sealed partial class StandaloneHistory
             return new WriteOutcome(JoinPointWrite.Failed, id, bytes, Reason(e));
         }
 
+        // The join point is a new world: a start's set-aside tick no longer describes the tables (it cannot fail the join point).
+        StandalonePersistence.ForgetSetAsideFile(SavedDir);
+
         if (finishing)
         {
             // An error line, as H6 is, the start's line for the same repair (r1-m7 a).

@@ -28,7 +28,7 @@ public class StatusMessageWiringTest
             var body = request.Content!.ReadAsStringAsync(ct).GetAwaiter().GetResult();
             lock (sync) requests.Add((request.Method.Method, request.RequestUri!.ToString(), body));
             var response = new HttpResponseMessage(HttpStatusCode.OK);
-            response.Content = new StringContent(request.Method == HttpMethod.Post ? "{\"id\":\"777\"}" : "{}",
+            response.Content = new StringContent(request.Method == HttpMethod.Post ? "{\"id\":\"1311768467294899695\"}" : "{}",
                 Encoding.UTF8, "application/json");
             return response;
         }
@@ -181,7 +181,7 @@ public class StatusMessageWiringTest
         var all = http.Requests;
         Assert.That(all, Has.Count.EqualTo(2));
         Assert.That(all[1].Method, Is.EqualTo("PATCH"));
-        Assert.That(all[1].Url, Is.EqualTo("https://discord.example/api/webhooks/42/tok-secret-9/messages/777"));
+        Assert.That(all[1].Url, Is.EqualTo("https://discord.example/api/webhooks/42/tok-secret-9/messages/1311768467294899695"));
         Assert.That(JsonDocument.Parse(all[1].Body).RootElement.GetProperty("content").GetString(),
             Does.StartWith("**Test**: stopped at "));
     }
@@ -207,7 +207,7 @@ public class StatusMessageWiringTest
         var everything = text + string.Join("\n", control.Lines) + string.Join("\n", info.Snapshot()) +
                          string.Join("\n", errors.Snapshot());
         Assert.That(everything, Does.Not.Contain("tok-secret-9"));
-        Assert.That(everything, Does.Not.Contain("777"));
+        Assert.That(everything, Does.Not.Contain("1311768467294899695"));
     }
 
     [Test]

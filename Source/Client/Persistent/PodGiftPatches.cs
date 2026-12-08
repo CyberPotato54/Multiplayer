@@ -6,6 +6,7 @@ using HarmonyLib;
 using Multiplayer.Client.Exchange;
 using Multiplayer.Client.Factions;
 using Multiplayer.Client.Util;
+using Multiplayer.Common;
 using Multiplayer.Common.Exchange;
 using RimWorld;
 using RimWorld.Planet;
@@ -34,10 +35,80 @@ static class GiftLaunchInCommand
         return type == typeof(TransportersArrivalAction_LandInSpecificCell) ? LaunchActionKind.Plain : LaunchActionKind.Other;
     }
 
+    private static FieldInfo? giveToCaravanField;
+    private static bool fieldsResolved;
+
+    /// <summary>
+    /// Finds the private field that holds the caravan of a gift to a caravan, once, when the sync handlers are registered.
+    /// A field the game no longer has logs one error and is recorded in <see cref="SitterGuard.MissingGuards"/>, as the other
+    /// guards do, and the guard fails closed: a sitter's gift of pods to a caravan is refused until the field is found again
+    /// (every client runs the same build, so every client refuses alike, and only a sitter's command is affected).
+    /// </summary>
+    internal static void ResolveSitterFields()
+    {
+        if (fieldsResolved) return;
+        fieldsResolved = true;
+
+        giveToCaravanField = AccessTools.Field(typeof(TransportersArrivalAction_GiveToCaravan), "caravan");
+        if (giveToCaravanField != null && giveToCaravanField.FieldType == typeof(Caravan)) return;
+
+        giveToCaravanField = null;
+        Log.Error($"Sitter guard TransportersArrivalAction_GiveToCaravan.caravan is not applied: the field was not found. " +
+                  "A sitter's gift of pods to a caravan is refused until it is.");
+        SitterGuard.NoteMissing("TransportersArrivalAction_GiveToCaravan.caravan");
+    }
+
+    /// <summary>
+    /// D7: a colony sitter's launch is refused when it gives goods or people away or attacks: pods to a faction's settlement,
+    /// to a caravan or onto the map of another colony, and an attack on a settlement, by pods or by a shuttle (the pure rule is
+    /// SitterRules.RefusesLaunch). The arrival action is read from the command's own payload and the owners from synced
+    /// state. With an empty sitter table it returns before it reads the action.
+    /// </summary>
+    internal static bool SitterLaunchRefused(TransportersArrivalAction? action)
+    {
+        if (!SitterGuard.Active) return false;
+        if (action == null) return false;
+
+        var sender = SessionIssuer.ExecutingFaction;
+        var target = SitterRules.LaunchTarget.Other;
+        var another = false;
+        switch (action)
+        {
+            case TransportersArrivalAction_GiveGift:
+                target = SitterRules.LaunchTarget.GiveGift;
+                break;
+            case TransportersArrivalAction_AttackSettlement:
+                target = SitterRules.LaunchTarget.AttackSettlement;
+                break;
+            case TransportersArrivalAction_GiveToCaravan:
+                target = SitterRules.LaunchTarget.GiveToCaravan;
+                var caravan = giveToCaravanField?.GetValue(action) as Caravan;
+                another = SitterRules.GiveToCaravanIsAnotherColonys(giveToCaravanField != null,
+                    caravan?.Faction != null && caravan.Faction != sender);
+                break;
+            case TransportersArrivalAction_TransportShip ship:
+                // a shuttle: the game's "AttackShuttle" at a settlement of another faction, a landing on a map otherwise
+                var atAnother = ship.mapParent is Settlement settlement && settlement.Faction != sender;
+                target = SitterRules.TransportShipTarget(atAnother);
+                var shipOwner = MapRouting.OwnerOf(ship.mapParent?.Map);
+                another = shipOwner != null && shipOwner != sender;
+                break;
+            case TransportersArrivalAction_LandInSpecificCell land:
+                target = SitterRules.LaunchTarget.LandOnMap;
+                var owner = MapRouting.OwnerOf(land.mapParent?.Map);
+                another = owner != null && owner != sender;
+                break;
+        }
+
+        return SitterRules.RefusesLaunch(target, another) && SitterGuard.Refuses("Launch " + action.GetType().Name);
+    }
+
     static bool Prefix(CompLaunchable __instance, ref TransportersArrivalAction arrivalAction)
     {
         if (Multiplayer.Client == null || !Multiplayer.ExecutingCmds || Multiplayer.ShouldSync) return true;
         if (!SessionIssuer.Applies) return true;
+
+        if (SitterLaunchRefused(arrivalAction)) return false;
 
         if (!TransporterLoadingOpenRule.Allows(__instance.TransportersInGroup)) return false;
 
@@ -98,10 +169,12 @@ static class GiftLaunchInInterface
 /// launch from the world map, the launch of a loaded (Royalty) shuttle, and the permit shuttle called to a caravan. A note
 /// is made by the TryLaunch path only, so in the command path they replace any note action by the plain one; and they
 /// refuse a launch by a colony that does not own the shuttle or caravan, by the rule of the loading session (a shuttle of
-/// no faction only when the sender's colony is on its map). The gravship launches (Building_ShipComputerCore.TryLaunch and
-/// the pilot console lambdas, greyed out in v0.1.2) carry no arrival action, so there is no note to strip, and their owner
-/// logic is not touched. "Send loaded shuttle" (ShipJob_Wait.GetJobGizmos lambda 1) is a ForceJob(FlyAway) and carries no
-/// arrival action; the launch that does is ShipJob_Wait.Launch, patched here.
+/// no faction only when the sender's colony is on its map). The gravship launches (the pilot console lambdas, greyed
+/// out while the server forbids unsafe actions) and the launch of the ship to the stars (Building_ShipComputerCore.TryLaunch,
+/// which is not a gravship and is not greyed out) carry no arrival action, so there is no note to strip, and this rule does
+/// not touch them; the ship's launch has an owner check and a sitter refusal on its registration. "Send loaded shuttle" (ShipJob_Wait.GetJobGizmos lambda 1) is a ForceJob(FlyAway) and carries no
+/// arrival action, so a colony sitter's press of it is refused by the flag on its registration (D7); the launch that does
+/// carry an action is ShipJob_Wait.Launch, patched here.
 /// </summary>
 [HarmonyPatch]
 [HarmonyPriority(Priority.First)]
@@ -119,6 +192,8 @@ static class GiftLaunchOnOtherPaths
     {
         if (Multiplayer.Client == null || !Multiplayer.ExecutingCmds || Multiplayer.ShouldSync) return true;
         if (!SessionIssuer.Applies) return true;
+
+        if (GiftLaunchInCommand.SitterLaunchRefused(arrivalAction)) return false;
 
         if (!OwnerAllows(__instance, __args)) return false;
 

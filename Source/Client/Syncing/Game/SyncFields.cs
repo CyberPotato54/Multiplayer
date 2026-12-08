@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
+using Multiplayer.Client.Factions;
 using Multiplayer.Client.Persistent;
 using RimWorld;
 using RimWorld.Planet;
@@ -102,6 +103,9 @@ namespace Multiplayer.Client
             SyncSelfTend = Sync.Field(typeof(Pawn), nameof(Pawn.playerSettings), nameof(Pawn_PlayerSettings.selfTend));
             SyncHostilityResponse = Sync.Field(typeof(Pawn), nameof(Pawn.playerSettings), nameof(Pawn_PlayerSettings.hostilityResponse));
             SyncSlaveInteractionMode = Sync.Field(typeof(Pawn), nameof(Pawn.guest), nameof(Pawn_GuestTracker.slaveInteractionMode));
+            // D7: freeing a slave sends a person away; a colony sitter's command that sets the Emancipate mode does nothing
+            ((SyncField)SyncSlaveInteractionMode).CancelIf((_, value) =>
+                value == SlaveInteractionModeDefOf.Emancipate && SitterGuard.Refuses("Slave emancipation"));
             SyncIdeoForConversion = Sync.Field(typeof(Pawn), nameof(Pawn.guest), nameof(Pawn_GuestTracker.ideoForConversion));
             SyncBeCarried = Sync.Field(typeof(Pawn), nameof(Pawn.health), nameof(Pawn_HealthTracker.beCarriedByCaravanIfSick));
             SyncPsychicEntropyLimit = Sync.Field(typeof(Pawn), nameof(Pawn.psychicEntropy), nameof(Pawn_PsychicEntropyTracker.limitEntropyAmount));
@@ -211,9 +215,11 @@ namespace Multiplayer.Client
                 .CancelIf(MpTransferableReference.RefusesCountChange)
                 .SetBufferChanges().PostApply(TransferableCount_PostApply);
 
-            SyncStorytellerDef = Sync.Field(typeof(Storyteller), nameof(Storyteller.def)).SetHostOnly().PostApply(StorytellerDef_Post);
-            SyncStorytellerDifficultyDef = Sync.Field(typeof(Storyteller), nameof(Storyteller.difficultyDef)).SetHostOnly().PostApply(StorytellerDifficultyDef_Post);
-            SyncStorytellerDifficulty = Sync.Field(typeof(Storyteller), nameof(Storyteller.difficulty)).ExposeValue().SetHostOnly().PostApply(StorytellerDifficulty_Post);
+            // The host-only dial paths of 0.1.2. In a game with colonies they are off on every client (the cancel), so a host cannot
+            // edit a colony's difficulty in place; the colony window and the admin command are the way (colony difficulty).
+            SyncStorytellerDef = Sync.Field(typeof(Storyteller), nameof(Storyteller.def)).CancelIf(HostOnlyDialGuard.Refuses).SetHostOnly().PostApply(StorytellerDef_Post);
+            SyncStorytellerDifficultyDef = Sync.Field(typeof(Storyteller), nameof(Storyteller.difficultyDef)).CancelIf(HostOnlyDialGuard.Refuses).SetHostOnly().PostApply(StorytellerDifficultyDef_Post);
+            SyncStorytellerDifficulty = Sync.Field(typeof(Storyteller), nameof(Storyteller.difficulty)).CancelIf(HostOnlyDialGuard.Refuses).ExposeValue().SetHostOnly().PostApply(StorytellerDifficulty_Post);
 
             SyncDryadCaste = Sync.Field(typeof(CompTreeConnection), nameof(CompTreeConnection.desiredMode));
             SyncDesiredTreeConnectionStrength = Sync.Field(typeof(CompTreeConnection), nameof(CompTreeConnection.desiredConnectionStrength));
@@ -251,6 +257,9 @@ namespace Multiplayer.Client
         [MpPrefix(typeof(StorytellerUI), nameof(StorytellerUI.DrawStorytellerSelectionInterface))]
         static void ChangeStoryteller()
         {
+            // Watched in every game. In a game with colonies the receiving side drops the command (HostOnlyDialGuard), but the
+            // watch is what puts the local value back after a picker that is not the colony difficulty window (a mod's) wrote
+            // into the live storyteller. The window draws with dontSync set, where Watch returns at once.
             SyncStorytellerDef.Watch(Find.Storyteller);
             SyncStorytellerDifficultyDef.Watch(Find.Storyteller);
             SyncStorytellerDifficulty.Watch(Find.Storyteller);

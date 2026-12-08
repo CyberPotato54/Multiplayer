@@ -333,6 +333,8 @@ static class PawnChangeRelationGizmo
     [SyncMethod]
     static void SetRelation(Faction other, FactionRelationKind kind)
     {
+        if (SitterGuard.Refuses("Faction relation")) return;
+
         Faction.OfPlayer.SetRelation(new FactionRelation(other, kind));
 
         foreach (Map map in Find.Maps)

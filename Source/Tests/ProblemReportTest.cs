@@ -86,6 +86,15 @@ public class ProblemReportTest
         Assert.That(ProblemReport.RedactPorts(null, "lnl:a:1"), Is.EqualTo(""));
     }
 
+    // 0.1.2 saved an IPv6 server's text without brackets; the log shows that text or the bracketed form the game writes now.
+    [Test]
+    public void RedactPorts_RemovesThePortOfAnOldUnbracketedIPv6Text()
+    {
+        const string known = "lnl:2001:db8::1:5100";
+        Assert.That(ProblemReport.RedactPorts("to [2001:db8::1]:5100 ok", known), Is.EqualTo("to [2001:db8::1] ok"));
+        Assert.That(ProblemReport.RedactPorts("saved 2001:db8::1:5100 ok", known), Is.EqualTo("saved [2001:db8::1] ok"));
+    }
+
     [Test]
     public void RedactPorts_KnownEndpointDoesNotMatchALongerPort()
     {

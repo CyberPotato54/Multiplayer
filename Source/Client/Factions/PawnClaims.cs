@@ -63,6 +63,7 @@ public static class PawnClaims
     public static void Claim(Pawn pawn, string name)
     {
         if (pawn == null || !SessionIssuer.Allows(pawn.Faction, "Pawn claim")) return;
+        if (SitterGuard.Refuses("Pawn claim")) return;
         if (pawn.Dead || pawn.Destroyed) return;
         if (Prepare(pawn) is not { } table) return;
 
@@ -82,6 +83,7 @@ public static class PawnClaims
     public static void Release(Pawn pawn)
     {
         if (pawn == null || !SessionIssuer.Allows(pawn.Faction, "Pawn claim")) return;
+        if (SitterGuard.Refuses("Pawn claim")) return;
         if (Prepare(pawn) is not { } table) return;
 
         table.Remove(pawn.thingIDNumber);
@@ -91,6 +93,7 @@ public static class PawnClaims
     public static void TakeOver(Pawn pawn, string name)
     {
         if (pawn == null || !SessionIssuer.Allows(pawn.Faction, "Pawn claim")) return;
+        if (SitterGuard.Refuses("Pawn claim")) return;
         if (pawn.Dead || pawn.Destroyed) return;
         if (Prepare(pawn) is not { } table) return;
 

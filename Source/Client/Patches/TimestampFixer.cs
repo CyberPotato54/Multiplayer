@@ -69,7 +69,7 @@ public static class TimestampFixer
 
         var oldTime = oldMap?.AsyncTime().mapTicks ?? Multiplayer.AsyncWorldTime.worldTicks;
         var newTime = newMap?.AsyncTime().mapTicks ?? Multiplayer.AsyncWorldTime.worldTicks;
-        currentOffset = newTime - oldTime;
+        currentOffset = StampRebaseRule.Offset(oldTime, newTime);
 
         MpLog.Debug($"Fixing pawn timestamps for {p} moving from {oldMap?.ToString() ?? "World"}:{oldTime} to {newMap?.ToString() ?? "World"}:{newTime}");
 
@@ -138,17 +138,32 @@ static class WorldPawnsRemovePawn_RememberTick
 [HarmonyPatch(typeof(Pawn), nameof(Pawn.SpawnSetup))]
 static class PawnSpawn_FixTimestamp
 {
-    static void Postfix(Pawn __instance)
+    static void Postfix(Pawn __instance, bool respawningAfterLoad)
     {
         if (Multiplayer.Client == null) return;
+        // A respawn after load is the game restoring a spawned pawn: nothing moved, and the flags it holds are cleared
+        // by the spawn that made it spawned.
+        if (respawningAfterLoad) return;
         if (__instance.Map == null) return;
 
         var comp = __instance.GetComp<MultiplayerPawnComp>();
-        if (comp.worldPawnRemoveTick != -1)
+        // The old map is looked up in Find.Maps: map ids are never reused, so a missing one is gone for good.
+        var oldMap = comp.lastMap == -1 ? null : Find.Maps.FirstOrDefault(m => m.uniqueID == comp.lastMap);
+
+        switch (StampRebaseRule.Decide(respawningAfterLoad, comp.worldPawnRemoveTick != -1, comp.lastMap,
+                    __instance.Map.uniqueID, oldMap != null))
         {
-            TimestampFixer.FixPawn(__instance, null, __instance.Map);
-            comp.worldPawnRemoveTick = -1;
+            case StampLeg.FromWorld:
+                TimestampFixer.FixPawn(__instance, null, __instance.Map);
+                break;
+            case StampLeg.FromMap:
+                TimestampFixer.FixPawn(__instance, oldMap, __instance.Map);
+                break;
         }
+
+        // Cleared on every spawn that is not a load, so a flag never outlives the move it belongs to.
+        comp.lastMap = -1;
+        comp.worldPawnRemoveTick = -1;
     }
 }
 
@@ -159,11 +174,13 @@ static class WorldPawnsAddPawn_FixTimestamp
     {
         if (Multiplayer.Client == null) return;
 
-        var lastMap = p.GetComp<MultiplayerPawnComp>().lastMap;
-        if (lastMap != -1)
-        {
-            TimestampFixer.FixPawn(p, Find.Maps.FirstOrDefault(m => m.uniqueID == lastMap), null);
-            p.GetComp<MultiplayerPawnComp>().lastMap = -1;
-        }
+        var comp = p.GetComp<MultiplayerPawnComp>();
+        if (comp.lastMap == -1) return;
+
+        // A map that is gone leaves the stamps as they are: its clock is unknown.
+        var oldMap = Find.Maps.FirstOrDefault(m => m.uniqueID == comp.lastMap);
+        if (oldMap != null)
+            TimestampFixer.FixPawn(p, oldMap, null);
+        comp.lastMap = -1;
     }
 }

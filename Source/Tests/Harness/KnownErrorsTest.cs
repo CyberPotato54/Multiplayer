@@ -78,8 +78,8 @@ public class KnownErrorsTest
         var list = KnownErrors.Load(Path.Combine(AppContext.BaseDirectory, KnownErrors.FileName));
         // Eight lines on each side before the A190 merge: visit added the Owned first-start line, dev the Camera+ line,
         // and Q5708 the monolith quest node line and the child shirt texture line; the quest sweep added vanilla's
-        // TradeRequest grammar line.
-        list.Entries.Should().HaveCount(12);
+        // TradeRequest grammar line; the pocket map exit line (rig round 8) is the thirteenth.
+        list.Entries.Should().HaveCount(13);
 
         const string atlas = "Could not execute post-long-event action. Exception: System.NullReferenceException: Object reference not set to an instance of an object";
         list.Match(atlas, ErrorScope.Batch).Should().NotBeNull();
@@ -299,6 +299,26 @@ public class KnownErrorsTest
         list.Match(GrammarError.Replace("'root'", "'other'"), ErrorScope.Batch).Should().BeNull();
         list.Match(GrammarError + " extra", ErrorScope.Batch).Should().BeNull();
         list.Entries.Single(e => e.Pattern.IsMatch(GrammarError)).OneSidedAllowed.Should().BeFalse();
+    }
+
+    // Rig round 8 (R-ANO12, run 20261204-140930-dlc-pocket): vanilla's debug action "Generate Pocket Map" passes no portal, so an Undercave's
+    // CaveExit logs this once per map on every PC, as in single player.
+    private const string PocketExitError = "Pocket map exit could not find map portal to connect to";
+
+    [Test]
+    public void TheRepositoryList_KnowsVanillasPocketMapExitLine_OnBothInstances_AndNothingLikeIt()
+    {
+        var list = Repository();
+
+        list.Match(PocketExitError, ErrorScope.Batch).Should().NotBeNull();
+        list.Match(PocketExitError, ErrorScope.Windowed).Should().NotBeNull();
+        list.Match(PocketExitError, ErrorScope.Server).Should().BeNull();
+        list.Match(PocketExitError + " extra", ErrorScope.Batch).Should().BeNull();
+        list.Match("x " + PocketExitError, ErrorScope.Batch).Should().BeNull();
+        // The leg-0 NullReferenceException of TempTerrainManager.Tick is not covered: the row must still catch it.
+        list.Match("Exception ticking TempTerrainManager: System.NullReferenceException: Object reference not set to an instance of an object",
+            ErrorScope.Batch).Should().BeNull();
+        list.Entries.Single(e => e.Pattern.IsMatch(PocketExitError)).OneSidedAllowed.Should().BeFalse();
     }
 }
 

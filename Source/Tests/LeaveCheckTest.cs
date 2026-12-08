@@ -18,11 +18,11 @@ public class LeaveCheckTest
     [Test] public void AMovingCaravan_NamesItsGoalAndFood() =>
         Assert.That(LeaveCheck.Items(Facts([new("Ann's caravan", "Ben's base", 4.46f)])).Single(),
             Is.EqualTo(new LeaveItem(LeaveItemKind.Caravan,
-                "Ann's caravan travels to Ben's base with 4.5 days of food. It keeps travelling and eating while you are away.")));
+                "Ann's caravan travels to Ben's base with 4.5 days of food. If your server holds colonies that are away, it waits with your maps. If it does not, it keeps travelling and eating.")));
 
     [Test] public void AStandingCaravan_WithEnoughFood() =>
         Assert.That(LeaveCheck.Items(Facts([new("C1", null, 600f)])).Single().Text,
-            Is.EqualTo("C1 stands on the world map with enough food. It keeps eating while you are away."));
+            Is.EqualTo("C1 stands on the world map with enough food. If your server holds colonies that are away, it waits with your maps. If it does not, it keeps eating."));
 
     // Review Focus 2: a caravan whose path could not be read is passed with a null destination.
     [Test] public void NullDestination_ReadsAsStanding() =>
@@ -30,11 +30,43 @@ public class LeaveCheckTest
 
     [Test] public void ZeroFood_IsZeroDays() =>
         Assert.That(LeaveCheck.Items(Facts([new("C1", null, 0f)])).Single().Text,
-            Is.EqualTo("C1 stands on the world map with 0.0 days of food. It keeps eating while you are away."));
+            Is.EqualTo("C1 stands on the world map with 0.0 days of food. If your server holds colonies that are away, it waits with your maps. If it does not, it keeps eating."));
+
+    [Test] public void PodsLine_WhenHeld_SaysTheyWait() =>
+        Assert.That(LeaveCheck.PodsLine("Ben's base", held: true),
+            Is.EqualTo("Transport pods fly to Ben's base. If your server holds colonies that are away, they wait with your maps. If it does not, they land while you are away."));
+
+    [Test] public void PodsLine_WhenNotHeld_SaysTheyLandWhileYouAreAway() =>
+        Assert.That(LeaveCheck.PodsLine("Ben's base", held: false),
+            Is.EqualTo("Transport pods fly to Ben's base. They land while you are away."));
+
+    // I1: while the held caravans hook is off, nothing waits, and the list must not say it does.
+    [Test] public void WithTheHoldOff_ACaravanKeepsMoving_AndNothingPromisesAWait()
+    {
+        var moving = LeaveCheck.Items(Facts([new("C1", "Ben's base", 2f)]), heldCaravansOn: false).Single().Text;
+        Assert.That(moving, Is.EqualTo("C1 travels to Ben's base with 2.0 days of food. It keeps travelling and eating while you are away."));
+        var standing = LeaveCheck.Items(Facts([new("C1", null, 600f)]), heldCaravansOn: false).Single().Text;
+        Assert.That(standing, Is.EqualTo("C1 stands on the world map with enough food. It keeps eating while you are away."));
+        Assert.That(moving + standing, Does.Not.Contain("waits"));
+    }
+
+    [Test] public void WithTheHoldOff_PodsLand_EvenWhenTheSwitchIsOn() =>
+        Assert.That(LeaveCheck.Items(Facts(p: [new("Ben's base")]), heldCaravansOn: false).Single().Text,
+            Is.EqualTo("Transport pods fly to Ben's base. They land while you are away."));
+
+    [Test] public void TheHoldOnIsTheDefault() =>
+        Assert.That(LeaveCheck.Items(Facts([new("C1", null, 600f)])).Single().Text,
+            Is.EqualTo(LeaveCheck.Items(Facts([new("C1", null, 600f)]), heldCaravansOn: true).Single().Text));
+
+    [Test] public void TheItems_TakeThePodsLine_FromTheOneSwitch()
+    {
+        var text = System.IO.File.ReadAllText(ClientSource.CommonFile("Multifaction/LeaveCheck.cs"));
+        Assert.That(text, Does.Contain("PodsLine(p.Destination, HeldCaravanRule.HoldPodsInFlight && heldCaravansOn)"));
+    }
 
     [Test] public void Pods_NameWhereTheyLand() =>
         Assert.That(LeaveCheck.Items(Facts(p: [new("Ben's base")])).Single(),
-            Is.EqualTo(new LeaveItem(LeaveItemKind.Pods, "Transport pods fly to Ben's base. They land while you are away.")));
+            Is.EqualTo(new LeaveItem(LeaveItemKind.Pods, "Transport pods fly to Ben's base. If your server holds colonies that are away, they wait with your maps. If it does not, they land while you are away.")));
 
     [Test]
     public void Away_OneAndThree()

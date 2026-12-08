@@ -22,6 +22,10 @@ public partial class ScenariosTest
         TwoColonies with { Name = "dlc-two-colony", StartTick = 218542 },
         TwoColonies with { Name = "dlc-day6", StartTick = 218542 },
         TwoColonies with { Name = "dlc-two-colony-ri2", StartTick = 627233 },
+        // The old world cooldown row (dlc-qcd3) runs on a world saved by a 0.1.2 build.
+        TwoColonies with { Name = "dlc-two-colony-qcd-old", StartTick = 218542 },
+        // The upgrade row (upgrade-012) runs on a world saved by 0.1.2 (edited by derive-upgrade-seed).
+        TwoColonies with { Name = "two-colony-012", StartTick = 218542 },
     };
 
     [Test]

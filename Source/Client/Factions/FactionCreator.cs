@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using JetBrains.Annotations;
 using Multiplayer.API;
+using Multiplayer.Client.Guardrails;
 using Multiplayer.Client.Patches;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
@@ -46,6 +47,32 @@ public static class FactionCreator
     public static void CreateFaction(int playerId, FactionCreationData creationData)
     {
         var executingOnlyOnIssuer = TickPatch.currentExecutingCmdIssuedBySelf;
+
+        // ODY-10: a scenario that the server blocks (The Gravship, while unsafe actions are off) starts no colony. A command
+        // that names no scenario gets the world's scenario, which is judged by its saved parts (WorldScenarioBlock). The verdict
+        // reads the command's own scenario, the world's scenario and the flag the world holds on every PC, so every PC refuses
+        // alike and nothing is made. The pawns the issuer sent for this player are dropped so they do not join the next
+        // creation. Only the issuer reads the message; the refusal itself runs on every PC.
+        if (ScenarioGuard.Refuses(creationData.scenarioDef?.defName, UnsafeActions.Allowed,
+                creationData.scenarioDef == null && WorldScenarioBlock.IsBlocked(Current.Game.Scenario)))
+        {
+            pawnStore.Remove(playerId);
+            Log.Message(creationData.scenarioDef == null
+                ? ScenarioTexts.RefusedNoScenarioLog
+                : ScenarioTexts.RefusedLog(creationData.scenarioDef.defName));
+            ShowRefusalToIssuer(executingOnlyOnIssuer);
+            return;
+        }
+
+        // Two players who both pressed Create colony on one tile: the creator's window checks the tile only when its button is
+        // pressed, so the second command finds the first colony's settlement there. Every PC refuses it alike (the tile is synced
+        // world state), the pawns the issuer sent are dropped, and only the issuer reads the message.
+        if (creationData.generateMap && SettleGuard.RefusesColonyTile(creationData.startingTile))
+        {
+            pawnStore.Remove(playerId);
+            SettleGuard.TellTheIssuer(SettleTexts.ColonyTileRefusedMessage);
+            return;
+        }
 
         // The command runs under its issuer's faction, the same faction on every PC. The long event below runs after
         // the command has ended, outside any tick, where each PC has its own faction and that faction's world data
@@ -201,6 +228,13 @@ public static class FactionCreator
         }
     }
 
+    // The refusal runs on every PC; only the player who issued the creation reads its message.
+    private static void ShowRefusalToIssuer(bool executingOnlyOnIssuer)
+    {
+        if (!executingOnlyOnIssuer) return;
+        Messages.Message(ScenarioTexts.GravshipBlocked, MessageTypeDefOf.RejectInput, historical: false);
+    }
+
     private static void InitNewGame(Scenario scenario)
     {
         PawnUtility.GiveAllStartingPlayerPawnsThought(ThoughtDefOf.NewColonyOptimism);
@@ -215,6 +249,14 @@ public static class FactionCreator
         // we need to ensure that any new factions have access to anomaly research if
         // anomaly content was started.
         Find.ResearchManager.Notify_MonolithLevelChanged(Find.Anomaly.Level);
+
+        // Vanilla makes this call from Game.FinalizeInit; a colony created in a running game never reached it, so its
+        // Scarification and Blinding obligations waited for a member event. Faction.OfPlayer is the pushed new colony.
+        // IdeoDialogBlind makes vanilla's believer count read no Dialog_ConfigureIdeo window (the Archonexus colony move's
+        // dialog, open on one PC at most), so the result is the same on every PC.
+        if (ModsConfig.IdeologyActive && !Find.IdeoManager.classicMode && Faction.OfPlayer.ideos != null)
+            foreach (var ideo in Faction.OfPlayer.ideos.AllIdeos)
+                IdeoDialogBlind.NotifyGameStarted(ideo);
     }
 
     private static void PostGameStart(Scenario scenario, IEnumerable<Type> scenPartTypesToInvoke)
@@ -263,6 +305,20 @@ public static class FactionCreator
         }
     }
 
+    /// <summary>
+    /// The storyteller a new colony starts from: the spectator's, the world default. Null when the spectator has no data yet
+    /// (a world from before the spectator existed), which gives the storyteller of the faction in context, as before.
+    /// </summary>
+    private static Storyteller WorldDefault()
+    {
+        var comp = Multiplayer.WorldComp;
+        var spectator = comp.spectatorFaction;
+        if (spectator != null && comp.factionData.TryGetValue(spectator.loadID, out var data))
+            return data.storyteller;
+
+        return null;
+    }
+
     private static Faction NewFactionWithIdeo(string name, Color color, FactionDef def, IdeologyData chooseIdeoInfo)
     {
         var faction = new Faction
@@ -292,7 +348,7 @@ public static class FactionCreator
 
         Find.FactionManager.AddKeepingOfPlayer(faction);
 
-        var newWorldFactionData = FactionWorldData.New(faction.loadID);
+        var newWorldFactionData = FactionWorldData.New(faction.loadID, WorldDefault());
         Multiplayer.WorldComp.factionData[faction.loadID] = newWorldFactionData;
         newWorldFactionData.ReassignIds();
 

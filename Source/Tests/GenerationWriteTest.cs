@@ -59,7 +59,7 @@ public class GenerationWriteTest
         Assert.That(m.Files.Select(f => f.Path), Is.EquivalentTo(new[]
         {
             "world.dat", "session.dat", "world_cmds.dat", "maps/0.dat", "maps/0_cmds.dat", "maps/3.dat",
-            "maps/3_cmds.dat", "state.bin"
+            "maps/3_cmds.dat", "state.bin", "build.txt"
         }));
         foreach (var f in m.Files)
         {
@@ -101,10 +101,10 @@ public class GenerationWriteTest
         var text = File.ReadAllText(Path.Combine(history.HistoryDir, r.Id!, "generation.toml"));
         Assert.That(GenerationManifest.TryParse(text, r.Id!, out var m, out var reason), Is.True, reason);
         var others = m!.Files.Select(f => f.Path).Where(p => p.StartsWith("other")).ToList();
-        Assert.That(others, Has.Count.EqualTo(64));
+        Assert.That(others, Has.Count.EqualTo(63)); // the build record is the 64th other file
         Assert.That(others, Does.Contain("other00.txt"));
-        Assert.That(others, Does.Contain("other63.txt"));
-        Assert.That(others, Does.Not.Contain("other64.txt"));
+        Assert.That(others, Does.Contain("other62.txt"));
+        Assert.That(others, Does.Not.Contain("other63.txt"));
     }
 
     [Test]
@@ -122,10 +122,28 @@ public class GenerationWriteTest
         Assert.That(paths, Does.Not.Contain("locked.bin"));
     }
 
+    // M4b: the generation of a join point names the build that is running, not what Saved/ holds (nothing yet, or an
+    // older build's record), because the join point's commands are this build's.
+    [Test]
+    public void StoreJoinPoint_TakesTheRunningBuildsRecord_WhateverSavedHolds()
+    {
+        var want = System.Text.Encoding.UTF8.GetBytes(StandalonePersistence.CurrentBuildRecord());
+        foreach (var onDisk in new byte[]?[] { null, System.Text.Encoding.UTF8.GetBytes("protocol=1\nbuild=0.1.2+old\n") })
+        {
+            if (onDisk == null) { if (File.Exists(Path.Combine(Saved, "build.txt"))) File.Delete(Path.Combine(Saved, "build.txt")); }
+            else SavedFile("build.txt", onDisk);
+            var r = Store();
+            Assert.That(r.Outcome, Is.EqualTo(JoinPointWrite.Kept));
+            var stored = File.ReadAllBytes(Path.Combine(history.HistoryDir, r.Id!, "build.txt"));
+            Assert.That(stored, Is.EqualTo(want));
+            Assert.That(history.Manifest(r.Id!)!.Files.Count(f => f.Path == "build.txt"), Is.EqualTo(1));
+        }
+    }
+
     [Test]
     public void StoreJoinPoint_PastEightMiBOfOtherFiles_LeavesTheRestOut()
     {
-        for (var i = 1; i <= 9; i++) SavedFile($"part{i}.bin", new byte[MiB]);
+        for (var i = 1; i <= 9; i++) SavedFile($"part{i}.bin", new byte[MiB - 100]); // room for the build record
         var r = Store();
         Assert.That(errors, Does.Contain($"History: left part9.bin out of generation {r.Id}: 8 MiB of other files are already taken."));
         Assert.That(history.Manifest(r.Id!)!.Files.Count(f => f.Path.StartsWith("part")), Is.EqualTo(8));

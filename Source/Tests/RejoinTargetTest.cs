@@ -9,6 +9,13 @@ public class RejoinTargetTest
     [TestCase("lnl:10.0.0.5:30502", "10.0.0.5")]
     [TestCase("lnl:play.example.net", "play.example.net")]
     [TestCase("lnl:[::1]:30502", "[::1]")]
+    [TestCase("lnl:[2001:db8::1]", "[2001:db8::1]")]
+    // 0.1.2 saved an IPv6 server's text without brackets: the host is the address, not the part up to its first colon.
+    [TestCase("lnl:2001:db8::1:5100", "[2001:db8::1]")]
+    [TestCase("lnl:::1:30502", "[::1]")]
+    [TestCase("lnl:2001:db8::1", "[2001:db8::1]")]
+    [TestCase("lnl:1.2.3.4:5100", "1.2.3.4")]
+    [TestCase("lnl:host.example", "host.example")]
     [TestCase("steam:76561190000000000", "Steam")]
     [TestCase(null, null)]
     [TestCase("", null)]

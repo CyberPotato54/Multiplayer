@@ -20,4 +20,7 @@ public enum CommandType : byte
 
     // Global scope, server only: allowUnsafeActions, one byte (1 allowed, 0 not).
     UnsafeActions,
+
+    // Global scope, server only: the table of sitting players, a count then pairs of player id and faction id
+    Sitters,
 }

@@ -3,9 +3,12 @@ using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
+using Multiplayer.Client.Factions;
+using Multiplayer.Client.Persistent;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using MultiplayerLoader;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Client
@@ -40,6 +43,13 @@ namespace Multiplayer.Client
         private bool cancelIfNoSelectedMapObjects;
         private bool cancelIfNoSelectedWorldObjects;
         private Func<object, object[], bool> cancelIf;
+
+        // D7: refused for a colony sitter (the list is SitterRules.RefusedNames), for every call or only when the arguments say so
+        private bool refusedForSitters;
+        private Func<object[], bool> refusedForSittersWhen;
+
+        // v0.1.3: the owner of what the command acts on, judged with SessionIssuer.Allows in a multifaction game
+        private Func<object, object[], Faction> ownerOf;
 
         private Action<object, object[]> beforeCall;
         private Action<object, object[]> afterCall;
@@ -180,6 +190,16 @@ namespace Multiplayer.Client
             if (context.HasFlag(SyncContext.WorldSelected) && cancelIfNoSelectedWorldObjects && Find.WorldSelector.selected.Count == 0)
                 return;
 
+            // v0.1.3: in a multifaction game the command must come from the owner of what it acts on, by the check the
+            // session commands use. A co-op game and a registration without an owner pass.
+            if (ownerOf != null && SessionIssuer.Applies && !SessionIssuer.Allows(ownerOf(target, args), ToString()))
+                return;
+
+            // A sitter's command is refused here, on every client alike, before any cancel predicate, pre-invoke or body
+            // changes anything. An empty sitter table returns at the first line of the guard.
+            if (refusedForSitters && SitterGuard.Active && (refusedForSittersWhen == null || refusedForSittersWhen(args)) && SitterGuard.Refuses(ToString()))
+                return;
+
             if (cancelIf != null && cancelIf(target, args))
                 return;
 
@@ -269,6 +289,29 @@ namespace Multiplayer.Client
             return this;
         }
 
+        /// <summary>
+        /// The command does nothing when the faction of the executing command is not the owner this returns for the read
+        /// target and arguments, in a multifaction game only (<see cref="SessionIssuer.Allows(Faction, string)"/>). It must
+        /// read the arguments and synced state only. Not part of the API.
+        /// </summary>
+        public SyncMethod OwnedBy(Func<object, object[], Faction> owner)
+        {
+            ownerOf = owner;
+            return this;
+        }
+
+        /// <summary>
+        /// The command does nothing when the executing player is a colony sitter (D7), and only when
+        /// <paramref name="when"/> says so for the arguments when it is given. It must read the arguments and synced state only.
+        /// Not part of the API.
+        /// </summary>
+        public SyncMethod RefusedForSitters(Func<object[], bool> when = null)
+        {
+            refusedForSitters = true;
+            refusedForSittersWhen = when;
+            return this;
+        }
+
         public ISyncMethod ExposeParameter(int index)
         {
             argTypes[index].expose = true;
@@ -336,4 +379,21 @@ namespace Multiplayer.Client
         }
     }
 
+
+    /// <summary>The flag of <see cref="SyncMethod.RefusedForSitters"/> for the registrations that end on an interface.</summary>
+    public static class SitterRefusalExtensions
+    {
+        /// <summary>The owner check of <see cref="SyncMethod.OwnedBy"/> for the registrations that end on an interface.</summary>
+        public static ISyncDelegate OwnedBy(this ISyncDelegate handler, Func<object, object[], Faction> owner)
+        {
+            ((SyncMethod)handler).OwnedBy(owner);
+            return handler;
+        }
+
+        public static ISyncDelegate RefusedForSitters(this ISyncDelegate handler)
+        {
+            ((SyncMethod)handler).RefusedForSitters();
+            return handler;
+        }
+    }
 }

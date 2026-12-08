@@ -6,7 +6,7 @@ namespace Tests;
 public class StagedGenerationTest
 {
     private const long MiB = HistoryLimits.MiB;
-    private const int StoreOps = 7;
+    private const int StoreOps = 8;
 
     private TempDataDir dir = null!;
     private MultiplayerServer server = null!;
@@ -477,7 +477,7 @@ public class StagedGenerationTest
     public void StaleTmpOfAFailedRename_IsFinishedBeforeTheNextStore_AndTheStopSavesTheLog()
     {
         var a = RoomForOneWorld_AndJoinPointA();
-        history.Files.FailFrom = history.Files.Operations + 9;
+        history.Files.FailFrom = history.Files.Operations + 10;
         JoinPoint(World(102));
         history.Files.FailFrom = 0;
         Assert.That(server.worldData.JoinPointWriteFailed, Is.True);
@@ -499,7 +499,7 @@ public class StagedGenerationTest
     public void StaleTmpOfAFailedRename_DoesNotStallTheNextJoinPoint()
     {
         RoomForOneWorld_AndJoinPointA();
-        history.Files.FailFrom = history.Files.Operations + 9;
+        history.Files.FailFrom = history.Files.Operations + 10;
         JoinPoint(World(102));
         history.Files.FailFrom = 0;
         Assert.That(HistoryEntries().Single(), Does.EndWith(".tmp"));
@@ -514,7 +514,7 @@ public class StagedGenerationTest
     public void StalePartialTmp_IsDeletedBeforeTheNextStore()
     {
         RoomForOneWorld_AndJoinPointA();
-        history.Files.FailFrom = history.Files.Operations + 8;
+        history.Files.FailFrom = history.Files.Operations + 9;
         JoinPoint(World(102));
         history.Files.FailFrom = 0;
         var tmp = HistoryEntries().Single();
@@ -534,7 +534,7 @@ public class StagedGenerationTest
     {
         RoomForOneWorld_AndJoinPointA();
         Settings(h => h with { MaxTotalMiB = 0 });
-        history.Files.FailOnly = history.Files.Operations + 10;
+        history.Files.FailOnly = history.Files.Operations + 11;
         JoinPoint(World(102));
         history.Files.FailOnly = 0;
         Assert.That(history.HasPendingWrite, Is.True);
@@ -556,7 +556,7 @@ public class StagedGenerationTest
     {
         RoomForOneWorld_AndJoinPointA();
         Settings(h => h with { MaxTotalMiB = 0 });
-        history.Files.FailOnly = history.Files.Operations + 18;
+        history.Files.FailOnly = history.Files.Operations + 19;
         JoinPoint(World(102));
         history.Files.FailOnly = 0;
         var staged = HistoryEntries().Single();

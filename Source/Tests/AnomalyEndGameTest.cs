@@ -21,13 +21,16 @@ public class AnomalyEndGameTest
         public class Map { }
         public class Pawn { public Faction Faction; public Map MapHeld; }
         public class TickManager { public int ticks; public int TicksGame { get { return ticks; } } }
-        public class AsyncWorldTimeComp { public int worldTicks; }
+        public class AsyncWorldTimeComp { public int worldTicks; public static bool inWorldDoSingleTick; }
         public class MultiplayerGameComp { public bool multifaction = true; public bool asyncTime = true; }
+        public class MultiplayerGame { public MultiplayerGameComp gameComp; public AsyncWorldTimeComp asyncWorldTimeComp; }
+        public static class GenTicks { public static int TicksGame { get { return Find.TickManager.TicksGame; } } }
         public static class Multiplayer
         {
             public static object Client = new object();
             public static MultiplayerGameComp GameComp = new MultiplayerGameComp();
             public static AsyncWorldTimeComp AsyncWorldTime = new AsyncWorldTimeComp();
+            public static MultiplayerGame game = new MultiplayerGame { gameComp = GameComp, asyncWorldTimeComp = AsyncWorldTime };
             public static Faction RealPlayerFaction;
         }
         public static class PlayerFactions
@@ -60,7 +63,8 @@ public class AnomalyEndGameTest
         "EndGameCameraJump", "EndGameCredits", "CloseMetalHellWorldClock",
     ];
 
-    private static AnomalyStubCode Code() => AnomalyStubCode.Classes(Stubs, File, Classes);
+    private static AnomalyStubCode Code() =>
+        AnomalyStubCode.ClassesOf(Stubs, ("AsyncTime/ClockStamps.cs", ["ClockStamps"]), (File, Classes));
 
     private static object Faction(AnomalyStubCode code, string name) =>
         name == "spectator" ? code.Get<object>("PlayerFactions", "spectator") : code.Get<object>("Scene", name);
@@ -205,8 +209,8 @@ public class AnomalyEndGameTest
     [Test]
     public void TheNodeClose_FadesAndSilencesOnlyForTheActivatorsPlayers()
     {
-        var code = AnomalyStubCode.Classes(Stubs, File,
-            [.. Classes, "VoidNodeCloseNodeViewer", "EndGameScreenFade", "EndGameSilence", "EndGameCreditsSong"]);
+        var code = AnomalyStubCode.ClassesOf(Stubs, ("AsyncTime/ClockStamps.cs", ["ClockStamps"]),
+            (File, [.. Classes, "VoidNodeCloseNodeViewer", "EndGameScreenFade", "EndGameSilence", "EndGameCreditsSong"]));
         code.Set("Multiplayer", "RealPlayerFaction", Faction(code, "colonyB"));
         bool Gates() => (bool)code.Call("EndGameScreenFade", "Prefix")! && (bool)code.Call("EndGameSilence", "Prefix")! &&
                         (bool)code.Call("EndGameCreditsSong", "Prefix")! && Jumps(code);
@@ -266,13 +270,14 @@ public class AnomalyEndGameTest
         var code = Code();
         var body = CloseMetalHellBody(code, out var reads);
         var label = reads[1].labels.Single();
-        var worldClock = code.Type("CloseMetalHellWorldClock").GetMethod("WorldClock",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var worldClock = code.Type("ClockStamps").GetMethods(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public |
+                                                              System.Reflection.BindingFlags.Static)
+            .Single(m => m.Name == "WorldClock" && m.GetParameters().Length == 1);
 
         var result = Transpile(code, body);
 
         Assert.That(result, Has.Count.EqualTo(body.Count));
-        Assert.That(result.Count(i => i.opcode == OpCodes.Call && ReferenceEquals(i.operand, worldClock)), Is.EqualTo(2));
+        Assert.That(result.Count(i => i.opcode == OpCodes.Call && Equals(i.operand, worldClock)), Is.EqualTo(2));
         Assert.That(result[4].labels, Is.EqualTo(new[] { label }));
         Assert.That(code.Get<List<string>>("Log", "errors"), Is.Empty);
 
@@ -281,13 +286,30 @@ public class AnomalyEndGameTest
         tm.GetType().GetField("ticks")!.SetValue(tm, 900);
         var world = code.Get<object>("Multiplayer", "AsyncWorldTime");
         world.GetType().GetField("worldTicks")!.SetValue(world, 70000);
-        Assert.That(code.Call("CloseMetalHellWorldClock", "WorldClock", tm), Is.EqualTo(70000));
+        Assert.That(code.Call("ClockStamps", "WorldClock", tm), Is.EqualTo(70000));
 
         var none = Transpile(code, [new CodeInstruction(OpCodes.Ret)]);
         Assert.That(none, Has.Count.EqualTo(1));
         var errors = code.Get<List<string>>("Log", "errors");
         Assert.That(errors, Has.Count.EqualTo(1));
         Assert.That(errors[0], Does.Contain("CloseMetalHellWorldClock").And.Contain("found 0"));
+    }
+
+    [Test]
+    public void CloseMetalHell_WithAThirdRead_ChangesNothing_NotEvenTheFirstTwo()
+    {
+        var code = Code();
+        var body = CloseMetalHellBody(code, out _);
+        var ticksGame = code.Type("TickManager").GetProperty("TicksGame")!.GetGetMethod()!;
+        body.Insert(body.Count - 1, new CodeInstruction(OpCodes.Callvirt, ticksGame));
+
+        var result = Transpile(code, body);
+
+        Assert.That(result.Count(i => i.opcode == OpCodes.Callvirt && ReferenceEquals(i.operand, ticksGame)), Is.EqualTo(3));
+        Assert.That(result.Count(i => i.opcode == OpCodes.Call), Is.EqualTo(0));
+        var errors = code.Get<List<string>>("Log", "errors");
+        Assert.That(errors, Has.Count.EqualTo(1));
+        Assert.That(errors[0], Does.Contain("CloseMetalHellWorldClock").And.Contain("expected 2").And.Contain("found 3"));
     }
 
     [Test]
@@ -301,7 +323,7 @@ public class AnomalyEndGameTest
         var world = code.Get<object>("Multiplayer", "AsyncWorldTime");
         world.GetType().GetField("worldTicks")!.SetValue(world, 70000);
 
-        Assert.That(code.Call("CloseMetalHellWorldClock", "WorldClock", tm), Is.EqualTo(900));
+        Assert.That(code.Call("ClockStamps", "WorldClock", tm), Is.EqualTo(900));
     }
 
     [Test]
@@ -319,7 +341,7 @@ public class AnomalyEndGameTest
 
         var tm = code.Get<object>("Find", "TickManager");
         tm.GetType().GetField("ticks")!.SetValue(tm, 900);
-        Assert.That(code.Call("CloseMetalHellWorldClock", "WorldClock", tm), Is.EqualTo(900));
+        Assert.That(code.Call("ClockStamps", "WorldClock", tm), Is.EqualTo(900));
 
         var args = new object?[] { code.Get<object>("Scene", "activator"), null };
         code.Call("EndGameOutcomeForTheActivator", "Prefix", args);

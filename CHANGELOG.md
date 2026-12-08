@@ -2,6 +2,387 @@
 
 This fork's releases. The fork starts from upstream Multiplayer 0.11.5 (rwmt/Multiplayer, April 2026).
 
+## v0.1.3 (protocol 5712), 2026-12-08
+
+The protocol number moved from 5711 to 5712, so the server and every player update together. A game of 0.1.2 is refused
+with the Update text. The number changed for two reasons: the join point upload carries the world's faction list after the
+world, and the first-run settings and the settings packet gain the colony difficulty rule.
+
+**Fixed**
+- Multiplayer now checks which RimWorld it runs on before it loads anything. This build is made for RimWorld 1.6. On a
+  game of another line, such as 1.7, it stays off: it loads and patches nothing, and the main menu shows one short note,
+  "Multiplayer (LordRevan) 0.1.3 is made for RimWorld 1.6, so it stays off on RimWorld 1.7." The game and your other mods
+  carry on as usual, and on RimWorld 1.6 nothing changes.
+- A returning player who picks their colony after joining gets their last view back (the map, camera and selected colonist),
+  within a minute of the join, on a server that does not remember colonies. The game waits for the pick once and does not
+  overwrite the remembered view meanwhile.
+- A map that a player is looking at is counted as watched again after someone rejoins. After a rejoin (or any join
+  point, which every player's game reloads at) every map counted as unwatched until players moved, so a map you were
+  watching could run its things at the slow rate of an unwatched map, and a player who rejoined was counted on no map
+  or on the wrong one. The server now keeps who looks at which map and tells a joining player. A running game keeps its
+  counts through its own reload, a game you host starts its counts fresh and reports the map it shows, and a game that
+  has just loaded says which map it shows. After a server restart, the players who reconnect replay the time since the
+  last join point with the viewer counts it was played with, as before the restart. A 0.1.2 game is refused by this
+  server (protocol 5712), and a 0.1.2 server keeps the old count after a rejoin.
+- The commands players gave before a server upgrade are no longer replayed by the new build. The server keeps the
+  commands of the time since the last join point in `Saved/`, and a command names its action by a number that moved in
+  this build, so a player who joined after `rwmp upgrade --warn` (or after a crash) could replay a 0.1.2 command as a
+  different action, once. The server now writes `Saved/build.txt` (the build and protocol) with the command log. When a
+  start finds another build's record, or none (a 0.1.2 log), it sets aside the players' commands, keeps its own (also its
+  time commands, such as the pause when the last player left and the offline holds), logs
+  one line and keeps the set-aside commands as `Saved/*.otherbuild`. The world is the last join point, and the server
+  still resumes at the tick of its last command-log save: a player who joins replays the time between the two without
+  the players' orders, so the colonists run unattended for that span. Let a join point come (or run `/joinpoint`) before
+  `docker stop` to keep that span short.
+  The faction memory (`factions.toml`, also when the memory is off) and the map claims (`mapowners.toml`) forget the
+  colonies and maps that those commands made, a map claim by such a colony and an open dispute by one, so a new colony
+  does not meet a stale owner. A claim made in that span on a colony or map the world already had is kept. The server
+  can tell the two apart only when the join point came with a faction list; a stored log of 0.1.2 has none, so after an
+  upgrade from 0.1.2 a first claim on an existing colony made in that span is forgotten too, with the map claims that
+  colony made in the span, and the player claims them again.
+- An accepted quest no longer reads as not accepted after its map is removed or the quest changes clock, when the map's
+  clock was far ahead of the world's. A quest that an earlier build already left in that state is repaired at its next
+  tick, as long as it is still live. A quest that the earlier build had already cleaned up or ended stays as it is.
+- The time left of a choice letter is the same in the map view and the world view, and the colonist bar badge shows the
+  same hours as the letter. A letter still leaves the stack by the clock of the view you are in.
+- An invite with an IPv6 address now offers Update now, and the join text that the game saves across the restart holds
+  the address in square brackets. A saved login for an IPv6 server is kept, and the game still reads a text that 0.1.2
+  wrote without brackets. The memory file of a player on an IPv6 server (the camera and selection memory) restarts fresh
+  once, and is rebuilt at the next join. Going back to 0.1.2: a game of 0.1.2 cannot read the bracketed text and does not
+  join from it (it never could for an IPv6 server), and it no longer finds the saved login of an IPv6 server, which 0.1.3
+  saves under the bracketed text.
+- The dev quest and incident menus and tables, and a ritual window opened from the social card's role change menu or a
+  psylink target's menu, no longer change what the game remembers of an earlier "can this quest or incident happen now"
+  check. The game keeps that answer for the current tick, and a check made on your game only could make the storyteller
+  skip the random draws the other players' games made at the same tick, so the games could drift apart. The menu still
+  gets its answer. This was found by reading the game's code and is covered by a test, not seen in a played game.
+- A dev-mode incident ("Do incident" and its variants) sent while another player was in the world view, or had just joined,
+  ran on the wrong target on that player's game: it fired at the world there and at the map on the sender's game, and the
+  games desynced. The incident now takes the target from the command (its map, else the selected world object, else the
+  world) on every player's game. This was seen on the two-client test rig (rows dlc-debug-target and dlc-debug-target-world).
+- With Odyssey, leaving a labyrinth at a speed faster than Normal, or the metal hell closing at any speed, no longer
+  logs errors for the map that just closed.
+- The dev-mode actions that read the sender's current map (Add Game Condition, Remove Game Condition, Transfer, Change map,
+  Do next gen step, Regenerate current map and its stepped form, Generate map with caves, Generate pocket map and Force reform
+  in current map) sent from the world view ran on each player's own map, so the games desynced. A sender who has a current
+  map now sends them as a command of that map, as when the sender views it. A sender with no map is told "Open a map first"
+  and nothing is sent, except for Add Game Condition, which is sent to the world and is added to the world on every
+  player's game, whatever map each player views. This was seen on the two-client test rig (row dlc-debug-global).
+- A dev-mode action that removes the map it runs on (Regenerate current map, Generate map with caves) no longer runs the map
+  manager updates on the removed map afterwards.
+- With Anomaly, the pit gate's collapse after the dreadmeld dies no longer comes early, or at once with your colonists still
+  inside, when the undercave's time ran slower than the surface's (for example when the undercave was paused during the
+  fight while the surface kept running). The collapse now comes 25,000 to 27,500 ticks of the pit gate's own time after the
+  dreadmeld dies. The time left that the warning shows, its red stage and the undercave's shaking and falling rocks now
+  follow the pit gate's own time too, so they match the real time left. This was found by reading the game's code, is
+  covered by a test, and was seen on the two-client test rig (row dlc-mono3, both players read the same collapse stage).
+- Two caravans settling the same tile at once, or settling a tile another colony just settled, no longer sends every
+  player to the main menu. The second settle is refused on every player's game with one log line, the player who pressed
+  Settle reads "This tile can no longer be settled.", and the first colony keeps the tile. Before, the second command
+  also stayed in the server's log, so a player who rejoined replayed it and was sent to the main menu again. The Settle
+  button already refused such a tile, but it checked only on the clicking player's game at click time. A normal settle
+  on an empty tile is unchanged. The same crash was in 0.1.2.
+- Setting up a camp on a tile that another colony settled a moment earlier no longer hands that colony's settlement to the
+  caravan's colony. The camp is refused on every player's game, and the player who pressed the button reads "A camp can no
+  longer be set up on this tile." Set up camp also refuses a caravan of another colony in a game with separate colonies.
+- Two players creating a colony on the same tile at once no longer put the second colony on the first one's map. The second
+  creation is refused on every player's game, the pawns it sent are dropped, and its player reads "This tile can no longer be
+  used for a new colony. Pick another tile." The same goes for a tile that still has another colony's camp map open: the
+  game accepted such a tile, and the new colony started on the camp's map with no map of its own. The Create colony button
+  now says "A map is already open on this tile." and the command refuses it too.
+- Players on different maps could end up with a pawn or creature in the air one cell apart while it flew (a fleshbeast
+  coming out of a pit gate, a colonist using a jump pack, a jumping mech). The game moves a flying pawn or creature from cell
+  to cell only when it draws it, so only the player looking at that map saw it move, and anything that read its cell in the
+  meantime could decide differently. This is how RimWorld itself works; it never showed in a single game, and multiplayer
+  exposed it. The cell is now moved by the game's tick, so every game agrees at every moment of the flight, and a save loaded
+  in mid-flight (a save from 0.1.2 too) puts the flyer at the same cell on every player's game, even on a map that is paused.
+- In a game with several colonies, a new map no longer comes out different for different players when the colonies use
+  different difficulty settings. Settling a tile, entering a site, attacking a settlement and landing a gravship made the
+  map with each player's own colony's settings (cave hives, peaceful temples, children, enemy breeding), so one player's
+  game could build hives where another's built none and the games went out of sync. The map is now made with the settings
+  of the colony that owns it (the settling colony; the world default for a site or an enemy settlement, and the visiting colony for an escape ship), the same ones it
+  is played with afterwards. Entering a site no longer changes goodwill differently for different players: a second
+  colony's game used to take its own colony's goodwill instead of the visiting caravan's. The same goes for transport pods and
+  shuttles landing at a site or a settlement. A game with one colony is unchanged.
+- A peace talks that ends in a disaster (the raid that attacks the caravan) no longer puts the games out of sync in a game with
+  several colonies. The raid map was made with each player's own colony's settings and goodwill, and another colony's game could
+  not find the caravan. It is now made for the colony of the visiting caravan, with the world default settings, the same on every game.
+- Setting up a camp in a game with several colonies no longer sets the camp map up differently for different players. Only the game
+  of the colony that camped found its caravan; the others set the map up for their own colony. The camp is now made for the
+  camping colony, with that colony's settings, the same colony that plays it afterwards.
+- The labyrinth that an abductor obelisk opens (Anomaly) no longer makes the games of a multi-colony game build it for different
+  colonies. It is made for the colony whose map holds the obelisk, with the world default settings.
+- Which settings a new map follows, in a game with several colonies: a colony's own map, a camp (it becomes its colony's map) and a
+  settled tile follow that colony's settings; a site, an enemy settlement, the raid map of a peace talks disaster and the labyrinth
+  follow the world default; an escape ship follows the visiting colony, because the game hands it to that colony before it makes it.
+- The outcomes of peace talks in a game with several colonies (backfire, success, triumph) now change the goodwill of the colony whose
+  caravan went to the talks. They changed the goodwill of the spectator colony, which nobody plays.
+- A colonist who walks through a portal (a pit gate, an undercave exit, an ancient hatch), is skipped to another map (the
+  labyrinth, the metal hell) or flies on a gravship from a map that stays (a grav anchor) now keeps their ability cooldowns,
+  sleep timing and prison escape timing. Each map counts its own time, so a colonist who came back from a map that had run ahead
+  could not use an ability or sleep for as long as the gap. Their timers now move to the clock of the map they arrive on, as they
+  already did for caravans and pods. A gravship that leaves its map behind takes no clock with it, so its colonists' timers stay
+  as they were, as before. The game also keeps a move that was still pending when a join point saved and reloaded everyone. A
+  game with one map is unchanged, and an older save loads as before.
+
+**Server and hosting**
+- The server no longer logs `No handler for packet Client_Cursor in state ServerLoading` when a player rejoins: the
+  cursor that the player's game was still sending is dropped without a line. Other unexpected packets are still logged.
+- `rwmp check` now shows whether the desync healer is stopped by the heal-storm breaker and until when, on a
+  `desync.healer` line that only reports and never fails. It says whether the healer is working, switched off by
+  `heal = false`, not acting because the desync mode is not `Log`, or stopped.
+- The server now checks the faction a player moves into against the list of factions in the last join point, which the
+  upload carries after the world. A move into a faction that is not a player colony, or into an old number the world
+  no longer holds, is refused. The server saves the list with the world (`Saved/factions.bin`) and loads it at start,
+  so the refusals hold after a restart. A server with no list yet (a new world before its first join point) keeps the
+  earlier bound until then. A server that has just loaded another world (a rollback or a restored checkpoint) uses the
+  list saved with that world, or, if it has none, the earlier bound until the next join point. A list whose next
+  number cannot be right for the list it came with is ignored with a log line; the server trusts the issuer of a join
+  point for the list as it does for the world, so a false list lasts until the next join point. A new colony is
+  accepted as before. A list comes from one client, so it can only refuse moves and hold the players of a faction the
+  server does not know as a colony; it never moves the members of a colony the server knows and never changes the
+  faction memory. The server knows a colony from the host and spectator factions, a map an admin assigned or a vouched
+  member claimed, and a colony an admin or the console put a member into (`factions.toml` now marks those members; an
+  older file counts every member as a claim). A player in an unknown faction that the list marks as no colony (a move
+  accepted before the first list) is held as a spectator for the session when the server takes a list and when they
+  join. Before the first list nothing is held and commands pass; after it, a player still in a faction that stopped
+  being known during the session has their commands dropped (one log line each) until the next list moves them. Their
+  record stays, so a false list loses nothing, and an admin can remove a forged membership with `faction remove` and
+  any map it claimed with `offline unclaim`. A game that is told to move into a faction that is not a colony stays
+  where it is (one warning in its log) instead of throwing and leaving the server, and a game that joins when the
+  server holds it in such a faction starts as the spectator.
+- After a desync heal, the server's `syncstats` line no longer shows the healed player as diverged once its first window
+  after the reload matches. `at` keeps the tick of the first difference of the latest divergence.
+- A failure while the server moves held players after a join point's faction list no longer leaves the new world stored
+  with the old command log. The failure is logged and the join point finishes.
+
+### Colony difficulty
+
+- A colony's own players can now change its storyteller and difficulty. The Factions window has a "Colony difficulty"
+  button on the colony's row, and in a multifaction game the Options "Change storyteller" page opens the same
+  window. The window edits a copy of the dials, and nothing changes for anyone until "Apply to <colony>" sends it. A
+  game without colonies (multifaction off) works as before and has none of this.
+- A colony can change its dials once a day of world time (60,000 ticks). A new colony can make its first change at
+  once. A refused change says how long is left, and the greyed button shows the same reason as its tooltip. A change
+  that is refused anyway, for example because a colony-mate changed the dials in the same moment, is also shown to the
+  player who made it.
+- Every change is announced in chat to everyone, naming the player who made it. The announcement is only a chat line:
+  nothing is simulated and nothing is saved.
+- Classic mortars is the same for the whole world, and the Anomaly playstyle is copied from the world default when a
+  colony is made. A colony's own maps follow its dials, while caravans, temporary maps and world events follow the
+  world default (at first the storyteller the world was created with; an admin can change it). A new colony starts
+  with a copy of the world default.
+- The server's `colonyDifficulty` key sets the mode of a new world: `"free"` (the default, each colony changes its own
+  dials) or `"locked"` (only an admin changes them). An admin can switch the mode in the Factions window later, and can
+  change any colony's dials and the world default with "Admin: change" and "Edit the world default".
+- In multiplayer, the Royalty ascent quest keeps being tried on later days if it could not start on its first day, as
+  single player already does after loading a save, so every player's game agrees after a storyteller change.
+- A world saved on 0.1.2 keeps every colony's storyteller and dials, except classic mortars: every colony takes that
+  setting from the world default when the world loads. The mode is free, and no colony is on cooldown.
+- Going back to 0.1.2: a 0.1.2 server ignores the `colonyDifficulty` key, so nothing needs to be deleted. The two
+  new saved values are ignored, and each colony keeps its own saved dials.
+- Going back to 0.1.2: roll back with `rwmp rollback-upgrade` or the `auto-upgrade` generation, which restore the world
+  as 0.1.2 saved it. Do not run a world that 0.1.3 has played on a 0.1.2 server (for example by retagging the image and
+  keeping the data): 0.1.3 keeps the DLC waits of each colony (psychic rituals, the mech boss summon and wave tier, the
+  metalhorror implant) in values 0.1.2 ignores, so 0.1.2 would start every colony on the first boss tier and with
+  those waits gone.
+
+### Held caravans
+
+- A held colony's caravans and transport pods in flight stop with its maps and start with them. A caravan, or pods
+  and shuttles in flight, of a colony that has a map and whose maps are all held does not move, eat or arrive. Its people
+  do not get hungry or bleed, and what they carry does not rot. The wait ends when a player of the colony plays again
+  and starts a map, or an admin releases the colony and runs it. It needs `[offline] holdMaps = true` and a world
+  created with async time. A colony with no map is never held, and a colony that still has a player is not held.
+- Another colony sees a lock on a held caravan and on held pods in flight, and one line in the inspect panel. The leave
+  list says that caravans and pods wait when your server holds colonies that are away.
+- What still runs while a colony is held: quests with a world timer (an offer that expires, colonists lent to a faction
+  that return at a set time), the other factions, the weather, the age on the character card, which follows the
+  calendar, and anything that counts days since something happened (an ideoligion's "no human meat in 8 days" thought
+  or a scheduled drug fires when the colony is released, because the calendar kept running). No new event is aimed at
+  a held caravan, but an area effect that already exists on another colony's map, such as a toxic spewer, still reaches
+  a held caravan standing in its range. Shuttles standing on a map and the gravship are not held. The biological age
+  and the growth of a held caravan's people wait with it.
+- The hold is whole or not at all. If an update of the game or another mod changes the world pawn tick that the hold
+  hooks, held caravans are off for the game: one error line says so, nothing is held, and the lock and the leave list
+  do not promise a wait. The desync report lists whether held caravans were active.
+- Internal: that verdict is now saved state of the game (one flag in the multiplayer game component, written at the world
+  tick where the check finds the pawn tick bypassed, default off). A player who joins later, or a second game in the same
+  process, reads it from the save and agrees with everyone else, where a process-wide switch started on for them and cost a
+  held caravan one tick on their game only. The hold is on only while the hook is in place and the flag is clear.
+- No new setting: the hold is read from the record that the held maps already keep, and one flag in the save (off unless
+  another mod bypassed the pawn tick).
+
+### Colony sitter
+
+- A member of a colony can let a friend run it while the colony is away: `/sitter <name> [hours]`. The friend types
+  `/sitter take` when no member is in the game, and plays the colony until the time runs out, a member comes back,
+  a member types `/sitter end` or the friend types `/sitter back`. `/sitter list` shows the grants. A colony has one
+  sitter at a time, and a sitter runs one colony.
+- A sitter keeps the colony alive but cannot give it away or act against another colony. A sitter cannot trade, give
+  gifts, pay tribute, a ransom or an AI core request, hand over quests, send pods or a shuttle to give things or to
+  attack, send away or load a quest shuttle, launch the ship to the stars or a gravship, enter another colony's
+  map with a caravan, use a royal permit or drop gear on another colony's map, banish, release prisoners, free slaves,
+  abandon, settle, attack a settlement, change the relations between colonies, claim pawns or change the colony's
+  storyteller or difficulty (the Colony difficulty button is greyed for a sitter, and the change does not start the
+  colony's one-day wait). The take message lists the same. A refused action does nothing and costs nothing. A sitter
+  can still release the colony's animals.
+- When the sit ends, the colony's members get one mail with how long it ran, and the threats and deaths the colony's
+  machines reported.
+- A sit whose time is up now ends at once when the server next sends the sitter table (for example when someone joins),
+  not up to a second later. Before, in that second the sitter was still in the colony with no sitter limits.
+- The server key `sitterMaxHours` in `[offline]` (0 to 336, default 48) is the longest sit; 0 turns sitters off.
+  Sitters need `holdMaps = true` and `factions = "Owned"`. Grants are kept in `Saved/sitters.toml` across restarts,
+  but nobody sits after a start: the sitter types `/sitter take` again. Lowering `sitterMaxHours` does not shorten a
+  grant already given; 0 ends them all. After a rollback to an older world, check `/sitter list`: the grants of that
+  time can come back.
+- With accounts off, anyone who joins under the sitter's name gets the grant; the server says so when you give it.
+- In a game with several colonies, banishing, abandoning (caravan items, pawns, a settlement or an escape ship),
+  settling, attacking a settlement, launching the ship to the stars and starting its reactor now check that the
+  command comes from the colony that owns what it acts on. The colony that holds a prisoner is the one that can
+  banish him. Before, a modified game of another colony could do these. A co-op game with one colony is unchanged.
+  On an escape-ship map where several colonies have colonists, only the lowest-id colony of them can start the
+  reactor or launch the ship.
+- If you host a save that a dedicated server made during a sit, the host clears the sitter's pair when it starts, so
+  nobody is left sitting.
+- A guard that cannot find its place in the game (a game or mod update) is reported once by name in each player's game
+  log (Player.log), and that action stays refused for a sitter until it is fixed. Owners are never affected.
+- Going back to 0.1.2: a 0.1.2 server refuses to start with `sitterMaxHours` in its settings: delete the key first. The
+  example `settings.example.toml` has it commented out.
+
+### DLC
+
+- A funeral or corpse ceremony opportunity now lasts its nine days of world time, on the world clock. Before, a colony
+  whose map ran more than nine days behind the world lost it at once, and a map ahead kept it longer. A game without
+  async time is unchanged. An opportunity saved by 0.1.2 keeps the stamp it was saved with, so it stays off by the same
+  clock gap, the same on every player's game, until it runs out.
+- The orbital scanner's signal now arrives after its own 8 to 10 days on the scanner's map clock. Before, it was stamped
+  on the world clock and a map that ran behind or ahead of the world got it late or early. A game without async time is
+  unchanged. A signal that a scanner was already locating when the game was saved by 0.1.2 keeps its old stamp and
+  arrives once, off by the clock gap, the same on every player's game.
+- A colony created after the first now has its Scarification and Blinding ceremonies filled in from its first tick, when
+  its ideoligion's ceremonies are active (a secondary ideoligion needs enough believers, as in vanilla). Before, they
+  appeared only after a recruit, a death or another member event of that colony.
+- A colony from an older game gets its missing Scarification and Blinding ceremonies back within one game day of its own
+  clock, under the same condition. The repair runs once a day at the same map tick on every player's game, does not
+  depend on any window a player has open, and does nothing for a colony whose ceremonies are already right.
+- The Archonexus quests that found a new colony cannot be accepted while the server does not allow unsafe actions, in
+  every multiplayer game, a co-op game with one colony included. The Accept button is greyed with the reason, and an
+  accept that a modified game sends anyway is refused on every player's game and leaves the quest as it was. The server
+  key allowUnsafeActions lifts it.
+- Orbit travel is blocked only where it is needed. In a game with several colonies (multifaction), sending pods or a
+  shuttle to a space site, to a site in orbit, to attack a settlement in orbit, or to land in an orbit map that already
+  exists is greyed out in the launch menu and refused in a launch command, until the server allows unsafe actions. A
+  refused launch uses no fuel and loses no pods or passengers. Gifts, trades and visits to a settlement in orbit make no
+  map and stay live, and so does landing on a colony's home map in orbit, its own or another colony's, so a colony
+  that lives in orbit can always return home. A game with one colony (co-op, multifaction off) launches to orbit as in
+  0.1.2: the world refills its generated locations at a tick that used to differ on each player's game, and that tick
+  is now set by the layer's id and is the same everywhere. If the game cannot be patched that way (the log says so at
+  startup), the block stays on in every multiplayer game. The server key allowUnsafeActions lifts it.
+- The Gravship scenario is greyed out in the scenario list of Create colony, with the reason, and a colony creation that
+  names it is refused on every player's game, until the server allows unsafe actions. A pick made while it was allowed
+  is dropped as soon as it is blocked, so the pages never carry it. A creation that names no scenario, which only a
+  modified game sends, is refused too when the world's own scenario has the Gravship arrival or the pursuing mechanoids.
+  Only the player who issued the creation sees the refusal message. The warning on The Anomaly now shows whatever the
+  game language (the text is English).
+- With async time, a pocket map (the labyrinth, the metal hell, an undercave) now starts at the speed and on the clock
+  of the map it came from, and shows that map's hour and season. Before, it started paused and a colonist taken into it
+  stood still. A source map that is paused gives a paused pocket map, and every other new map still starts paused. A game
+  without async time is unchanged.
+- In a game with several colonies (multifaction), only the colony that owns the void monolith's map can press the
+  monolith's buttons and choose in its dialogs. The other colonies see those options greyed with the reason, and a
+  click that a modified game sends anyway is refused on every player's game. Every other dialog on that map works as
+  before.
+- A void monolith level dialog, or a void node or Cerebrex core dialog, left open now keeps working after a save, a
+  rejoin or a join point. Before, its buttons did nothing after a load.
+- The monolith's level incident, its gray pall and the harbinger tree check now count their delay on the world clock.
+  Before, with async time, a colony whose clock differed from the world's got the level incident and the gray pall at
+  once, or only after the world's clock caught up. A game without async time is unchanged. A timer that was already
+  running when a game saved by 0.1.2 is loaded, and that a map ahead of the world had set further off than its own delay
+  allows, is shortened at the load to the longest that delay can be (36 hours for the level incident, 300 ticks for the
+  gray pall, 8 days and 18 hours for the harbinger check), the same on every player's game. A timer that was not ahead
+  is left as it was.
+- The gray pall condition that the monolith brings now lasts its 1 to 3 days on the monolith map's own clock, and the
+  same holds for any other condition that the world registers for a map. Before, with async time, its start was stamped
+  on the world clock and judged on the map's clock, so a map behind the world kept the pall longer, and a map ahead of
+  the world had it cut short by the gap, down to nothing when the gap was longer than the pall. A game without async
+  time is unchanged. A pall already over a map when a game saved by 0.1.2 is loaded keeps the start it was saved with,
+  so it ends off by the clock gap, once, the same on every player's game.
+- A hypnosis now lasts on the victim's own map clock. The hour a revenant's hypnosis lasts is counted there, and so is
+  the hypnosis of an unnatural corpse's attack, which lasts as long as the attack takes to kill plus 60 ticks and not an
+  hour. Before, with async time, both were judged on the world clock, so a victim on a map behind the world was
+  released at once and the attack looped, and a victim on a map ahead stayed hypnotised for the clock gap on top. A
+  victim who is on no map is released at once, and a victim who is taken to another map in the middle of a hypnosis is
+  judged on that map's clock for the rest of it. A game without async time is unchanged. A hypnosis saved by 0.1.2 needs
+  no change: it was already stamped on the victim's map clock.
+- Each colony now has its own 30 day wait between new metalhorror implants, counted on the world clock. Before, one
+  colony's implant blocked the incident for every other colony, for 30 days of whichever clock was read. A world saved
+  by 0.1.2 gives every colony the wait that was running, shortened to at most 30 days from the load.
+- Each colony now has its own psychic ritual cooldown, counted on the world clock. Before, one colony's cast blocked the
+  ritual for every other colony, and the length of the wait depended on which clock read it. The "can be cast again"
+  message now arrives in the archive of the colony whose cooldown ended. Cancelling a ritual clears its colony's cooldown
+  only, and the developer reset clears all of them. A world saved by 0.1.2 gives every colony the cooldowns that were
+  running, shortened to at most each ritual's own length from the load.
+- The mech boss summon wait (two days), its wave tier and the first summon letter are now each colony's own, and the wait
+  counts on the world clock. Before, one colony's summon blocked every other colony's for the clock gap plus two days,
+  and raised every colony's wave tier. The summon gizmo, the float menu and the debug reset of the wait all use the
+  colony's own stamp. A world saved by 0.1.2 gives every colony the wave tier and the summon wait that were running,
+  the wait shortened to at most two days from the load. The list of defeated bosses is still shared by every colony.
+- A mech boss on its way now blocks the summon of the colony that called it and no other colony's. Before, any colony's
+  boss quest kept every colony's Summon greyed out as "incoming" until its bosses had arrived, up to two days.
+- A colony's mechanitor complex quest no longer waits for another colony's. Before, one colony's ancient complex or ship
+  offer, accepted or not, stopped the offer for every other colony, and the 60 days between two offers were counted on
+  mixed clocks. Each colony now sees only its own quests, and the 60 days between two offers are counted on the world
+  clock from the moment the last one ended.
+- Known limit: the list of defeated mech bosses is still shared between colonies, so a boss that one colony killed counts
+  as defeated for all of them.
+- Known limit: the Archonexus colony move stays greyed out in every multiplayer game, orbit travel in a multifaction
+  game, and The Gravship scenario for a new colony (which exists only in a multifaction game), until the server allows
+  unsafe actions. With unsafe actions allowed, the Archonexus move still runs its ideoligion dialog on one player's
+  game only, and that game counts believers while the dialog is open, where a single player game waits for it to
+  close.
+- A quest that another quest starts is now made for the colony that owns the parent quest when the parent is ticked
+  outside any colony's own game (on a temporary map, or in the world). It uses that colony's ideoligion, goodwill,
+  threat points and quest checks. A sub-quest's timer now also waits while its colony has no home map. A quest from an
+  item or a hack on a site map is made for a colony that has a colonist there. Before, both were made for the
+  spectator faction and usually belonged to nobody. The threat points that an item or a scanner reads before it starts the
+  quest are not changed.
+- Each colony's storyteller now checks for itself whether an incident or a quest can run. Before, the second colony's
+  check in the same world or map tick reused the first colony's answer.
+- Royalty's two opening quests, the hunted noble (day 8, with three colonists) and the deserter (day 26), are now
+  offered once to every colony, on that colony's own days (the clock of its home map; the noble comes once the colony
+  has three colonists and its map is 8 days old). Before, the noble went to one colony at most and a colony founded
+  later got neither. A colony of an older world that is past those days is offered the quest once, late, unless it
+  already has it. A colony founded in a world that is already past those days is offered them when it starts, unless
+  it was created from tick zero, because a new colony's map clock starts at the highest clock of the other maps.
+- The rare quests that wait out a cooldown (the two Sanguophage quests, the orbital fugitive, the survey site, the
+  gravship wreckage and the Anomaly distress signal) now wait per colony, counted on the world clock. Before, one colony
+  being offered one delayed it for every colony.
+  The quests that are about one place or one faction of the world (one open peace talks per faction, the endgame
+  quests, the monolith) and the small damping of a quest that was just offered stay shared.
+- A colony with an open epic quest (the Ideology relic hunt) no longer stops the other colonies' storytellers from
+  offering one. Each colony's storyteller now looks only at its own epic quests, so every colony can have one open at
+  the same time. A colony that has no open epic quest of its own is free at once, including in a world saved by 0.1.2.
+- A world saved by 0.1.2 keeps the rare quest cooldowns it had: each colony starts with the wait that the old shared
+  gate still showed, never longer than the quest's own, so nothing changes at the upgrade.
+
+### Scale
+
+- A new server starts with colony holds on, owners-only map speed and a 20 second wait rule: the example settings file,
+  the Drop-in preset and the first-run window say so. A key that is missing from an existing settings.toml keeps its old
+  meaning (off), and so does a file copied from the 0.1.2 example (`waitSeconds = 0`, `holdMaps = false`,
+  `mapSpeed = "Everyone"`), so an upgraded server plays as before: its owner sets the three keys, one reload each, to
+  switch the rules on. On a server that the first-run window made, only the wait rule is active at once: the hold and
+  the owners-only speed are read but stay inactive until `factions` is `Owned` or `Remember`.
+- A server whose settings.toml leaves `holdMaps` out logs one line at its start that says colonies whose players are
+  away keep running, but only when the world was created with async time and the faction memory is on. `rwmp check`
+  reports one line (`holds.hint`) with its own condition: `factions` is `Owned` or `Remember`, `multifaction` is on,
+  and settings.toml has neither `holdMaps` nor a `preset`, or has `holdMaps = false` written. It cannot see the world's
+  async flag, so it says "if your world uses async time and remembered colonies". Neither changes play, and the check
+  line is never a failure.
+- The first-run window now opens on the Drop-in play style instead of the values remembered from the host window. A
+  click on another play style or any edited field still wins.
+
 ## v0.1.2 (protocol 5711), 2026-11-30
 
 The protocol number moved from 5710 to 5711, so the server and every player update together. A game of 0.1.1 is refused

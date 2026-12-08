@@ -45,6 +45,12 @@ public class GuardrailTableTest
         Assert.That(UnsafeActionTable.TooltipOf("MONO-AWAKEN"),
             Is.EqualTo("Not safe in multiplayer yet (void awakening). The server owner can allow it for testing."));
         Assert.That(UnsafeActionTable.Get("MONO-AWAKEN").GuideLine, Is.EqualTo("The void monolith"));
+        Assert.That(UnsafeActionTable.TooltipOf("ARCHON-MOVE"),
+            Is.EqualTo("Not safe in multiplayer yet (the Archonexus colony move). The server owner can allow it for testing."));
+        Assert.That(UnsafeActionTable.Get("ARCHON-MOVE").GuideLine, Is.EqualTo("The Archonexus colony move"));
+        Assert.That(UnsafeActionTable.TooltipOf("ORBIT-TRAVEL"),
+            Is.EqualTo("Not safe in multiplayer yet (orbit travel). The server owner can allow it for testing."));
+        Assert.That(UnsafeActionTable.Get("ORBIT-TRAVEL").GuideLine, Is.EqualTo("Gravships and orbit"));
         Assert.Throws<KeyNotFoundException>(() => UnsafeActionTable.Get("NOPE"));
     }
 
@@ -69,7 +75,8 @@ public class GuardrailTableTest
             var methods = guard.Members.OfType<MethodDeclarationSyntax>().ToList();
             var postfixes = methods.Where(m => m.Identifier.Text == "Postfix").ToList();
             Assert.That(postfixes, Has.Count.EqualTo(1), guard.Identifier.Text);
-            Assert.That(methods.Select(m => m.Identifier.Text), Is.EquivalentTo(new[] { "Postfix" }),
+            // A guard of a pair (UnsafeActionPairs) also has a Prepare that answers the pair's one verdict.
+            Assert.That(methods.Select(m => m.Identifier.Text).Where(n => n != "Prepare"), Is.EquivalentTo(new[] { "Postfix" }),
                 $"{guard.Identifier.Text} has only its Postfix");
             var body = postfixes[0].Body;
             Assert.That(body, Is.Not.Null, $"{guard.Identifier.Text}.Postfix has a block body");

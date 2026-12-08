@@ -283,8 +283,7 @@ public static class KnownFindings
             v => v.Kind == "log-flood" && v.Detail.Contains("log 'No handler for'")),
         ("F-11", "a packet with bytes left after its handler is logged and the connection is kept",
             v => v.Kind == "log-flood" && v.Detail.Contains("log 'Packet was not'")),
-        ("F-12", "a PlayerCount command with the wrong previous map is logged and the connection is kept",
-            v => v.Kind == "log-flood" && v.Detail.Contains("log 'Inconsistent player")),
+        // F-12 is fixed (fix/v013-vtr): the server relays its own record as the previous map and logs nothing.
         ("F-13", "a refused bootstrap settings upload is logged and the connection is kept",
             v => v.Kind == "log-flood" && v.Detail.Contains("log 'Bootstrap: refused a'")),
         // The server now aborts such a join point after MultiplayerServer.JoinPointTimeoutSeconds, far more loop steps

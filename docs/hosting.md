@@ -14,13 +14,13 @@ You need:
 ## Getting the image
 
 ```bash
-docker pull ghcr.io/cyberpotato54/multiplayer:0.1.2
+docker pull ghcr.io/cyberpotato54/multiplayer:0.1.3
 ```
 
-The image's tag must match the build of the Workshop mod. Image `0.1.2` is the server of the Workshop build of version
-0.1.2, which runs protocol 5711. Version 0.1.1 ran protocol 5710, and a client joins only a server of
-its own build. The build string is `0.1.2+` followed by the build id in `deploy/release-build.txt`. The server logs its
-build and protocol at every start, in a line that starts with `Build 0.1.2+`, and the tooltip of the Multiplayer button
+The image's tag must match the build of the Workshop mod. Image `0.1.3` is the server of the Workshop build of version
+0.1.3, which runs protocol 5712. Version 0.1.2 ran protocol 5711 and 0.1.1 ran 5710, and a client joins only a server of
+its own build. The build string is `0.1.3+` followed by the build id in `deploy/release-build.txt`. The server logs its
+build and protocol at every start, in a line that starts with `Build 0.1.3+`, and the tooltip of the Multiplayer button
 in the game's main menu shows the client's. Use a version tag, never `latest`. When the Workshop mod updates, move to
 the image with the matching tag (see "Updating and rolling back").
 
@@ -31,14 +31,14 @@ Docker pulls the one that matches the machine, and both carry the same build, so
 same on both. To see which one you have:
 
 ```bash
-docker image inspect -f '{{.Os}}/{{.Architecture}}' ghcr.io/cyberpotato54/multiplayer:0.1.2
+docker image inspect -f '{{.Os}}/{{.Architecture}}' ghcr.io/cyberpotato54/multiplayer:0.1.3
 ```
 
 There is no image for 32-bit Arm. To build the image yourself for another machine, pass the platform and the release
 build id, from the repository root:
 
 ```bash
-docker buildx build --platform linux/arm64 --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t multiplayer:0.1.2-arm64 --load -f Source/Server/Dockerfile Source
+docker buildx build --platform linux/arm64 --build-arg MP_GIT_HASH=$(tr -d '\r\n' < deploy/release-build.txt) -t multiplayer:0.1.3-arm64 --load -f Source/Server/Dockerfile Source
 ```
 
 The build needs BuildKit (`docker buildx version` prints a version). The compiler runs on your own machine's
@@ -64,7 +64,7 @@ Turn the password into the line that `settings.toml` holds. The command asks for
 prints a `passwordVerifier = "..."` line:
 
 ```bash
-docker run --rm -it ghcr.io/cyberpotato54/multiplayer:0.1.2 --server-password
+docker run --rm -it ghcr.io/cyberpotato54/multiplayer:0.1.3 --server-password
 ```
 
 Put that line in `settings.toml` in place of the `password` line. The file holds no readable password then. A plain
@@ -87,19 +87,19 @@ server can read it. `docker cp` writes files as root, and the server cannot read
 In bash, from the folder that holds `settings.toml`:
 
 ```bash
-docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.2 -c 'cat > /data/settings.toml && chmod 600 /data/settings.toml' < settings.toml
+docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.3 -c 'cat > /data/settings.toml && chmod 600 /data/settings.toml' < settings.toml
 ```
 
 In PowerShell, from the folder that holds `settings.toml`:
 
 ```powershell
-docker run --rm --user 99:100 -v rimworld-mp-data:/data -v "${PWD}\settings.toml:/in/settings.toml:ro" --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.2 -c "cp /in/settings.toml /data/settings.toml && chmod 600 /data/settings.toml"
+docker run --rm --user 99:100 -v rimworld-mp-data:/data -v "${PWD}\settings.toml:/in/settings.toml:ro" --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.3 -c "cp /in/settings.toml /data/settings.toml && chmod 600 /data/settings.toml"
 ```
 
 Check the result. The file must belong to `99 100` with mode `-rw-------`:
 
 ```bash
-docker run --rm --user 99:100 -v rimworld-mp-data:/data --entrypoint ls ghcr.io/cyberpotato54/multiplayer:0.1.2 -ln /data
+docker run --rm --user 99:100 -v rimworld-mp-data:/data --entrypoint ls ghcr.io/cyberpotato54/multiplayer:0.1.3 -ln /data
 ```
 
 Use the same command to replace `settings.toml` later, while the server runs, then apply it with
@@ -131,7 +131,7 @@ docker run -d --name rimworld-mp \
   --cap-drop ALL --security-opt no-new-privileges=true \
   --memory 1g --memory-swap 1g --pids-limit 128 \
   -p 30502:30502/udp -v rimworld-mp-data:/data \
-  ghcr.io/cyberpotato54/multiplayer:0.1.2
+  ghcr.io/cyberpotato54/multiplayer:0.1.3
 ```
 
 The same in PowerShell:
@@ -144,7 +144,7 @@ docker run -d --name rimworld-mp `
   --cap-drop ALL --security-opt no-new-privileges=true `
   --memory 1g --memory-swap 1g --pids-limit 128 `
   -p 30502:30502/udp -v rimworld-mp-data:/data `
-  ghcr.io/cyberpotato54/multiplayer:0.1.2
+  ghcr.io/cyberpotato54/multiplayer:0.1.3
 ```
 
 | Option | Why |
@@ -213,10 +213,11 @@ A new server has no world and no admin. Keep the port closed to the internet unt
    route as well, under "Accounts and admins".
 4. **Switch to the play settings.** Make a new `settings.toml` from `deploy/settings.example.toml`: the same world rules
    as before, a new server password (make its `passwordVerifier` line as above), accounts on, colonies owned by their
-   players and the mod pin on. Put it in `/data`, leave the game and restart the container with `docker restart
-   rimworld-mp`. A reload is not enough here: it keeps the unpinned mod list of your earlier joins in memory. Then join
-   first, so the server pins the mod list from an admin's join, and click Join on your own colony. `docker exec
-   rimworld-mp mpctl mods status` shows the pinned list. Then open the port (see "Networking").
+   players, the colony holds (a colony whose players are all away is paused) and the mod pin on. Put it in `/data`,
+   leave the game and restart the container with `docker restart rimworld-mp`. A reload is not enough here: it keeps the
+   unpinned mod list of your earlier joins in memory. Then join first, so the server pins the mod list from an admin's
+   join, and click Join on your own colony. `docker exec rimworld-mp mpctl mods status` shows the pinned list. Then open
+   the port (see "Networking").
 
 For each friend: `docker exec rimworld-mp mpctl player add <name>`, then send them the address, their name and the
 server password. They choose their own password at the first login, as `docs/joining.md` says. When every friend has
@@ -287,7 +288,7 @@ from it (see below).
   it in as the server's user, so the server can read it. In bash, from the folder that holds it:
 
   ```bash
-  docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.2 -c 'cat > /data/modlist-planned.xml' < Use_me.xml
+  docker run --rm -i --user 99:100 -v rimworld-mp-data:/data --entrypoint sh ghcr.io/cyberpotato54/multiplayer:0.1.3 -c 'cat > /data/modlist-planned.xml' < Use_me.xml
   ```
 
   With a bind mount (option B), copy the file into the data folder on the host as `modlist-planned.xml`. The server
@@ -384,7 +385,7 @@ docker logs -t rimworld-mp > rimworld-mp-$(date +%Y%m%d-%H%M%S).log 2>&1
 docker rm rimworld-mp
 ```
 
-Then run the run line above with `<new tag>` in place of `0.1.0`. The world stays in the volume. Every player moves
+Then run the run line above with `<new tag>` in place of `0.1.3`. The world stays in the volume. Every player moves
 to the matching Workshop build, and with the mod pin on an admin joins first, so the server pins the list on the new
 build. After an update, the webhook says when friends can join (`server.ready`), so the owner no longer relays it by hand.
 
@@ -420,7 +421,7 @@ Every player then updates the mod, since a game of protocol 5709 is refused.
 
 To roll back, do the same with the older tag. Take a backup before every update, because an older build may not read
 what a newer one wrote. Going back from 5710 to 5709 means restoring the backup from before the update: a `players.toml`
-in the new form does not load on 5709. `docs/hosting-unraid.md` covers the cases under "Going back to an older build".
+in the new form does not load on 5709. Going back from 0.1.3 (5712) to 0.1.2 (5711) also means restoring the backup from before the update: 0.1.3 keeps each colony's DLC waits where 0.1.2 does not read them, and a 0.1.2 server refuses to start with `sitterMaxHours` in `settings.toml`. `docs/hosting-unraid.md` covers the cases under "Going back to an older build".
 
 The server marks a new data directory with `line.txt` (`1.6`) and refuses a folder that a RimWorld 1.7 server marked,
 before it writes anything into it. Going back from a 1.7 server means giving this server its 1.6 data directory again;
@@ -437,7 +438,7 @@ For a named volume, in bash:
 
 ```bash
 docker stop rimworld-mp
-docker run --rm -v rimworld-mp-data:/data:ro --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.2 -czf - -C /data . > rimworld-mp-data-$(date +%Y%m%d).tar.gz
+docker run --rm -v rimworld-mp-data:/data:ro --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.3 -czf - -C /data . > rimworld-mp-data-$(date +%Y%m%d).tar.gz
 docker start rimworld-mp
 ```
 
@@ -445,7 +446,7 @@ In PowerShell, into the current folder:
 
 ```powershell
 docker stop rimworld-mp
-docker run --rm -v rimworld-mp-data:/data:ro -v "${PWD}:/backup" --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.2 -czf /backup/rimworld-mp-data.tar.gz -C /data .
+docker run --rm -v rimworld-mp-data:/data:ro -v "${PWD}:/backup" --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.3 -czf /backup/rimworld-mp-data.tar.gz -C /data .
 docker start rimworld-mp
 ```
 
@@ -459,7 +460,7 @@ To restore, stop the server, then unpack a backup into an empty volume as uid 99
 
 ```bash
 docker volume create rimworld-mp-data-restored
-docker run --rm -i --user 99:100 -v rimworld-mp-data-restored:/data --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.2 -xzf - -C /data < rimworld-mp-data-20261124.tar.gz
+docker run --rm -i --user 99:100 -v rimworld-mp-data-restored:/data --entrypoint tar ghcr.io/cyberpotato54/multiplayer:0.1.3 -xzf - -C /data < rimworld-mp-data-20261124.tar.gz
 ```
 
 and start the container with that volume. With a bind mount, stop the server and copy the folder. The server keeps

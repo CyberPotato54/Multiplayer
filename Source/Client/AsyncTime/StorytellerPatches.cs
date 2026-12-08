@@ -47,7 +47,7 @@ public class StorytellerTargetsPatch
             __result.Clear();
 
             foreach (var caravan in Find.WorldObjects.Caravans)
-                if (caravan.IsPlayerControlled)
+                if (caravan.IsPlayerControlled && !HeldCaravans.IsHeld(caravan))
                     __result.Add(caravan);
 
             __result.Add(Find.World);

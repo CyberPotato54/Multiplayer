@@ -30,6 +30,7 @@ public partial class FactionsWindow : Window
         inRect.yMin += 28f;
 
         var group = DragAndDropWidget.NewGroup();
+        SetDifficultyColumnWidth(inRect.width);
 
         Layouter.BeginArea(inRect);
         Layouter.BeginScroll(ref scroll, spacing: 0f);
@@ -77,6 +78,8 @@ public partial class FactionsWindow : Window
             }
             Layouter.EndHorizontal();
 
+            DoDifficultyLine(faction);
+
             foreach (var p in Multiplayer.session.players)
             {
                 if (p.factionId != faction.loadID)
@@ -97,9 +100,9 @@ public partial class FactionsWindow : Window
         {
             Layouter.BeginHorizontal();
 
-            float height = 23 * Multiplayer.session.players.Count(p => p.factionId == factions[i].loadID) + 30f;
+            float height = 23 * Multiplayer.session.players.Count(p => p.factionId == factions[i].loadID) + 30f + DifficultyExtraHeight(factions[i]);
             if (i + 1 < factions.Count)
-                height = Math.Max(23 * Multiplayer.session.players.Count(p => p.factionId == factions[i+1].loadID) + 30f, height);
+                height = Math.Max(23 * Multiplayer.session.players.Count(p => p.factionId == factions[i+1].loadID) + 30f + DifficultyExtraHeight(factions[i+1]), height);
             height = Math.Max(200, height);
 
             Layouter.FixedHeight(height);

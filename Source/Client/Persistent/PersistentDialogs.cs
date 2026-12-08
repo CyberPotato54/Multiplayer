@@ -7,6 +7,7 @@ using HarmonyLib;
 
 using Multiplayer.API;
 using Multiplayer.Client.Saving;
+using Multiplayer.Client.Factions;
 using Multiplayer.Common;
 
 using RimWorld;
@@ -153,6 +154,7 @@ namespace Multiplayer.Client
         public void Click(int ver, int opt)
         {
             if (ver != this.ver) return;
+            if (SitterDialogOptions.Refuses(Dialog.curNode.options[opt])) return; // D7: nothing happens, the dialog stays as it was
             Dialog.curNode.options[opt].Activate();
             this.ver++;
         }
@@ -332,6 +334,9 @@ namespace Multiplayer.Client
 
             yield return new FieldSave(this, target.GetType(), target);
 
+            // A thing is saved by reference and a comp by its parent thing, so their fields (an effecter, a sustainer) stay out
+            if (!PersistentDialogTargets.SavesFields(target.GetType())) yield break;
+
             foreach (var field in target.GetType().GetDeclaredInstanceFields())
                 if (!field.FieldType.IsCompilerGenerated())
                     yield return new FieldSave(this, field.FieldType, field.GetValue(target));
@@ -481,6 +486,8 @@ namespace Multiplayer.Client
                     mode = LookMode.Reference;
                 else if (typeof(IExposable).IsAssignableFrom(type))
                     mode = LookMode.Deep;
+                else if (PersistentDialogTargets.IsComp(type))
+                    mode = PersistentDialogTargets.CompMode;
                 else
                     mode = PlainObjectMode;
             }
@@ -490,6 +497,13 @@ namespace Multiplayer.Client
             private string methodDeclaringType;
             private string methodName;
             private int targetIndex;
+
+            // DelegateMode: the target was not resolved yet when the delegate came up in ResolvingCrossRefs
+            private bool deferred;
+
+            // CompMode: the comp's parent thing and the comp's full type name
+            private ThingWithComps compParent;
+            private string compType;
 
             public void ExposeData()
             {
@@ -554,6 +568,24 @@ namespace Multiplayer.Client
                             value.SetPropertyOrField(kv.Key, parent.fieldValues[kv.Value].value);
                     }
                 }
+                else if (mode == PersistentDialogTargets.CompMode)
+                {
+                    // The comp's parent thing by reference and the comp's type name; the type name is the value's own type
+                    // (a field can be declared with a base type)
+                    if (Scribe.mode == LoadSaveMode.Saving)
+                    {
+                        compParent = (value as ThingComp)?.parent;
+                        compType = value?.GetType().FullName;
+                    }
+
+                    Scribe_References.Look(ref compParent, "compParent");
+                    Scribe_Values.Look(ref compType, "compType");
+
+                    // A thing that is gone or a comp it no longer has leaves the value empty. No line is logged here: the
+                    // delegate that needs it logs the one error (BuildDelegate)
+                    if (Scribe.mode == LoadSaveMode.ResolvingCrossRefs)
+                        value = PersistentDialogTargets.FindComp(compParent, compType);
+                }
                 else if (mode == DelegateMode)
                 {
                     if (Scribe.mode == LoadSaveMode.Saving)
@@ -574,28 +606,47 @@ namespace Multiplayer.Client
                         Scribe_Values.Look(ref targetIndex, "targetIndex");
                     }
 
+                    // A target that is a reference or a comp is resolved in this same pass, after its delegate (the delegate
+                    // is listed first), so its value is still empty here: the delegate waits and is built in PostLoadInit,
+                    // when every target is resolved. Only a delegate that waited is built there; one whose build already
+                    // failed in this pass is not tried again, so a failure is logged once.
                     if (Scribe.mode == LoadSaveMode.ResolvingCrossRefs)
                     {
-                        if (targetIndex != -1)
-                        {
-                            object target = parent.fieldValues[targetIndex].value;
-                            value = Delegate.CreateDelegate(
-                                type,
-                                target,
-                                DelegateSerialization.CheckMethodAllowed(
-                                    AccessTools.Method(target.GetType(), methodName))
-                            );
-                        }
-                        else
-                        {
-                            value = Delegate.CreateDelegate(
-                                type,
-                                DelegateSerialization.CheckMethodAllowed(
-                                    AccessTools.Method(GenTypes.GetTypeInAnyAssembly(methodDeclaringType), methodName))
-                            );
-                        }
+                        deferred = targetIndex != -1 && parent.fieldValues[targetIndex].value == null;
+                        if (!deferred)
+                            value = BuildDelegate();
+                    }
+
+                    if (Scribe.mode == LoadSaveMode.PostLoadInit && deferred)
+                    {
+                        deferred = false;
+                        value = BuildDelegate();
                     }
                 }
+            }
+
+            private Delegate BuildDelegate()
+            {
+                if (targetIndex != -1)
+                {
+                    var targetSave = parent.fieldValues[targetIndex];
+                    object target = targetSave.value;
+                    if (target == null)
+                        throw new Exception($"Persistent dialog delegate {methodDeclaringType}.{methodName}: its target {targetSave.typeName} did not load");
+
+                    return Delegate.CreateDelegate(
+                        type,
+                        target,
+                        DelegateSerialization.CheckMethodAllowed(
+                            AccessTools.Method(target.GetType(), methodName))
+                    );
+                }
+
+                return Delegate.CreateDelegate(
+                    type,
+                    DelegateSerialization.CheckMethodAllowed(
+                        AccessTools.Method(GenTypes.GetTypeInAnyAssembly(methodDeclaringType), methodName))
+                );
             }
         }
 

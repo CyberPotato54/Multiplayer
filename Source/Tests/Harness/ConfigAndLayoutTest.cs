@@ -126,14 +126,25 @@ busyProcesses = [""renderjob"", ""blender""]
     }
 
     [Test]
-    public void RigTimings_Scaled_MultipliesThePhaseAndWindowLimitsOnly()
+    public void RigTimings_Scaled_MultipliesThePhaseWindowAndSlowBudgetOnly()
     {
         var scaled = RigTimings.Default.Scaled(2.5);
 
         scaled.Phase.Should().Be(TimeSpan.FromSeconds(300));
         scaled.Window.Should().Be(TimeSpan.FromSeconds(300));
-        scaled.Should().Be(RigTimings.Default with { Phase = scaled.Phase, Window = scaled.Window });
+        scaled.BudgetFactor.Should().Be(RigTimings.Default.BudgetFactor * 2.5);
+        scaled.Should().Be(RigTimings.Default with { Phase = scaled.Phase, Window = scaled.Window, BudgetFactor = scaled.BudgetFactor });
         RigTimings.Default.Scaled(1.0).Should().Be(RigTimings.Default);
+    }
+
+    [Test]
+    public void RigTimings_Scaled_GivesTheSlowLimitOfAScaleFiveRigFifteenTimesThePlannedMinutes()
+    {
+        // dlc-mono3 planned 21 minutes; the factor 3 gave 63 and the scale 5 rig (B joining 9.5 minutes late) passed it.
+        const double planned = 21;
+        (RigTimings.Default.Scaled(1.0).BudgetFactor * planned).Should().Be(63);
+        (RigTimings.Default.Scaled(5.0).BudgetFactor * planned).Should().Be(315);
+        (RigTimings.Default.Scaled(3.0).BudgetFactor * planned).Should().BeGreaterThan(63 + 9.5 * 2);
     }
 
     [TestCase("concurrentRuns = 0")]

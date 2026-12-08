@@ -740,11 +740,15 @@ public class LetterAnswersTest
             var rest = guard!.ArgumentList.Arguments.Skip(1).Select(a => a.ToString()).ToList();
             var isCreep = registration.ArgumentList.Arguments[0].ToString() == "typeof(ChoiceLetter_AcceptCreepJoiner)";
             var isGrowth = registration.ArgumentList.Arguments[0].ToString() == "typeof(ChoiceLetter_GrowthMoment)";
+            var isRansom = registration.ArgumentList.Arguments[0].ToString() == "typeof(ChoiceLetter_RansomDemand)";
             var ordinal = registration.ArgumentList.Arguments.Last().ToString();
             if (isGrowth)
                 // v0.1.1: only the child's own faction makes the growth moment choices (GrowthMomentSessionTest)
                 Assert.That(rest, Is.EqualTo(new[] { "refuse: GrowthMomentSession.RefusesLetterCommand" }),
                     registration.ToString());
+            else if (isRansom)
+                // D7: a colony sitter's payment of a ransom does nothing and leaves the letter open
+                Assert.That(rest, Is.EqualTo(new[] { "refusedForSitters: true" }), registration.ToString());
             else if (!isCreep)
                 Assert.That(rest, Is.Empty, registration.ToString());
             else

@@ -88,6 +88,23 @@ namespace Multiplayer.Harness.Driver
 
         public static bool InLongEvent() => LongEventHandler.AnyEventNowOrWaiting;
 
+        /// <summary>Whether a plan step may begin or be polled now (CanActRule). The mod's synced designators, SyncMethods and
+        /// SyncFields send a command only while Multiplayer.InInterface holds; with a long event current (a join point's or an
+        /// autosave's) or a reload running they run the vanilla method locally on this PC only. A client that is not playing
+        /// has no interface and is not held.</summary>
+        public static bool CanAct() =>
+            CanActRule.Allowed(ClientPlaying(), MP.InInterface, LongEventHandler.AnyEventNowOrWaiting);
+
+        /// <summary>The belt of the root fix: a verb that writes through a synced designator or field throws when the mod would
+        /// run it locally, so a local write ends the row as `error plan` and never as a desync. Tick steps run in their own long
+        /// event and call no such verb.</summary>
+        public static void RequireInterface(string what)
+        {
+            if (CanActRule.RequireThrows(MP.Client != null, MP.InInterface))
+                throw new InvalidOperationException(what + " outside the interface (a long event, a reload or a tick is current): " +
+                                                    "the mod would run it on this PC only");
+        }
+
         public static int Timer() => TickPatch.Timer;
 
         public static int TickUntil() => TickPatch.tickUntil;
@@ -1458,6 +1475,16 @@ namespace Multiplayer.Harness.Driver
             return node == null ? null : node.actionType.ToString();
         }
 
+        /// <summary>The click of the debug window on the node of the path: DebugActionNode.Enter, which the mod wraps in
+        /// MpDebugAction. A node with children would open the window, so the caller passes a leaf.</summary>
+        public static void ClickDebugNode(string path)
+        {
+            var node = DebugSync.RecreateGraphAndGetNode(path);
+            if (node == null)
+                throw new InvalidOperationException("the debug tree has no node " + path);
+            node.Enter(null);
+        }
+
         /// <summary>The quest's colony as the important quest gate counts it (QuestOwners.ColonyOf, L3): W3's record
         /// when real, else the colony of the map parents its parts name, else the faction of its spawn parts' pawn;
         /// null when none of them names a colony or the game has no multifaction.</summary>
@@ -1514,6 +1541,7 @@ namespace Multiplayer.Harness.Driver
         /// fishing tab's checkbox does, so the change goes out as the synced field command.</summary>
         public static void SetFishingPause(Zone_Fishing zone, bool value)
         {
+            RequireInterface("a synced field write");
             SyncFieldUtil.FieldWatchPrefix();
             try
             {
@@ -1618,6 +1646,7 @@ namespace Multiplayer.Harness.Driver
             var tr = TransferableOf(session, thingId);
             if (tr == null)
                 throw new InvalidOperationException("transfer-count: no open session holds thing " + thingId);
+            RequireInterface("a synced field write");
             SyncFieldUtil.FieldWatchPrefix();
             try
             {
@@ -1675,6 +1704,29 @@ namespace Multiplayer.Harness.Driver
             if (MP.game == null || MP.WorldComp == null)
                 return "none";
             return MP.WorldComp.trading.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>The number of players this PC counts as looking at the map (AsyncTime().CurrentPlayerCount, which the
+        /// PlayerCount command changes), or none without the map. It reads only.</summary>
+        public static string ViewerCount(int mapId)
+        {
+            foreach (var m in Find.Maps)
+                if (m.uniqueID == mapId)
+                    return m.AsyncTime()?.CurrentPlayerCount.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none";
+            return "none";
+        }
+
+        /// <summary>`map=<id>,world=<0|1>`: the id of the map the game's own pointer is at (Current.Game.CurrentMap, none when the
+        /// player has no map), and 1 while the planet view is shown. It is the map a view step moves the viewer away from: the
+        /// view command reports it as the previous map, so a count taken off the wrong map shows in the viewer counts. It reads only.</summary>
+        public static string CurrentMapText()
+        {
+            var game = Current.Game;
+            if (game == null)
+                return "none";
+            var map = game.CurrentMap;
+            return "map=" + (map == null ? "none" : map.uniqueID.ToString(System.Globalization.CultureInfo.InvariantCulture)) +
+                   ",world=" + (RimWorld.Planet.WorldRendererUtility.WorldSelected ? "1" : "0");
         }
 
         /// <summary>The count of spawned pawns on the map that can trade now, or none without the map.</summary>

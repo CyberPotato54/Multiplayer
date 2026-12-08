@@ -17,6 +17,13 @@ namespace MultiplayerLoader
         public Multiplayer(ModContentPack content) : base(content)
         {
             instance = this;
+            // First of all: a game of another line than this build's loads nothing of the mod (LineGuard).
+            if (!LineGuard.RunsHere())
+            {
+                LineGuard.ShowStaysOff();
+                return;
+            }
+
             if (ForkGuard.UpstreamActive())
             {
                 ForkGuard.ShowBothActive();

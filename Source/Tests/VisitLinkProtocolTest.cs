@@ -25,14 +25,14 @@ public class VisitLinkProtocolTest
     }
 
     [Test]
-    public void CommandType_HasTheElevenValuesInOrder()
+    public void CommandType_HasTheTwelveValuesInOrder()
     {
         Assert.That(Enum.GetNames<CommandType>(), Is.EqualTo(new[]
         {
             "GlobalTimeSpeed", "TimeSpeedVote", "PauseAll", "CreateJoinPoint", "InitPlayerData", "Sync", "DebugTools",
-            "MapTimeSpeed", "Designator", "PlayerCount", "UnsafeActions",
+            "MapTimeSpeed", "Designator", "PlayerCount", "UnsafeActions", "Sitters",
         }));
-        Assert.That(Enum.GetValues<CommandType>().Select(v => (int)v), Is.EqualTo(Enumerable.Range(0, 11)));
+        Assert.That(Enum.GetValues<CommandType>().Select(v => (int)v), Is.EqualTo(Enumerable.Range(0, 12)));
     }
 
     // A record of how the hash reacts, not a RED: it passes on any code. The real handler list exists only in the game

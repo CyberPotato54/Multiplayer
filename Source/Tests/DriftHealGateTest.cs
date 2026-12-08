@@ -194,7 +194,8 @@ public class DriftHealGateTest
         };
         var refusedEarlier = new[]
         {
-            CommandType.PauseAll, CommandType.CreateJoinPoint, CommandType.InitPlayerData, CommandType.UnsafeActions
+            CommandType.PauseAll, CommandType.CreateJoinPoint, CommandType.InitPlayerData, CommandType.UnsafeActions,
+            CommandType.Sitters
         };
         var data = new Dictionary<CommandType, byte[]>
         {

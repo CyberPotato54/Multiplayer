@@ -63,7 +63,9 @@ public partial class BootstrapConfiguratorWindow : Window, IConnectionStatusList
         Instance = this;
 
         settings = MpUtil.ShallowCopy(Multiplayer.settings.PreferredLocalServerSettings, new ServerSettings());
-        settings.preset = "";
+        // The Play style row opens on Drop-in world: the safe setup. Only the 20 second wait rule is active at once on a click-through server; the colony hold and
+        // owners-only speed are read but stay inactive until `factions` is Owned or Remember.
+        SettingsPresets.ApplyFlat(settings, "dropin");
         if (settings.gameName.NullOrEmpty())
             settings.gameName = $"{Multiplayer.username}'s Server";
 

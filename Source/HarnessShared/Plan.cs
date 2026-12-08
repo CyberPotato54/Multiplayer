@@ -35,7 +35,7 @@ public static class PlanVerbs
         {
             ["mark"] = (1, 1),
             ["quit"] = (0, 0),
-            ["quit-save"] = (0, 0),
+            ["quit-save"] = (0, 1),
             ["quit-window"] = (0, 0),
             ["speed"] = (1, 2),
             ["connect"] = (1, 1),
@@ -69,10 +69,12 @@ public static class PlanVerbs
             ["unforbid"] = (2, 2),
             ["launch-pods"] = (4, 5),
             ["caravan-goto"] = (2, 2),
+            ["caravan-teleport"] = (1, 1),
             ["wait-caravan"] = (3, 3),
             ["resume-paused"] = (2, 2),
             ["wait-thing"] = (3, 3),
             ["bind-colony"] = (1, 1),
+            ["bind-settle-tile"] = (2, 4),
             ["expect-allowed"] = (4, 4),
             ["visit"] = (3, 3),
             ["visit-leave"] = (2, 2),
@@ -110,8 +112,10 @@ public static class PlanVerbs
             ["expect-no-error"] = (0, 1),
             ["expect-read"] = (3, 3),
             ["wait-read"] = (4, 4),
+            ["cancel-read"] = (1, 1),
+            ["signal-after"] = (2, 2),
             ["view-map"] = (1, 2),
-            ["bind-thing"] = (3, 4),
+            ["bind-thing"] = (3, 5),
             ["animal-column"] = (3, 3),
             ["fish-zone"] = (2, 2),
             ["fish-tab"] = (2, 2),
@@ -156,11 +160,32 @@ public static class PlanVerbs
             ["view-recall"] = (0, 0),
             ["wait-stock"] = (4, 4),
             ["fault-count-later"] = (1, 1),
+            ["forge-set-faction"] = (1, 1),
+            ["precondition"] = (4, 5),
+            ["select-thing"] = (1, 1),
+            ["difficulty-set"] = (2, 40),
+            ["forge-difficulty-set"] = (2, 40),
+            ["storyteller-set"] = (2, 2),
+            ["forge-admin-apply"] = (2, 2),
+            ["forge-difficulty-mode"] = (1, 1),
+            ["difficulty-draft"] = (1, 1),
+            ["set-classic-mortars"] = (0, 0),
+            ["set-world-classic-mortars"] = (0, 0),
+            ["sitter-try"] = (2, 3),
+            ["ritual-read"] = (0, 0),
+            ["forge-quest-accept-soft"] = (1, 1),
+            ["quest-subquest"] = (2, 3),
+            ["set-map-ticks"] = (1, 2),
+            ["add-colonist"] = (0, 0),
+            ["forge-launch-orbit"] = (1, 1),
+            ["forge-create-faction"] = (2, 2),
+            ["gizmo-click-soft"] = (2, 2),
+            ["vat-enter"] = (2, 2),
         };
 
     /// <summary>Verbs that may run as a tick step (`when tick == N`, G47).</summary>
     public static readonly IReadOnlyList<string> TickVerbs = new[] { "mark", "quit", "fault-trace", "fault-count", "fault-state",
-        "savehash", "reload", "roundtrip", "link-read", "scenario-read", "ideo-read", "static-read", "pawn-read" };
+        "savehash", "reload", "roundtrip", "link-read", "scenario-read", "ideo-read", "static-read", "pawn-read", "ritual-read" };
 
     /// <summary>Verbs that may run only as a tick step (G47). link-read is one: both instances read at the same Timer
     /// value, so the two readings can be compared.</summary>

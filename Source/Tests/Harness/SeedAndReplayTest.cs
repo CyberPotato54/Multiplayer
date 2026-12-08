@@ -137,6 +137,14 @@ public class SeedAndReplayTest
             .Should().Be("line 5: Map 0 rand: 1800/77 | <missing>");
     }
 
+    [Test]
+    public void Compare_IgnoresTheWallClockMpTimingLine()
+    {
+        const string timing = "MpTiming ticks from timer 0 to 18000: tick 4570 ms | rest 12 ms\n";
+        ReplayTwice.Compare(Complete + timing, Complete + timing.Replace("4570", "4569")).Should().BeNull();
+        ReplayTwice.Compare(Complete + timing, Complete).Should().Be("line 6: MpTiming | <missing>");
+    }
+
     [TestCase("", false)]
     [TestCase("Ticks done: 18000\n", false)]
     [TestCase("Ticks done: 18000\nTPS: 412.5\nTimer: 18000\nWorld: 300/12\nMap 0 rand: 1800/77", false)]

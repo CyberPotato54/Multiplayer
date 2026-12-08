@@ -466,7 +466,13 @@ namespace Multiplayer.Common
                 !server.JoinedPlayers.Any(p => p != player && !p.IsArbiter);
 
             if (server.factionMemory is { } memory && server.settings.multifaction && player.Identity is { } identity)
+            {
                 player.FactionId = memory.FactionOf(identity.Key) ?? server.worldData.spectatorFactionId;
+                // An account remembered in a faction the join point list calls an NPC faction, and that the server does not
+                // know as a colony, is a spectator for this session. The memory keeps its entry as it is.
+                if (server.IsStandaloneServer && FactionIdRules.IsHeldNpc(server, player.FactionId))
+                    player.FactionId = server.worldData.spectatorFactionId;
+            }
             else
                 player.FactionId = standalonePrimaryPlayer || player.id == 0 || !server.settings.multifaction ?
                     server.worldData.hostFactionId :
@@ -485,6 +491,7 @@ namespace Multiplayer.Common
             server.SendToPlaying(ServerPlayerListPacket.Add(player.PlayerInfoPacket()));
 
             server.events.Raise("player.joined", $"{player.Username} joined.", player.Username);
+            server.sitters?.SendTableIfChanged();
         }
 
         public void SendInitDataCommand(ServerPlayer player)
@@ -495,6 +502,28 @@ namespace Multiplayer.Common
                 ByteWriter.GetBytes(player.id, server.commands.CanUseDevMode(player))
             );
             SendUnsafeActionsCommand();
+            // A hosted game has no sitters and keeps the two commands it always sent (MakeHost adds an empty table only
+            // when the host loaded one). A standalone server sends the
+            // whole table to everyone at each join, so a joiner reads the table a veteran has and a table left over
+            // in a stored world is replaced.
+            if (server.IsStandaloneServer)
+                SendSittersCommand();
+        }
+
+        /// <summary>
+        /// Writes the table of sitting players into the simulation: every client replaces its table by this one at the
+        /// same tick. The pairs come from the sitter service; without one the table is empty.
+        /// </summary>
+        public void SendSittersCommand()
+        {
+            server.sitters?.EndGrantsDue();   // a grant whose time is up ends before its pairs are read
+            var pairs = server.sitters?.SittingPairs() ?? [];
+            server.sitters?.NoteSent(pairs);
+            server.commands.Send(
+                CommandType.Sitters,
+                ScheduledCommand.NoFaction, ScheduledCommand.Global,
+                SittersPayload.Write(pairs)
+            );
         }
 
         /// <summary>
@@ -526,7 +555,13 @@ namespace Multiplayer.Common
             Players.Clear();
         }
 
-        public void MakeHost(ServerPlayer host)
+        /// <summary>
+        /// <paramref name="loadedSittersTable"/>: the game the host loaded holds a sitter table (a save made on a standalone
+        /// server during a sit). A hosted game has no sitters and never receives a table, so the stale pairs would refuse
+        /// whoever gets that player id for good; the host sends one empty table, which every client applies through the
+        /// normal command path. When the loaded table is empty nothing is sent and a hosted game starts as before.
+        /// </summary>
+        public void MakeHost(ServerPlayer host, bool loadedSittersTable = false)
         {
             host.Identity = new PlayerIdentity(host.Username, verified: false, admin: false);
             OnJoin(host);
@@ -534,6 +569,8 @@ namespace Multiplayer.Common
             host.conn.ChangeState(ConnectionStateEnum.ServerPlaying);
             host.SendPlayerList();
             SendInitDataCommand(host);
+            if (loadedSittersTable)
+                SendSittersCommand();
             host.UpdateStatus(PlayerStatus.Playing);
         }
 

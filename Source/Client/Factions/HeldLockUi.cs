@@ -38,10 +38,15 @@ public static class HeldLockUi
     {
         if (map == null || !HeldMaps.IsHeld(map)) return;
 
+        Mark(rect, HeldTexts.Tip(PlayerText.Show(map.ParentFaction?.Name)), Gen.HashCombineInt(TipIdBase, map.uniqueID));
+    }
+
+    /// <summary>The same lock on a rectangle with a tooltip of the caller's. The caller has decided that the thing is held.</summary>
+    public static void Mark(Rect rect, string tip, int tipId)
+    {
         try
         {
-            TooltipHandler.TipRegion(rect, new TipSignal(HeldTexts.Tip(PlayerText.Show(map.ParentFaction?.Name)),
-                Gen.HashCombineInt(TipIdBase, map.uniqueID)));
+            TooltipHandler.TipRegion(rect, new TipSignal(tip, tipId));
             if (Event.current.type != EventType.Repaint) return;
 
             var size = Mathf.Min(16f, rect.height);

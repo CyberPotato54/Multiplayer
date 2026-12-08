@@ -249,6 +249,211 @@ public class AsyncQuestCacheTest
         Assert.That(TicksUntilExpiry(quest), Is.EqualTo(0));
     }
 
+    // ---- Q1d: a rebased stamp never goes below zero, and an old negative acceptance is repaired at the quest's tick ----
+
+    [Test]
+    public void AnAcceptedQuestMovedToTheWorldClock_WhenTheMapLedByMoreThanItsAcceptanceTick_StaysAccepted()
+    {
+        var map = NewHomeMap();
+        var quest = CachedQuestOn(map);
+        SetMapTicks(map, 700_000);
+        SetWorldTicks(100_000);
+        SetTicksGame(100_000);
+        SetQuestField(quest, "acceptanceTick", 500_000);
+
+        RemoveMap(map);
+
+        Assert.That(QuestField(quest, "acceptanceTick"), Is.EqualTo(0), "old result: -100,000");
+        Assert.That(StateOf(quest), Is.EqualTo("Ongoing"));
+    }
+
+    [Test]
+    public void ARebaseThatLandsOnMinusOne_GivesZero()
+    {
+        var map = NewHomeMap();
+        var quest = CachedQuestOn(map);
+        SetMapTicks(map, 41);
+        SetWorldTicks(0);
+        SetQuestField(quest, "appearanceTick", 40);
+        SetQuestField(quest, "acceptanceTick", 40);
+        SetExpireTick(quest, 40);
+
+        RemoveMap(map);
+
+        Assert.That(QuestField(quest, "appearanceTick"), Is.EqualTo(0), "old result: -2");
+        Assert.That(QuestField(quest, "acceptanceTick"), Is.EqualTo(0), "old result: -2");
+        Assert.That(QuestField(quest, "acceptanceExpireTick"), Is.EqualTo(0), "old result: -2");
+    }
+
+    [Test]
+    public void AnUnsetStamp_StaysUnset_AndAnExpiredOfferStaysExpired()
+    {
+        var map = NewHomeMap();
+        var unset = CachedQuestOn(map);
+        var overdue = CachedQuestOn(map);
+        SetMapTicks(map, 200_000);
+        SetWorldTicks(0);
+        SetTicksGame(0);
+        SetExpireTick(unset, -1);
+        SetExpireTick(overdue, 150_000);   // moves below zero on a world clock of 0
+
+        RemoveMap(map);
+
+        Assert.That(QuestField(unset, "acceptanceExpireTick"), Is.EqualTo(-1));
+        Assert.That(QuestField(overdue, "acceptanceExpireTick"), Is.GreaterThanOrEqualTo(0));
+        Assert.That(TicksUntilExpiry(overdue), Is.EqualTo(0));
+    }
+
+    [Test]
+    public void AStampThatStaysPositive_IsUnchangedByTheClamp()
+    {
+        var map = NewHomeMap();
+        var quest = CachedQuestOn(map);
+        SetMapTicks(map, 200_000);
+        SetWorldTicks(100_000);
+        SetQuestField(quest, "acceptanceTick", 150_000);
+
+        RemoveMap(map);
+
+        Assert.That(QuestField(quest, "acceptanceTick"), Is.EqualTo(50_000));
+    }
+
+    [Test]
+    public void TickingACachedQuestWithANegativeAcceptance_RepairsItToZero()
+    {
+        var old = NewQuest("old");
+        var offer = NewQuest("offer");
+        SetQuestField(old, "acceptanceTick", -5_000);
+        SetQuestField(offer, "acceptanceTick", -1);
+        CallStatic(Comp + "MultiplayerAsyncQuest", "CacheQuest", old);
+        CallStatic(Comp + "MultiplayerAsyncQuest", "CacheQuest", offer);
+
+        TickWorld();
+
+        Assert.That(QuestField(old, "acceptanceTick"), Is.EqualTo(0));
+        Assert.That(StateOf(old), Is.EqualTo("Ongoing"));
+        Assert.That(QuestField(offer, "acceptanceTick"), Is.EqualTo(-1));
+        Assert.That(StateOf(offer), Is.EqualTo("NotYetAccepted"));
+    }
+
+    [Test]
+    public void TheRepair_RunsOnlyInTheQuestTickLoop_NeverAtLoad()
+    {
+        var load = ClientSource.Method(QuestSource, "SetupAsyncTimeLookupForQuests", "Postfix");
+        Assert.That(load.ToString(), Does.Not.Contain("RepairStamps"));
+        var loop = ClientSource.Method(QuestSource, "MultiplayerAsyncQuest", "TickQuests");
+        Assert.That(ClientSource.Calls(loop), Does.Contain("RepairStamps"));
+    }
+
+    // Every client runs the same loop on the same quests, so the repair is the same write at the same point of the same
+    // tick when it happens at the start of the quest's own tick, once, and reads nothing but the quest.
+    [Test]
+    public void TheRepair_LandsBeforeTheQuestsOwnTick_AndWritesOnce()
+    {
+        var quest = NewQuest("q");
+        SetQuestField(quest, "acceptanceTick", -2);
+        CallStatic(Comp + "MultiplayerAsyncQuest", "CacheQuest", quest);
+
+        TickWorld();
+        TickWorld();
+
+        var seen = (List<(string name, int stamp)>)CallStatic("Probe.Game", "StampsAtTick")!;
+        Assert.That(seen.Select(x => x.stamp), Is.EqualTo(new[] { 0, 0 }), "the first QuestTick already reads the repaired stamp");
+        Assert.That(QuestField(quest, "acceptanceTick"), Is.EqualTo(0), "the second tick leaves it where the first put it");
+    }
+
+    [Test]
+    public void TheRepair_GivesTheSameResultOnAnyClockReading()
+    {
+        var results = new List<int>();
+        foreach (var clock in new[] { 0, 1_000, 9_999_999 })
+        {
+            var quest = NewQuest("q");
+            SetQuestField(quest, "acceptanceTick", -5_000);
+            SetTicksGame(clock);
+            CallStatic(Comp + "MultiplayerAsyncQuest", "RepairStamps", quest);
+            results.Add(QuestField(quest, "acceptanceTick"));
+        }
+
+        Assert.That(results, Is.EqualTo(new[] { 0, 0, 0 }));
+    }
+
+    // 0.1.2 left an accepted quest at a negative stamp with its offer expiry in the past: State read EndedOfferExpired and
+    // the first tick cleaned the quest up (cleanedUp set, ended still false). Writing 0 then would make State Ongoing and
+    // tick the cleaned parts again.
+    [Test]
+    public void ACleanedUpQuestWithANegativeStamp_KeepsItsStampAndItsState()
+    {
+        var quest = NewQuest("done");
+        SetQuestField(quest, "acceptanceTick", -5_000);
+        SetExpireTick(quest, 500);
+        SetTicksGame(1_000);
+        SetQuestFlag(quest, "cleanedUp", true);
+        SetQuestField(quest, "cleanupTick", 400);
+        CallStatic(Comp + "MultiplayerAsyncQuest", "CacheQuest", quest);
+        var before = StateOf(quest);
+
+        TickWorld();
+
+        Assert.That(before, Is.EqualTo("EndedOfferExpired"));
+        Assert.That(QuestField(quest, "acceptanceTick"), Is.EqualTo(-5_000));
+        Assert.That(StateOf(quest), Is.EqualTo("EndedOfferExpired"));
+    }
+
+    [Test]
+    public void AnEndedQuestWithANegativeStamp_IsNotTouched()
+    {
+        var quest = NewQuest("over");
+        SetQuestField(quest, "acceptanceTick", -2);
+        SetQuestFlag(quest, "ended", true);
+
+        CallStatic(Comp + "MultiplayerAsyncQuest", "RepairStamps", quest);
+
+        Assert.That(QuestField(quest, "acceptanceTick"), Is.EqualTo(-2));
+        Assert.That(StateOf(quest), Is.EqualTo("EndedSuccess"));
+    }
+
+    // The quest the repair is for: still live (not cleaned up, not ended), so its next tick would clean it up for good.
+    [Test]
+    public void ALiveQuestWithANegativeStampAndAPassedExpiry_IsRepairedBeforeItIsCleanedUp()
+    {
+        var quest = NewQuest("live");
+        SetQuestField(quest, "acceptanceTick", -5_000);
+        SetExpireTick(quest, 500);
+        SetTicksGame(1_000);
+        CallStatic(Comp + "MultiplayerAsyncQuest", "CacheQuest", quest);
+
+        TickWorld();
+
+        Assert.That(QuestField(quest, "acceptanceTick"), Is.EqualTo(0));
+        Assert.That(StateOf(quest), Is.EqualTo("Ongoing"));
+        Assert.That(QuestFlag(quest, "cleanedUp"), Is.False, "the repair came first, so the tick did not clean it up");
+    }
+
+    [Test]
+    public void ALiveQuestOnAMapList_IsRepairedByTheMapTick()
+    {
+        var map = NewHomeMap();
+        var quest = CachedQuestOn(map);
+        SetQuestField(quest, "acceptanceTick", -3);
+
+        TickMap(map);
+
+        Assert.That(QuestField(quest, "acceptanceTick"), Is.EqualTo(0));
+    }
+
+    [Test]
+    public void TheRepairGuard_ReadsOnlyTheQuestItself()
+    {
+        var repair = ClientSource.Method(QuestSource, "MultiplayerAsyncQuest", "RepairStamps").ToString();
+
+        Assert.That(repair, Does.Not.Contain("TicksGame"));
+        Assert.That(repair, Does.Not.Contain("TicksSinceCleanup"), "that getter reads the game clock");
+        Assert.That(repair, Does.Not.Contain("Find."));
+        Assert.That(repair, Does.Not.Contain("Multiplayer."));
+        Assert.That(repair, Does.Contain("cleanedUp").Or.Contain("CleanedUp"));
+    }
+
     [Test]
     public void TheRemovalPrefix_DoesNothingWhileTheGameIsNull()
     {
@@ -1213,6 +1418,10 @@ public class AsyncQuestCacheTest
 
     private static int QuestField(object quest, string name) => (int)quest.GetType().GetField(name)!.GetValue(quest)!;
     private static int TicksUntilExpiry(object quest) => (int)quest.GetType().GetProperty("TicksUntilExpiry")!.GetValue(quest)!;
+    private static void SetQuestFlag(object quest, string name, bool value) => quest.GetType().GetField(name)!.SetValue(quest, value);
+
+    private static bool QuestFlag(object quest, string name) => (bool)quest.GetType().GetField(name)!.GetValue(quest)!;
+
     private static string StateOf(object quest) => quest.GetType().GetProperty("State")!.GetValue(quest)!.ToString()!;
 
     private object NewQuest(string name) => CallStatic("Probe.Game", "NewQuest", name)!;
@@ -1344,6 +1553,8 @@ public class AsyncQuestCacheTest
                 public int acceptanceTick = -1;
                 public int acceptanceExpireTick = -1;
                 public bool ended;
+                public bool cleanedUp;
+                public int cleanupTick = -1;
 
                 // Vanilla's getter (decompile Quest.cs:97-106) and the part of State that reads it (:154-161).
                 public int TicksUntilExpiry
@@ -1380,7 +1591,19 @@ public class AsyncQuestCacheTest
 
                 public void End(QuestEndOutcome outcome, bool sendLetter = true, bool playSound = true) => ended = true;
 
-                public void QuestTick() => Probe.Game.ticked.Add(name);
+                // The stamp this quest reads when its own tick starts, and vanilla's first step (Quest.cs:252-257): a quest that
+                // reads as ended is cleaned up once, which sets cleanedUp and cleanupTick.
+                public void QuestTick()
+                {
+                    Probe.Game.ticked.Add(name);
+                    Probe.Game.stampAtTick.Add((name, acceptanceTick));
+                    var historical = State != QuestState.NotYetAccepted && State != QuestState.Ongoing;
+                    if (historical && !cleanedUp)
+                    {
+                        cleanedUp = true;
+                        cleanupTick = Verse.Find.TickManager.TicksGame;
+                    }
+                }
             }
 
             public class QuestManager
@@ -1470,12 +1693,14 @@ public class AsyncQuestCacheTest
             public static class Game
             {
                 public static List<string> ticked = new List<string>();
+                public static List<(string name, int stamp)> stampAtTick = new List<(string name, int stamp)>();
                 public static int openContexts;
                 public static Stack<int> savedClocks = new Stack<int>();
 
                 public static void Reset()
                 {
                     ticked.Clear();
+                    stampAtTick.Clear();
                     openContexts = 0;
                     savedClocks.Clear();
                     global::Multiplayer.Client.Multiplayer.Client = new object();
@@ -1488,6 +1713,8 @@ public class AsyncQuestCacheTest
                     Verse.Find.QuestManager.QuestsListForReading.Clear();
                     Verse.Find.TickManager.ticksGameInt = 0;
                 }
+
+                public static List<(string name, int stamp)> StampsAtTick() => stampAtTick;
 
                 public static void SetClient(bool on) => global::Multiplayer.Client.Multiplayer.Client = on ? new object() : null;
                 public static void SetGameNull(bool on) => global::Multiplayer.Client.Multiplayer.game = on ? null : new object();

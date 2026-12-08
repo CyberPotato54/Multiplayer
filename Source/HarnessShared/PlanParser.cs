@@ -124,6 +124,11 @@ public static class PlanParser
                     throw new PlanException(lineNo,
                         $"select-tile: the band must be two integers with 0 <= min <= max, got '{args[0]} {args[1]}'");
                 break;
+            case "quit-save":
+                // `anyway` presses the leave list's Leave anyway also in a windowed instance (a batch instance always does).
+                if (args.Length == 1 && args[0] != LeaveCheckLine.AnywayArgument)
+                    throw new PlanException(lineNo, $"quit-save: the argument must be {LeaveCheckLine.AnywayArgument}, got '{args[0]}'");
+                break;
             case "savehash":
             case "roundtrip":
                 if (args.Length == 1 && args[0] != "xml")
@@ -258,6 +263,43 @@ public static class PlanParser
                 if (DlcChecks.CheckRead(verb, args) is { } readRefusal)
                     throw new PlanException(lineNo, readRefusal);
                 break;
+            case "sitter-try":
+                if (SitterRows.CheckSitterTry(args) is { } sitterTryRefusal)
+                    throw new PlanException(lineNo, sitterTryRefusal);
+                break;
+            case "precondition":
+                if (DlcChecks.CheckPrecondition(args) is { } preconditionRefusal)
+                    throw new PlanException(lineNo, preconditionRefusal);
+                break;
+            case "cancel-read":
+                if (DlcChecks.CheckCancelRead(args) is { } cancelRefusal)
+                    throw new PlanException(lineNo, cancelRefusal);
+                break;
+            case "signal-after":
+                if (DlcChecks.CheckSignalAfter(args) is { } afterRefusal)
+                    throw new PlanException(lineNo, afterRefusal);
+                break;
+            case "difficulty-set":
+            case "forge-difficulty-set":
+                if (DifficultyRig.CheckSet(verb, args) is { } setRefusal)
+                    throw new PlanException(lineNo, setRefusal);
+                break;
+            case "storyteller-set":
+                if (DifficultyRig.CheckColonyAndDef(verb, "storyteller def", args) is { } tellerRefusal)
+                    throw new PlanException(lineNo, tellerRefusal);
+                break;
+            case "forge-admin-apply":
+                if (DifficultyRig.CheckColonyAndDef(verb, "difficulty def", args) is { } adminRefusal)
+                    throw new PlanException(lineNo, adminRefusal);
+                break;
+            case "difficulty-draft":
+                if (DifficultyRig.CheckColonyOnly(verb, args) is { } draftRefusal)
+                    throw new PlanException(lineNo, draftRefusal);
+                break;
+            case "forge-difficulty-mode":
+                if (DifficultyRig.CheckMode(args) is { } modeRefusal)
+                    throw new PlanException(lineNo, modeRefusal);
+                break;
             case "pit-collapse":
                 RequireIdOrName("pit-collapse", "gate", "a thing id", args[0], lineNo);
                 break;
@@ -272,6 +314,14 @@ public static class PlanParser
                 if (DlcChecks.CheckViewMap(args) is { } viewRefusal)
                     throw new PlanException(lineNo, viewRefusal);
                 break;
+            case "caravan-teleport":
+                if (SettleTileFilter.CheckTeleport(args) is { } teleportRefusal)
+                    throw new PlanException(lineNo, teleportRefusal);
+                break;
+            case "bind-settle-tile":
+                if (SettleTileFilter.Check(args) is { } settleTileRefusal)
+                    throw new PlanException(lineNo, settleTileRefusal);
+                break;
             case "bind-thing":
                 if (DlcChecks.CheckBindThing(args) is { } bindRefusal)
                     throw new PlanException(lineNo, bindRefusal);
@@ -282,6 +332,7 @@ public static class PlanParser
             case "save-menu":
             case "order-job":
             case "gizmo-click":
+            case "gizmo-click-soft":
             case "dialog-option":
             case "expect-gizmo":
             case "expect-option":
@@ -296,6 +347,7 @@ public static class PlanParser
             case "set-has-quest":
             case "bind-trader":
             case "bind-newborn":
+            case "select-thing":
                 if (DlcChecks.CheckDrive(verb, args) is { } driveRefusal)
                     throw new PlanException(lineNo, driveRefusal);
                 break;
@@ -346,6 +398,18 @@ public static class PlanParser
                 break;
             case "fault-count-later":
                 RequireNumber("fault-count-later", "the distance", args[0], lineNo);
+                break;
+            case "vat-enter":
+                if (VatRows.CheckEnter(args) is { } vatEnterRefusal)
+                    throw new PlanException(lineNo, vatEnterRefusal);
+                break;
+            case "forge-create-faction":
+                if (GravshipRows.CheckForge(args) is { } forgeCreateRefusal)
+                    throw new PlanException(lineNo, forgeCreateRefusal);
+                break;
+            case "forge-set-faction":
+                if (ForgedFaction.Check(args) is { } forgeRefusal)
+                    throw new PlanException(lineNo, forgeRefusal);
                 break;
             case "resume-paused":
                 CheckResumePaused(args, lineNo);

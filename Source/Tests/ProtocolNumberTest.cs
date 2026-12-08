@@ -46,10 +46,13 @@ public class ProtocolNumberTest
     // 5711: the sync handler list changed (the registration that adds a growth moment session moved, so handler ids
     // shift) and Client_BootstrapSettings gained the preset field of the first-run settings. A client of 5710 would map
     // sync ids to other handlers and misread the settings upload.
+    // 5712: the join point upload carries the world's faction list after the world, and the first-run settings and the
+    // settings packet gain the colony difficulty rule. A client of 5711 would stop reading at the end of the world and
+    // misread the settings.
     [Test]
     public void Protocol_IsTheForkNumber()
     {
-        Assert.That(MpVersion.Protocol - GameLine.ProtocolOffset, Is.EqualTo(5711));
+        Assert.That(MpVersion.Protocol - GameLine.ProtocolOffset, Is.EqualTo(5712));
     }
 
     [Test]

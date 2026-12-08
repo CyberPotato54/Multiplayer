@@ -47,7 +47,7 @@ public class DlcScenariosTest
     [Test]
     public void Names_AreRegistered()
     {
-        DlcScenarios.Names.Should().HaveCount(30).And.OnlyHaveUniqueItems();
+        DlcScenarios.Names.Should().HaveCount(31).And.OnlyHaveUniqueItems();
         foreach (var name in DlcScenarios.Names)
             Scenarios.AllNames.Should().Contain(name);
     }
@@ -343,12 +343,20 @@ public class DlcScenariosTest
         DlcScenarios.ModeRefusal("dlc-bio1", LaunchMode.Batch, LaunchMode.Batch).Should().BeNull();
     }
 
+    // Rig sweep 1205 (P77): animal-column opens the Animals tab and draws its table, and a batch A throws in Verse.Text.
+    [Test]
+    public void ModeRefusal_TheAnimalRowNeedsAWindowedA()
+    {
+        DlcScenarios.ModeRefusal("dlc-anim", LaunchMode.Batch, LaunchMode.Batch).Should().Contain("--mixed");
+        DlcScenarios.ModeRefusal("dlc-anim", LaunchMode.Windowed, LaunchMode.Batch).Should().BeNull();
+    }
+
     // R4: the level set to Waking logs the known 6da804d6 error after the start mark, so these rows count only the
     // unknown errors at their end (Stirring rows, as R-MONO2, keep the counting check).
     [Test]
     public void TheLevelWakingRows_EndWithTheUnknownErrorCheck()
     {
-        foreach (var name in new[] { "dlc-guard-off", "dlc-guard-on", "dlc-mono3", "dlc-mono-end" })
+        foreach (var name in new[] { "dlc-guard-off", "dlc-guard-on", "dlc-mono3", "dlc-mono-end", Forged })
             foreach (var plan in ProcessPlans(Build(name)))
                 plan.Steps.Last(s => s.Verb == "expect-no-error").Args.Should().Equal(["unknown"], $"{name} {plan.Role}");
     }
@@ -363,45 +371,103 @@ public class DlcScenariosTest
 
     // R-MONO3: A sets level Waking, fires the pit gate and begins its collapse (PitGate.BeginCollapsing, synced and
     // debug only). The collapse lasts 25,000 to 27,500 ticks and stage 2 holds the last 3,600, so the row runs past
-    // the latest collapse tick. A and B stay on their own maps.
+    // the latest collapse tick. A and B stay on their own maps. Every wait of the plan is bounded by a timer, so a B
+    // that cannot see A's collapse (it joined after A's gate was gone: rig round 9) ends inconclusive, never hangs.
     [Test]
-    public void MonoThree_CollapsesTheGateWhileAViewsIt()
+    public void MonoThree_CollapsesTheGateWhileAViewsIt_AndEveryWaitIsBounded()
     {
         var p = Build("dlc-mono3");
         var a = Texts(p.PlanA);
         a.Should().ContainInOrder("devaction setanomalylevel... Waking", "devaction doincident PitGate",
-            "wait-read thing-count 0:PitGate 1 emerged", "bind-thing pitgate PitGate 0 newest", "pit-collapse $pitgate");
+            "wait-read thing-count 0:PitGate >=1 emerged", "bind-thing pitgate PitGate 0 oldest", "pit-collapse $pitgate");
         p.PlanB.Steps.Should().NotContain(s => s.Verb == "pit-collapse");
-        // The gate emerges 5,000 to 20,000 ticks after the incident. Each role watches for it and binds it on the
-        // emergence signal; A's collapse follows its bind at once, inside the gate's 450-tick cooldown.
+        var emerge = $"signal-after {DlcScenarios.PitEmergeBound} emerged";
+        var stage = $"signal-after {DlcScenarios.PitStageBound} stage2";
+        DlcScenarios.PitEmergeBound.Should().BeGreaterThan(DlcScenarios.PitEmergeMaxTicks);
+        DlcScenarios.PitStageBound.Should().BeGreaterThan(DlcScenarios.PitCollapseMaxTicks);
         foreach (var plan in new[] { p.PlanA, p.PlanB })
         {
             var texts = Texts(plan);
-            var wait = texts.IndexOf("wait-read thing-count 0:PitGate 1 emerged");
+            var wait = texts.IndexOf("wait-read thing-count 0:PitGate >=1 emerged");
             wait.Should().BeGreaterThan(texts.IndexOf("mark start"), plan.Role);
-            texts[wait + 1].Should().Be("bind-thing pitgate PitGate 0 newest", plan.Role);
-            plan.Steps[wait + 1].Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, "emerged"), plan.Role);
-            texts.IndexOf("wait-read pit-stage $pitgate 2 stage2").Should().BeGreaterThan(wait + 1, plan.Role);
+            texts[wait + 1].Should().Be(emerge, plan.Role);
+            // A holds its gate or fails (an error: the incident always makes one); B binds softly, so a B without a gate reads `gone` below.
+            var soft = plan.Role == "b" ? " soft" : "";
+            texts[wait + 2].Should().Be("bind-thing pitgate PitGate 0 oldest" + soft, plan.Role);
+            plan.Steps[wait + 2].Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, "emerged"), plan.Role);
+            texts[wait + (plan.Role == "a" ? 4 : 3)].Should().Be("cancel-read emerged", plan.Role);
+            texts.IndexOf("wait-read pit-stage $pitgate 2 stage2").Should().BeGreaterThan(wait + 3, plan.Role);
         }
-        var bindIndex = Texts(p.PlanA).IndexOf("bind-thing pitgate PitGate 0 newest");
+        var bindIndex = Texts(p.PlanA).IndexOf("bind-thing pitgate PitGate 0 oldest");
         Texts(p.PlanA)[bindIndex + 1].Should().Be("pit-collapse $pitgate", "the collapse follows the bind at once");
-        // The pass read of both roles: wait for stage 2, then read 2 again 300 timers later.
+        // The pass read of both roles: wait for stage 2, then read 2 again on the same signal. A read 300 timers later
+        // raced the collapse (rig round 2, row A1: the stage read 2 on the signal and `gone` five seconds later).
         foreach (var plan in new[] { p.PlanA, p.PlanB })
         {
             var texts = Texts(plan);
             var wait = texts.IndexOf("wait-read pit-stage $pitgate 2 stage2");
             wait.Should().BeGreaterThan(-1, plan.Role);
-            // wait-read does not block: the next step waits for its signal, and the read comes 300 timers after that.
-            texts[wait + 1].Should().Be("mark stage2");
-            plan.Steps[wait + 1].Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, "stage2"));
-            texts[wait + 2].Should().Be("expect-read pit-stage $pitgate 2");
-            plan.Steps[wait + 2].Condition.Should().Be(new PlanCondition(ConditionKind.TimerAfter, 300));
+            // Three ways to the same signal: stage 2 seen, the gate gone, or the timer (a bound gate that never collapses).
+            texts[wait + 1].Should().Be("wait-read pit-stage $pitgate gone stage2", plan.Role);
+            texts[wait + 2].Should().Be(stage, plan.Role);
+            texts[wait + 3].Should().Be("precondition pit-stage $pitgate 2 stage2-reached", plan.Role);
+            texts[wait + 4].Should().Be("mark stage2");
+            texts[wait + 5].Should().Be("expect-read pit-stage $pitgate 2");
+            texts[wait + 6].Should().Be("cancel-read stage2");
+            for (var i = 3; i <= 6; i++)
+                plan.Steps[wait + i].Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, "stage2"));
+            plan.Steps.Skip(wait).Should().NotContain(st => st.Condition.Kind == ConditionKind.TimerAfter && st.Condition.Number == 300,
+                "no wait follows the stage signal");
         }
         foreach (var plan in new[] { p.PlanA, p.PlanB })
             plan.Steps.Where(s => s.Verb == "view-map").Select(s => s.Args[0]).Should()
                 .OnlyContain(m => m == (plan.Role == "a" ? "0" : "1"));
         Scenarios.DefaultTicks("dlc-mono3").Should().BeGreaterThan(DlcScenarios.ActAt + DlcScenarios.PitCollapseBeginBy +
             DlcScenarios.PitEmergeMaxTicks + DlcScenarios.PitCollapseMaxTicks);
+    }
+
+    // The late B of rig round 9: no read ever matches (the only gate stays idle, or there is none), so only the timers raise a
+    // signal. Walking each plan with the timers alone must reach the unmet-precondition step and the end of the plan.
+    [TestCase("a")]
+    [TestCase("b")]
+    public void MonoThree_WhenNoReadEverMatches_TheTimersCarryThePlanToItsPreconditionAndItsEnd(string role)
+    {
+        var built = Build("dlc-mono3");
+        var plan = role == "a" ? built.PlanA : built.PlanB;
+        var raised = new HashSet<string> { "end" };
+        var after = new List<(string Signal, int At)>();
+        var cursor = 0;
+        var reached = new List<string>();
+        var start = SeedFor("dlc-mono3").StartTimer;
+        // B plays about 2,000 timers after the seed's start (the header of DlcScenarios); its emerged timer must still lie past the
+        // latest emergence, which is the incident (ActAt + 300) plus PitEmergeMaxTicks.
+        var firstFrame = role == "b" ? start + 2000 : start - 100;
+        var emergeDue = -1;
+        for (var timer = firstFrame; timer < start + 120000 && cursor < plan.Steps.Count; timer++)
+        {
+            foreach (var due in after.Where(x => timer >= x.At).ToList())
+            {
+                raised.Add(due.Signal);
+                after.Remove(due);
+            }
+            var step = plan.Steps[cursor];
+            if (!PlanCursor.Holds(step.Condition, true, timer, start, raised.Contains))
+                continue;
+            if (step.Verb == "signal-after")
+            {
+                after.Add((step.Args[1], timer + int.Parse(step.Args[0])));
+                if (step.Args[1] == "emerged")
+                    emergeDue = timer + int.Parse(step.Args[0]);
+            }
+            else if (step.Verb == "cancel-read")
+                after.RemoveAll(x => x.Signal == step.Args[0]);
+            reached.Add(Text(step));
+            cursor++;
+        }
+        cursor.Should().Be(plan.Steps.Count, "the cursor reaches the end of the plan on timers alone");
+        reached.Should().Contain("precondition pit-stage $pitgate 2 stage2-reached");
+        emergeDue.Should().BeGreaterThan(start + DlcScenarios.ActAt + 300 + DlcScenarios.PitEmergeMaxTicks,
+            "the emerged timer of " + role + " is due after the latest emergence");
     }
 
     // The v0.1.1 rig run: every hold row try failed A's end check on the known batch Verse.Text line of the join point
@@ -414,7 +480,7 @@ public class DlcScenariosTest
         {
             var p = Build(name);
             var hold = name is "dlc-hold2" or "dlc-hold3";
-            var checksUnknown = hold || name is "dlc-guard-off" or "dlc-guard-on" or "dlc-mono3" or "dlc-mono-end" or "dlc-trade" or "dlc-baby";
+            var checksUnknown = hold || name is "dlc-guard-off" or "dlc-guard-on" or "dlc-mono3" or "dlc-mono-end" or "dlc-trade" or "dlc-baby" or "dlc-mono1" or "dlc-ano6" or "dlc-unsafe-forged";
             var plans = new List<Plan> { p.PlanA };
             plans.AddRange(p.Actions.OfType<RestartInstanceAfterQuit>().Select(r => r.Plan));
             if (!hold)
@@ -464,6 +530,51 @@ public class DlcScenariosTest
             steps[wait + 2].Verb.Should().Be("expect-read");
             steps[wait + 2].Condition.Kind.Should().Be(ConditionKind.TimerAfter);
         }
+    }
+
+    // R-MONO1 (sweep P69): the dialog is drawn only on its map's view, so B reads while it views A's map; A answers well
+    // after the read; the rejoin is gated on the join point; the end check counts unknown errors only.
+    [Test]
+    public void Mono1_BReadsTheDialogOnAsMap_AfterTheJoinPoint_BeforeAAnswers_AndCountsUnknownErrorsOnly()
+    {
+        var p = Build("dlc-mono1");
+        p.JoinPointBeforeRejoin.Should().BeTrue();
+        p.Actions.OfType<ConsoleAfterEvent>().Should().ContainSingle(c => c.Command == "joinpoint");
+        var b = p.PlanB.Steps.ToList();
+        var rejoin = b.FindIndex(s => s.Verb == "rejoin");
+        b[rejoin].Condition.Should().Be(new PlanCondition(ConditionKind.Event, 0, JoinOrderCheck.DoneSignal));
+        // As dlc-qctx3's rejoin does: B sets its speed again once it plays after the rejoin.
+        b[rejoin + 1].Verb.Should().Be("speed");
+        b[rejoin + 1].Condition.Should().Be(new PlanCondition(ConditionKind.Playing, 0));
+        var read = b.FindIndex(s => s.Verb == "expect-read" && s.Args[0] == "window");
+        var viewA = b.FindLastIndex(read, s => s.Verb == "view-map");
+        viewA.Should().BeGreaterThan(rejoin);
+        b[viewA].Args.Should().Equal("0");
+        var back = b.FindIndex(read, s => s.Verb == "view-map");
+        back.Should().BeGreaterThan(read);
+        b[back].Args.Should().Equal("1");
+        // The read comes 600 timers after B plays again; A answers later than that, with room for the join point wait.
+        b[read].Condition.Should().Be(new PlanCondition(ConditionKind.TimerAfter, 600));
+        var answer = p.PlanA.Steps.Single(s => s.Verb == "dialog-option");
+        var order = p.PlanA.Steps.Single(s => s.Verb == "order-job");
+        (answer.Condition.Number - order.Condition.Number).Should().Be(DlcScenarios.MonoAnswerAt);
+        DlcScenarios.MonoAnswerAt.Should().BeGreaterThanOrEqualTo(4800);
+        Scenarios.DefaultTicks("dlc-mono1").Should().BeGreaterThan(DlcScenarios.ActAt + DlcScenarios.MonoAnswerAt + 2400);
+        foreach (var plan in new[] { p.PlanA, p.PlanB })
+            plan.Steps.Should().Contain(s => s.Verb == "expect-no-error" && s.Args.SequenceEqual(new[] { DlcChecks.UnknownOnly }), plan.Role);
+    }
+
+    // R-ANO6 is an owner check (q5708 prep 4.2). Plain "Spawn thing" leaves out player-buildable buildings, so the row
+    // spawns the spot through "Spawn thing with wipe mode"; its end check leaves out the known Stirring error.
+    [Test]
+    public void Ano6_SpawnsTheSpotThroughTheWipeModeList_AndCountsUnknownErrorsOnly()
+    {
+        var p = Build("dlc-ano6");
+        var spawn = p.PlanA.Steps.Where(s => s.Verb == "devaction" && s.Args.Contains(DlcScenarios.RitualSpotLabel)).ToList();
+        spawn.Should().ContainSingle().Which.Args.Should().StartWith(new[] { "spawnthingwithwipemode", "Vanish" });
+        p.PlanA.Steps.Should().NotContain(s => s.Verb == "devaction" && s.Args[0] == "spawnthing");
+        p.PlanA.Steps.Should().Contain(s => s.Verb == "expect-no-error" && s.Args.SequenceEqual(new[] { DlcChecks.UnknownOnly }));
+        File.ReadAllText(DlcRowsScenariosTest.Root("docs/harness.md")).Should().Contain("owner check (q5708 prep 4.2); not automatable as built");
     }
 
     [Test]
@@ -1003,7 +1114,8 @@ public class DlcScenariosTest
     public void TheRunCommand_TakesTheRowsOwnSeed_WhenNoSeedIsGiven()
     {
         var text = File.ReadAllText(Path.Combine(DriverRulesTest.FindRepositoryRoot(), "Source", "Harness", "RunCommand.cs"));
-        text.Should().Contain("args.Option(\"seed\") ?? DlcScenarios.DefaultSeed(scenario) ?? \"plain\"");
+        text.Should().Contain("args.Option(\"seed\") ?? DlcScenarios.DefaultSeed(scenario) ?? DlcRowsScenarios.SeedOf(scenario) ?? " +
+                              "MapGenDialsScenarios.SeedOf(scenario) ?? \"plain\"");
     }
 
     // Rig round 1 (A8): caravan-enter builds float menu options, which a batch instance cannot (the GUI text throws), so

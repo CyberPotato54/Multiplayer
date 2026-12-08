@@ -1,5 +1,6 @@
 using System.Text;
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
 using Multiplayer.Common.Networking.Packet;
 
 namespace Tests;
@@ -43,14 +44,16 @@ public class BootstrapWorldRulesTest
     {
         Assert.That(Live.Lines(), Is.EqualTo(new[]
         {
-            "Async time: on", "Multifaction: on", "Time control: Everyone controls"
+            "Async time: on", "Multifaction: on", "Time control: Everyone controls", "Colony difficulty: Colonies choose"
         }));
         Assert.That(new BootstrapWorldRules(false, false, TimeControl.LowestWins).Lines(), Is.EqualTo(new[]
         {
-            "Async time: off", "Multifaction: off", "Time control: Lowest wins"
+            "Async time: off", "Multifaction: off", "Time control: Lowest wins", "Colony difficulty: Colonies choose"
         }));
         Assert.That(new BootstrapWorldRules(false, false, TimeControl.HostOnly).Lines()[2],
             Is.EqualTo("Time control: Host only"));
+        Assert.That(new BootstrapWorldRules(true, true, TimeControl.HostOnly, ColonyDifficultyMode.Locked).Lines()[3],
+            Is.EqualTo("Colony difficulty: Admin only"));
     }
 
     [Test]

@@ -16,10 +16,6 @@ public static class InviteJoinRules
         if (string.Equals(invite.Build, localBuild, System.StringComparison.Ordinal))
             return new InviteJoinDecision(true, null);
 
-        // The pending join file holds lnl:<address>:<port>, which cannot carry an IPv6 address: the reader splits on colons.
-        // An IPv6 invite never offers Update now; the join window explains a build difference as for a typed address.
-        if (invite.Address.IndexOf(':') >= 0) return new InviteJoinDecision(true, null);
-
         var order = WorkshopUpdate.OrderOf(invite.Build, localBuild);
         var sameItem = invite.WorkshopId != 0 && invite.WorkshopId == ownItemId;
         if (sameItem && WorkshopUpdate.OffersUpdate(workshop, BuildVerdict.Differs, order, steamLacksBuild))

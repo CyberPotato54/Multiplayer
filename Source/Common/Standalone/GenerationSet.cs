@@ -20,7 +20,7 @@ public static class GenerationSet
     /// <summary>A file the set leaves out, with the G27 reason.</summary>
     public sealed record LeftOut(string Path, string Reason);
 
-    private static readonly Regex WorldPattern = new(@"^(world\.dat|session\.dat|world_cmds\.dat|state\.bin|cut\.bin|maps/[0-9]+\.dat|maps/[0-9]+_cmds\.dat)\z");
+    private static readonly Regex WorldPattern = new(@"^(world\.dat|session\.dat|world_cmds\.dat|state\.bin|cut\.bin|factions\.bin|maps/[0-9]+\.dat|maps/[0-9]+_cmds\.dat)\z");
     private static readonly Regex MapSavePattern = new(@"^maps/([0-9]+)\.dat\z");
     private static readonly Regex MapCmdsPattern = new(@"^maps/([0-9]+)_cmds\.dat\z");
 
@@ -32,7 +32,9 @@ public static class GenerationSet
         var name = relativePath.Substring(relativePath.LastIndexOf('/') + 1);
         return name.EndsWith(".tmp", StringComparison.Ordinal) ||
                name.EndsWith(".bad", StringComparison.Ordinal) ||
+               name.EndsWith(StandalonePersistence.OtherBuildSuffix, StringComparison.Ordinal) ||
                relativePath == StandalonePersistence.IncompleteJoinPointMarker ||
+               relativePath == StandalonePersistence.SetAsideTickFile ||
                name.StartsWith(".mp-write-check-", StringComparison.Ordinal);
     }
 
@@ -128,7 +130,15 @@ public static class GenerationSet
             leftOut.Add(new LeftOut($"maps/{mapId}_cmds.dat",
                 $"it is the command file of map {mapId}, which has no save, beyond the {HistoryLimits.MaxUnsavedMapLogs} kept"));
         var world = files.Files.Select(f => MakeEntry(f.Path, f.Data)).ToList();
-        return new Set(world, WalkOtherFiles(savedDir, leftOut));
+        // The generation holds the build record of the running build, which wrote its command files. Saved/ may not hold
+        // it yet: a store runs before the join point writes Saved/, and with history on the join point writes only the
+        // world files, so the record reaches Saved/ with the next save of the command log. Until then a crash lets the
+        // next start set aside the join point's own few commands, which is the safe direction. A restored generation
+        // names the build that played it, and a generation of 0.1.2 has none.
+        var other = WalkOtherFiles(savedDir, leftOut).Where(e => e.Path != StandalonePersistence.BuildRecordFile).ToList();
+        other.Add(MakeEntry(StandalonePersistence.BuildRecordFile, System.Text.Encoding.UTF8.GetBytes(StandalonePersistence.CurrentBuildRecord())));
+        other.Sort((x, y) => string.CompareOrdinal(x.Path, y.Path));
+        return new Set(world, other);
     }
 
     /// <summary>The world files from disk (cut.bin included), with the same cap on command files of unsaved maps.</summary>

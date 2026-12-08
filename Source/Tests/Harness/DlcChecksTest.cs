@@ -163,8 +163,8 @@ public class DlcChecksTest
     [TestCase("history-letters - 1", "expect-read: history-letters needs a letter def name, got '-'")]
     [TestCase("colour - red", "expect-read: the key must be one of anomaly-level, forage, dig, thing-cell, map-held, " +
                               "window, ransom-letters, goodwill, world-ticks, growth-session, fish-pause, ransom-target, " +
-                              "quests, unsafe-actions, cancels, job-count, queue, queue-fire, map-ticks, history-letters, pit-stage, route-cursor, " +
-                              "thing-count, archive-letters, growth-option, caravans, caravan-of, transfer-count, has-quest, trade-sessions, traders, name-state, newborns, naming-near, quest-owner, quest-handed, quest-offer-left, quest-state, quest-verdict, claims, claim-reason, letter-text, letter-note, letter-from, got 'colour'")]
+                              "quests, unsafe-actions, cancels, job-count, pawn-job, queue, queue-fire, map-ticks, history-letters, pit-stage, route-cursor, " +
+                              "thing-count, archive-letters, growth-option, caravans, caravan-of, transfer-count, has-quest, trade-sessions, traders, map-condition, name-state, newborns, naming-near, once-fired, home-age, free-colonists, home-extreme, empire-hostile, empire-favor, title-holders, quest-owner, quest-handed, quest-offer-left, quest-state, quest-verdict, claims, claim-reason, letter-text, letter-note, letter-from, viewers, own-faction, held-active, held-objects, held-maps, caravan-pos, caravan-food, caravan-health, caravan-rot, pods-progress, caravan-path, caravan-rest, caravan-rotting, colonists, storyteller-def, difficulty-def, dial, dial-line, dial-hash, comps, cooldown-left, last-change, difficulty-mode, same-difficulty, difficulty-aliases, colonies, threat-ratio, dont-sync, refusals, threat-points, threat-probe, sitters, sitting, pawn-alive, sitter-guards, sitter-refusals, sitter-messages, chat-lines, patch, ritual-gaps, ritual-gap-count, colony-ticks, repair-phase, ritual-age, ritual-corpse-age, clock-gap, ritual-corpse-skew, scanner-signal, orbit-launch, orbit-possible, launch-state, colony-pawns, creation-refused, pocket-speed, pocket-clock, pocket-count, next-map-id, vat-state, vat-occupied, current-map, pods-state, quest-gen-faction, quest-gen-mode, quest-gen-spectator, quest-gen-story, quest-gen-story-spectator, quest-cooldown, quest-weight, epic-open, epic-gate-last, colony-stamp, log-warnings, map-size, portal-gap, portal-move, portal-raw, got 'colour'")]
     public void ReadKeys_ValidateTheirSubjects(string args, string? reason) =>
         DlcChecks.CheckRead("expect-read", A(args)).Should().Be(reason);
 
@@ -298,7 +298,8 @@ public class DlcChecksTest
     [TestCase("expect-read map-ticks 1 >-1234567890123456789", "expect-read: the text after > must be a whole number or a $name, got '>-1234567890123456789'")]
     [TestCase("expect-read map-ticks 1 >123456789012345678", null)]
     [TestCase("expect-read map-ticks 1 <=-123456789012345678", null)]
-    [TestCase("wait-read map-ticks 1 >5 sig", "wait-read: > is for expect-read, got '>5'")]
+    [TestCase("wait-read map-ticks 1 >5 sig", null)]
+    [TestCase("wait-read map-ticks 1 >$ sig", "wait-read: the text after > must be a whole number or a $name, got '>$'")]
     public void CheckRead_ComparePrefix_Validation(string line, string? reason)
     {
         var parts = line.Split(' ');
@@ -340,9 +341,70 @@ public class DlcChecksTest
         DlcChecks.CheckRead("expect-read", A("thing-cell 5 !$corpseCell")).Should().BeNull();
         DlcChecks.CheckRead("expect-read", A("thing-cell 5 !"))
             .Should().Be("expect-read: the text after ! must not be empty, got '!'");
-        DlcChecks.CheckRead("wait-read", A("thing-cell 5 !70,64 fired"))
-            .Should().Be("wait-read: ! is for expect-read, got '!70,64'");
+        DlcChecks.CheckRead("wait-read", A("thing-cell 5 !70,64 fired")).Should().BeNull();
+        DlcChecks.CheckRead("wait-read", A("thing-cell 5 ! fired"))
+            .Should().Be("wait-read: the text after ! must not be empty, got '!'");
     }
+
+    // A watcher takes the comparisons and !text too (ReadWatcher.Update goes through ReadHolds); it still refuses a keep
+    // and a within-range, which only make sense for a check.
+    [TestCase("job-count Goto >1 sig")]
+    [TestCase("job-count Goto >=2 sig")]
+    [TestCase("job-count Goto <=0 sig")]
+    [TestCase("job-count Goto >$base sig")]
+    [TestCase("job-count Goto !none sig")]
+    public void WaitRead_TakesComparisonsAndBang(string args) =>
+        DlcChecks.CheckRead("wait-read", A(args)).Should().BeNull();
+
+    [Test]
+    public void WaitRead_StillRefusesAKeepAndAWithin()
+    {
+        DlcChecks.CheckRead("wait-read", A("job-count Goto *>keep sig")).Should().Be("wait-read: *> is for expect-read, got '*>keep'");
+        DlcChecks.CheckRead("wait-read", A("job-count Goto ~5/2 sig")).Should().Be("wait-read: ~ is for expect-read, got '~5/2'");
+    }
+
+    [TestCase("leaked", null)]
+    [TestCase("slipped", null)]
+    [TestCase("a1-b2", null)]
+    [TestCase("", "cancel-read: the signal must be [a-z0-9-]+, got ''")]
+    [TestCase("Leaked", "cancel-read: the signal must be [a-z0-9-]+, got 'Leaked'")]
+    [TestCase("a_b", "cancel-read: the signal must be [a-z0-9-]+, got 'a_b'")]
+    public void CancelRead_TakesOneSignal(string signal, string? reason) =>
+        DlcChecks.CheckCancelRead([signal]).Should().Be(reason);
+
+    [Test]
+    public void CancelRead_TakesExactlyOneArgument()
+    {
+        DlcChecks.CheckCancelRead([]).Should().Be("cancel-read takes 1 arguments, got 0");
+        DlcChecks.CheckCancelRead(["a", "b"]).Should().Be("cancel-read takes 1 arguments, got 2");
+    }
+
+    // Pins the comparison and `!text` forms a wait-read takes (it calls ReadHolds, as expect-read does): both sides of every
+    // boundary, a read that is no number, and a differs form that holds for any other text. It is not a test of new code.
+    [TestCase(">1", "2", true)]
+    [TestCase(">1", "1", false)]
+    [TestCase(">=1", "1", true)]
+    [TestCase(">=1", "0", false)]
+    [TestCase("<2", "1", true)]
+    [TestCase("<2", "2", false)]
+    [TestCase("<=2", "2", true)]
+    [TestCase("<=2", "3", false)]
+    [TestCase(">0", "-1", false)]
+    [TestCase(">0", "abc", false)]
+    [TestCase("<=0", "none", false)]
+    [TestCase("!none", "none", false)]
+    [TestCase("!none", "2", true)]
+    [TestCase("!0", "0", false)]
+    [TestCase("!5300", "0", true)]
+    public void ReadHolds_PinsTheWaitForms(string expected, string read, bool holds) =>
+        DlcChecks.ReadHolds(expected, read).Should().Be(holds);
+
+    [TestCase("pawn-job $pawn:Goto >$base", null)]
+    [TestCase("pawn-job 7:Goto 0", null)]
+    [TestCase("pawn-job pawn:Goto 0", "expect-read: pawn-job needs <pawnId>:<JobDef>, got 'pawn:Goto'")]
+    [TestCase("pawn-job 7 0", "expect-read: pawn-job needs <pawnId>:<JobDef>, got '7'")]
+    public void PawnJob_TakesAPawnIdAndAJobDef(string args, string? reason) =>
+        DlcChecks.CheckRead("expect-read", A(args)).Should().Be(reason);
 
     [Test]
     public void Read_PitStage_TakesAThingId()
@@ -407,6 +469,35 @@ public class DlcChecksTest
     [TestCase("animal Gorilla here", "bind-thing: the map must be a map id or a $name, got 'here'")]
     public void BindThing_Order(string args, string? reason) =>
         DlcChecks.CheckBindThing(A(args)).Should().Be(reason);
+
+    [TestCase("pitgate PitGate 0 oldest soft", null)]
+    [TestCase("pitgate PitGate $aMap newest soft", null)]
+    [TestCase("pitgate PitGate 0 soft", "bind-thing: the order must be newest or oldest, got 'soft'")]
+    [TestCase("pitgate PitGate 0 oldest hard", "bind-thing: the last argument is soft or absent, got 'hard'")]
+    [TestCase("pitgate PitGate 0 oldest soft x", "bind-thing takes 3 to 5 arguments, got 6")]
+    public void BindThing_Soft(string args, string? reason) =>
+        DlcChecks.CheckBindThing(A(args)).Should().Be(reason);
+
+    // The id a soft miss binds goes through the verbs' own checks as the substituted $name (rig round 9b review: -1 was refused).
+    [Test]
+    public void TheSoftMissId_IsAcceptedByTheReadAndPreconditionChecks_AndNoThingHasIt()
+    {
+        DlcChecks.MissId.Should().Be(int.MaxValue.ToString());
+        DlcChecks.CheckRead("wait-read", A("pit-stage " + DlcChecks.MissId + " 2 stage2")).Should().BeNull();
+        DlcChecks.CheckRead("wait-read", A("pit-stage " + DlcChecks.MissId + " gone stage2")).Should().BeNull();
+        DlcChecks.CheckRead("expect-read", A("pit-stage " + DlcChecks.MissId + " 2")).Should().BeNull();
+        DlcChecks.CheckPrecondition(A("pit-stage " + DlcChecks.MissId + " 2 stage2-reached")).Should().BeNull();
+        DlcChecks.CheckPrecondition(A("pit-stage -1 2 stage2-reached")).Should().NotBeNull("a negative id is no thing id to the checks");
+    }
+
+    [TestCase("25000 emerged", null)]
+    [TestCase("1 stage2", null)]
+    [TestCase("0 stage2", "signal-after: the timers must be a whole number from 1 to 1000000, got '0'")]
+    [TestCase("many stage2", "signal-after: the timers must be a whole number from 1 to 1000000, got 'many'")]
+    [TestCase("100 Stage_2", "signal-after: the signal must be [a-z0-9-]+, got 'Stage_2'")]
+    [TestCase("100", "signal-after takes 2 arguments, got 1")]
+    public void SignalAfter_Arguments(string args, string? reason) =>
+        DlcChecks.CheckSignalAfter(A(args)).Should().Be(reason);
 
     // ---- the caravan verbs and read keys (split-owner) ----
 
@@ -823,14 +914,90 @@ public class DlcChecksTest
         DlcChecks.QuestPartNames([]).Should().Be("none");
     }
 
+    private static HarnessEvent PartsEvent(string root, params string[] names) =>
+        HarnessEvent.Create(new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc), "quest-parts",
+            DlcChecks.QuestPartsEvent(root, names));
+
     [Test]
-    public void TheQuestVerdictRead_WritesAQuestPartsEventLine()
+    public void QuestPartsEvent_ForANormalList_HoldsTheRootAndTheSortedParts()
+    {
+        var fields = DlcChecks.QuestPartsEvent("ThreatReward_Raid_Joiner", ["QuestPart_Delay", "QuestPart_Alpha", "QuestPart_Delay"]);
+        fields.Should().Equal(("root", "ThreatReward_Raid_Joiner"), ("parts", "QuestPart_Alpha,QuestPart_Delay"));
+    }
+
+    [Test]
+    public void QuestPartsEvent_NestedAndGenericNames_FormatAndParseBack()
+    {
+        var e = PartsEvent("Root", "Outer+Inner", "QuestPart_Foo`1");
+        var line = EventLine.Format(e);
+        EventLine.TryParse(line, out var back).Should().BeTrue();
+        back.Get("root").Should().Be("Root");
+        back.Get("parts").Should().Be("Outer+Inner,QuestPart_Foo`1");
+    }
+
+    [Test]
+    public void QuestPartsEvent_ANameWithASpace_BecomesAnUnderscoreAndStillFormats()
+    {
+        var e = PartsEvent("Root", "Quest Part", "Tab\tName");
+        e.Get("parts").Should().Be("Quest_Part,Tab_Name");
+        var format = () => EventLine.Format(e);
+        format.Should().NotThrow();
+    }
+
+    [Test]
+    public void QuestPartsEvent_ForNoPartsOrAnEmptyName_IsNone()
+    {
+        PartsEvent("Root").Get("parts").Should().Be("none");
+        PartsEvent("Root", "").Get("parts").Should().Be("none");
+        var format = () => EventLine.Format(PartsEvent("Root"));
+        format.Should().NotThrow();
+    }
+
+    // The driver is not built in the test project, so its call site is a wiring check: the event line is built by the
+    // tested function from the raw type names.
+    [Test]
+    public void TheQuestVerdictRead_WritesTheQuestPartsEventFromTheTestedFunction()
     {
         var verbs = File.ReadAllText(Path.Combine(SourceRoot(), "Source/HarnessDriver/DevActionVerbs.cs"));
-        verbs.Should().Contain("\"quest-parts\"").And.Contain("Mp.QuestPartsText");
+        System.Text.RegularExpressions.Regex.IsMatch(verbs,
+            @"^\s*runner\.Events\.Write\(""quest-parts"", DlcChecks\.QuestPartsEvent\(args\[1\], Mp\.QuestPartTypeNames\(args\[1\]\)\)\);",
+            System.Text.RegularExpressions.RegexOptions.Multiline).Should().BeTrue("a live call, not a comment");
         File.ReadAllText(Path.Combine(SourceRoot(), "Source/HarnessDriver/QuestHandOffVerbs.cs")).Should()
-            .Contain("DlcChecks.QuestPartNames");
+            .Contain("QuestPartTypeNames").And.NotContain("QuestPartsText");
         File.ReadAllText(Path.Combine(SourceRoot(), "docs/harness.md")).Should().Contain("`quest-parts`");
+    }
+
+    // The read key viewers is the per-map count of players the PC holds as looking at a map (the PlayerCount command moves it).
+    [TestCase("viewers 1 1", null)]
+    [TestCase("viewers $bMap 1", null)]
+    [TestCase("viewers x 1", "expect-read: viewers needs a map id, got 'x'")]
+    public void Viewers_TakesAMapId(string args, string? reason) =>
+        DlcChecks.CheckRead("expect-read", A(args)).Should().Be(reason);
+
+    [Test]
+    public void Viewers_CanBeWaitedFor()
+    {
+        DlcChecks.CheckRead("wait-read", A("viewers $bMap 1 seen")).Should().BeNull();
+        DlcChecks.CheckRead("wait-read", A("viewers $bMap >0 seen")).Should().BeNull();
+    }
+
+    // The driver is not built in the test project: the case exists, reads through Mp, and the mod type that holds the count
+    // (AsyncTime(), CurrentPlayerCount) appears only inside Mp.
+    [Test]
+    public void TheViewersRead_GoesThroughMp_AndOnlyReads()
+    {
+        var driver = Path.Combine(SourceRoot(), "Source/HarnessDriver");
+        var verbs = File.ReadAllText(Path.Combine(driver, "DevActionVerbs.cs")).Replace("\r\n", "\n");
+        var start = verbs.IndexOf("case \"viewers\":", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0);
+        var end = verbs.IndexOf("                default:", start + 1, StringComparison.Ordinal);
+        verbs.Substring(start, end - start).Should().Contain("Mp.ViewerCount(Int(subject))")
+            .And.NotContain("AsyncTime()").And.NotContain("CurrentPlayerCount");
+        verbs.Should().NotContain("CurrentPlayerCount");
+        var mp = File.ReadAllText(Path.Combine(driver, "Mp.cs"));
+        var at = mp.IndexOf("public static string ViewerCount(int mapId)", StringComparison.Ordinal);
+        at.Should().BeGreaterThan(0);
+        mp.Substring(at, 600).Should().Contain("AsyncTime()?.CurrentPlayerCount").And.NotContain("Send");
     }
 
     private static string SourceRoot()

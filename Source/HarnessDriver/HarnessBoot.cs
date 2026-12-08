@@ -32,6 +32,11 @@ namespace Multiplayer.Harness.Driver
                     return;
                 }
 
+                // The events file of a process the rig started again after a quit already holds the first start's lines.
+                var restarted = File.Exists(plan.EventsPath) && new FileInfo(plan.EventsPath).Length > 0;
+                var phaseScale = GenCommandLine.TryGetCommandLineArg(PhaseScale.Arg, out var scaleText)
+                    ? PhaseScale.Parse(scaleText)
+                    : 1.0;
                 var events = new EventWriter(plan.EventsPath);
                 var watch = ErrorWatch.Install(GenFilePaths.SaveDataFolderPath);
                 watch.LoadKnownPatterns(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(planPath)) ?? "",
@@ -50,9 +55,13 @@ namespace Multiplayer.Harness.Driver
                 var go = new GameObject("MultiplayerHarness");
                 UnityEngine.Object.DontDestroyOnLoad(go);
                 var runner = go.AddComponent<PlanRunner>();
-                runner.Init(plan, planPath, events);
+                runner.Init(plan, planPath, events, phaseScale, restarted);
                 if (runner.WantsTickHook)
                     TickHook.Install(runner);
+                if (QuestGenRecorder.Wanted(plan))
+                    QuestGenRecorder.Install(events);
+                if (PocketClockRecorder.Wanted(plan))
+                    PocketClockRecorder.Install(events);
             }
             catch (Exception e)
             {

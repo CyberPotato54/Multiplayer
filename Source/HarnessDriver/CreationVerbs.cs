@@ -236,6 +236,7 @@ namespace Multiplayer.Harness.Driver
                     continue;
                 if (!designator.CanDesignateCell(cell).Accepted)
                     continue;
+                Mp.RequireInterface("build-free designation");
                 designator.DesignateSingleCell(cell);
                 runner.Events.Write("built", ("def", def.defName), ("map", Reads.Num(map.uniqueID)),
                     ("cell", Reads.Num(cell.x) + "," + Reads.Num(cell.z)), ("timer", Reads.Num(Mp.Timer())));

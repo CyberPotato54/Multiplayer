@@ -28,8 +28,9 @@ public class WorkshopWiringTest
             .DescendantNodes().OfType<ConstructorDeclarationSyntax>().Single(c => c.Identifier.Text == "Multiplayer");
         var s = ctor.Body!.Statements.Select(x => Squash(x.ToString())).ToList();
         Assert.That(s[0], Is.EqualTo("instance=this;"));
-        Assert.That(s[1], Is.EqualTo("if(ForkGuard.UpstreamActive()){ForkGuard.ShowBothActive();return;}"));
-        Assert.That(s[2], Is.EqualTo("LoadAssembliesCustom();"));
+        // s[1] is the game line check (LineGateTest).
+        Assert.That(s[2], Is.EqualTo("if(ForkGuard.UpstreamActive()){ForkGuard.ShowBothActive();return;}"));
+        Assert.That(s[3], Is.EqualTo("LoadAssembliesCustom();"));
     }
 
     [Test]

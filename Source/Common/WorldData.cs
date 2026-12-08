@@ -19,6 +19,20 @@ public class WorldData
     public Dictionary<int, List<byte[]>>? tmpMapCmds;
     public int lastJoinPointAtTick = -1;
 
+    /// <summary>
+    /// The faction ids and the id counter that the last join point's upload listed; null until one does, and null again
+    /// whenever the stored world is replaced some other way (see <see cref="ForgetFactionList"/>). A standalone server saves it
+    /// with the world (Saved/factions.bin, see <see cref="FactionListFile"/>) and loads it at start for the world it loads.
+    /// </summary>
+    public FactionList? factionList;
+
+    /// <summary>
+    /// Drops the faction list. Every path that puts a stored world in place other than a join point upload calls it:
+    /// the list belongs to the world it was sent with, and an older world (a rollback, a restored checkpoint, a loaded
+    /// Saved/) has a lower id counter. The load of Saved/ then reads back the list that was saved with that world.
+    /// </summary>
+    public void ForgetFactionList() => factionList = null;
+
     /// <summary>How many join points ended with an upload since the server started. The drift healer waits on it.</summary>
     public int JoinPointsCompleted { get; private set; }
 
@@ -154,6 +168,14 @@ public class WorldData
         Server.commands.Send(CommandType.CreateJoinPoint, ScheduledCommand.NoFaction, ScheduledCommand.Global, Array.Empty<byte>(),
             sourcePlayer: Server.IsStandaloneServer ? issuingPlayer : null);
         tmpMapCmds = new Dictionary<int, List<byte[]>>();
+
+        // The command log of this join point starts with who looks at which map. The counts are in no save: the clients
+        // that executed the CreateJoinPoint above carry theirs across their own reload (SaveLoad.SaveAndReloadCore),
+        // and a joiner replays these, so it counts what they do. They are stored but not sent: nobody counts them twice.
+        foreach (var payload in ViewerBaseline.Payloads(Server.playerManager.Players
+                     .Where(p => p.hasJoined && !p.IsArbiter).Select(p => (p.id, p.currentMapId))))
+            Server.commands.AddToJoinPointLog(CommandType.PlayerCount, ScheduledCommand.NoFaction,
+                ScheduledCommand.Global, payload);
         JoinPointIssuerId = Server.IsStandaloneServer ? issuingPlayer!.id : null;
         joinPointStartedAt = Server.NetTimer;
         joinPointStuckRaised = false;

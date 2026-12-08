@@ -249,7 +249,11 @@ public class GiftClaimRowsTest
         b.Should().Contain(l => l.Contains(" order-pawn "));
         b.Should().NotContain(l => l.Contains("forge-order"));
         foreach (var role in new[] { Lines(p.PlanA), b })
-            role.Should().Contain(l => l.Contains("expect-read job-count Goto $base"));
+        {
+            role.Should().Contain(l => l.EndsWith("expect-read pawn-job $pawn:Goto $base"));
+            role.Should().Contain(l => l.EndsWith("expect-read pawn-job $pawn:NoSuchJob $leaked"));
+            role.Should().Contain(l => l.EndsWith("expect-read name-state $pawn !none"), "a wrong pawn binding reads 0 everywhere");
+        }
     }
 
     [Test]
@@ -260,7 +264,7 @@ public class GiftClaimRowsTest
 
         b.Should().Contain(l => l.Contains(" forge-order "));
         foreach (var role in new[] { Lines(p.PlanA), b })
-            role.Should().Contain(l => l.Contains("expect-read job-count Goto >$base"));
+            role.Should().Contain(l => l.EndsWith("expect-read pawn-job $pawn:NoSuchJob !$slipped"));
     }
 
     // ---- rig round 2: the end check after a restart, and the order read ----
@@ -294,38 +298,27 @@ public class GiftClaimRowsTest
         }
     }
 
-    [Test]
-    public void ClaimSlips_WatchesTheJobEveryFrame_AndChecksItTheMomentItAppears()
+    private static int TimerOf(string line)
     {
-        // The Goto lasts a few dozen ticks; the read 700 timers after the order saw 0 (run 20261130-052645).
-        var p = Build("claim-slips");
-        foreach (var plan in new[] { p.PlanA, p.PlanB })
-        {
-            var role = Lines(plan);
-            var forge = role.FindIndex(l => l.Contains(" forge-order ")) ;
-            var watch = role.FindIndex(l => l.EndsWith("wait-read job-count Goto 1 slipped"));
-            watch.Should().BeGreaterThan(-1);
-            role.Should().Contain("event slipped expect-read job-count Goto >$base");
-            role.Should().Contain(l => l.EndsWith("expect-read job-count Goto <=$slipped"), "a job that never appears fails the step");
-            if (forge > -1)
-                watch.Should().BeLessThan(forge, "the watch starts before the order is sent");
-        }
+        var m = System.Text.RegularExpressions.Regex.Match(line, @"^timer >= (\d+) ");
+        return m.Success ? int.Parse(m.Groups[1].Value) : -1;
     }
 
-    [Test]
-    public void ClaimGate_WatchesForAJobToo_AnOrderThatLandsFailsAtOnce()
+    // Both claim rows watch the claimed pawn alone: its Goto count, never a total. The cursor walk of
+    // ClaimRowsCursorTest decides what the rows do; this keeps the order's window short.
+    [TestCase("claim-gate", "order-pawn", "leaked")]
+    [TestCase("claim-slips", "forge-order", "slipped")]
+    public void TheClaimRows_TheWatcherStartsWithinTheWindowBeforeTheOrderAndLivesThroughIt(string row, string verb, string signal)
     {
-        var p = Build("claim-gate");
-        foreach (var plan in new[] { p.PlanA, p.PlanB })
-        {
-            var role = Lines(plan);
-            var watch = role.FindIndex(l => l.EndsWith("wait-read job-count Goto 1 leaked"));
-            watch.Should().BeGreaterThan(-1);
-            role.Should().Contain("event leaked expect-read job-count Goto $base");
-            watch.Should().BeLessThan(role.FindIndex(l => l.Contains("expect-no-error")));
-        }
-        Lines(p.PlanB).FindIndex(l => l.EndsWith("wait-read job-count Goto 1 leaked"))
-            .Should().BeLessThan(Lines(p.PlanB).FindIndex(l => l.Contains(" order-pawn ")));
+        var b = Lines(Build(row).PlanB);
+        var watch = b.FindIndex(l => l.Contains($"wait-read pawn-job $pawn:Goto >$base {signal}"));
+        var order = b.FindIndex(l => l.Contains($" {verb} $pawn"));
+        var cancel = b.FindIndex(l => l.EndsWith($"cancel-read {signal}"));
+        watch.Should().BeGreaterThan(-1);
+        order.Should().BeGreaterThan(watch);
+        cancel.Should().BeGreaterThan(order);
+        (TimerOf(b[order]) - TimerOf(b[watch])).Should().BeInRange(1, 50);
+        b.Should().NotContain(l => l.Contains("job-count") || l.StartsWith("event ") && !l.StartsWith("event end "));
     }
 
     // ---- the docs ----

@@ -6,6 +6,7 @@ using HarmonyLib;
 using Multiplayer.Client.Persistent;
 using Multiplayer.Client.Util;
 using RimWorld;
+using RimWorld.Planet;
 using Verse;
 using Verse.AI;
 
@@ -157,6 +158,90 @@ namespace Multiplayer.Client.Guardrails
             var onTheActivateJob = job != null && job == JobDefOf.ActivateMonolith;
             if (!onTheActivateJob && !Multiplayer.ExecutingCmds) return true;
             return UnsafeActions.Cancel("MONO-AWAKEN");
+        }
+    }
+
+    /// <summary>
+    /// ARCHON-MOVE (IDEO-2): Quest.Accept(Pawn) (Quest.cs:344-357), synced (SyncMethods.cs:159), for a quest that holds a
+    /// QuestPart_NewColony. The part listens to the accept signal and opens Dialog_ChooseThingsForNewColony on every PC,
+    /// whose callbacks run on the PC whose player clicks. While the server does not allow unsafe actions the accept is
+    /// refused inside the command, before it touches the quest: acceptanceTick, accepterPawn and the signal stay as they
+    /// were, and the quest stays NotYetAccepted. The priority is above StampQuestOwnerOnAccept's (Priority.First), so the
+    /// owner stamp is never written for a refused accept. It reads the flag and the quest's parts, which every PC holds
+    /// equally; the interface's own call, which the sync intercepts and sends, runs as before. With
+    /// ArchonexusAcceptGuard it is one pair (ArchonexusPair): both are applied or neither is.
+    /// </summary>
+    [HarmonyPatch(typeof(Quest), nameof(Quest.Accept))]
+    [HarmonyPriority(Priority.First + 1)]
+    static class ArchonexusAcceptCancel
+    {
+        static bool Prepare() => ArchonexusPair.Whole;
+
+        static bool Prefix(Quest __instance)
+        {
+            if (!Multiplayer.ExecutingCmds) return true;
+            if (UnsafeActions.Allowed) return true;
+            if (!__instance.PartsListForReading.Any(part => part is QuestPart_NewColony)) return true;
+            return UnsafeActions.Cancel("ARCHON-MOVE");
+        }
+    }
+
+    /// <summary>
+    /// ORBIT-TRAVEL (ODY-12): the synced launches that carry an arrival action of any type: CompLaunchable.TryLaunch (pods
+    /// and loaded shuttles), CaravanShuttleUtility.LaunchShuttle, ShipJob_Wait.Launch and the Royalty permit's local
+    /// function Launch (the four that GiftLaunchOnOtherPaths and GiftLaunchInCommand patch, PodGiftPatches.cs). A launch
+    /// whose destination tile is on a space layer (the layer def's isSpace) is refused inside the command, while the server
+    /// does not allow unsafe actions and OrbitTravelRule.Applies, before it consumes fuel, pods or passengers, when it would
+    /// make or enter a map there: any arrival action whose GeneratesMap is true (VisitSpace, VisitSite, AttackSettlement,
+    /// TransportShip), TransportersArrivalAction_LandInSpecificCell (an orbit map that already exists), and a launch with no
+    /// action at all to a tile that holds a map (TravellingTransporters.Arrived then lands in that map). A gift, a visit or
+    /// a trade makes no map and is not refused. A tile that holds a colony's home map is never refused: landing in it makes
+    /// no new map (OrbitTravelRule.IsColonyHome), the same verdict as the guards.
+    /// The tile is the argument of the method (destinationTile, or tile in the permit's local function), found by its
+    /// type. The priority is above the gift prefixes' (Priority.First), so a refused launch is never rewritten first. It
+    /// reads the flag, the arrival action and the world's maps, which every PC holds equally; the interface's own call,
+    /// which the sync intercepts and sends, runs as before. The class and the option guards are one pair (OrbitPair): if
+    /// the game lost any method or parameter they patch, none of them is applied and one error says so.
+    /// </summary>
+    [HarmonyPatch]
+    [HarmonyPriority(Priority.First + 1)]
+    static class OrbitTravelCancel
+    {
+        static bool Prepare() => OrbitPair.Whole;
+
+        static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(CompLaunchable), nameof(CompLaunchable.TryLaunch));
+            yield return AccessTools.Method(typeof(CaravanShuttleUtility), nameof(CaravanShuttleUtility.LaunchShuttle));
+            yield return AccessTools.Method(typeof(ShipJob_Wait), "Launch");
+            yield return MpMethodUtil.GetLocalFunc(typeof(RoyalTitlePermitWorker_CallShuttle),
+                nameof(RoyalTitlePermitWorker_CallShuttle.CallShuttleToCaravan), localFunc: "Launch");
+        }
+
+        static bool Prefix(TransportersArrivalAction arrivalAction, object[] __args)
+        {
+            if (!Multiplayer.ExecutingCmds) return true;
+            if (UnsafeActions.Allowed || !OrbitTravelRule.Applies) return true;
+            if (!GoesToOrbit(arrivalAction, __args)) return true;
+            return UnsafeActions.Cancel("ORBIT-TRAVEL");
+        }
+
+        private static bool GoesToOrbit(TransportersArrivalAction arrivalAction, object[] args)
+        {
+            var found = false;
+            var tile = default(PlanetTile);
+            foreach (var arg in args)
+            {
+                if (arg is not PlanetTile t) continue;
+                tile = t;
+                found = true;
+                break;
+            }
+
+            if (!found || !OrbitTravelRule.IsSpace(tile)) return false;
+            if (Find.Maps.Any(map => map.Tile == tile && OrbitTravelRule.IsColonyHome(map))) return false;
+            if (arrivalAction == null) return Find.Maps.Any(map => map.Tile == tile);
+            return arrivalAction.GeneratesMap || arrivalAction is TransportersArrivalAction_LandInSpecificCell;
         }
     }
 }

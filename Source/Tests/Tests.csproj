@@ -24,6 +24,7 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Include="../MultiplayerLoader/LineGate.cs" Link="LinkedFromLoader/LineGate.cs" />
         <EmbeddedResource Include="../MultiplayerLoader/SyncRituals.cs" LogicalName="Tests.SyncRituals.cs" />
         <EmbeddedResource Include="RitualRoleCacheFixtures.txt" LogicalName="Tests.RitualRoleCacheFixtures.txt" />
     </ItemGroup>

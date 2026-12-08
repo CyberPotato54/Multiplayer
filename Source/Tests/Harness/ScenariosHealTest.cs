@@ -55,8 +55,10 @@ public class ScenariosHealTest
         var count = Build("fault-count", Plain);
 
         Lines(heal.PlanA).Should().Equal(Lines(count.PlanA));
-        // The fault itself is relative to B's join in the heal row (rig round 1, B1) and absolute in fault-count.
-        Lines(heal.PlanB).Select(l => l.Replace("timer += 3000 do fault-count", "timer >= 3000 do fault-count"))
+        // The fault itself is relative to B's join in the heal row (rig round 1, B1) and absolute in fault-count, and B
+        // carries the world resume watcher on the plain seed.
+        Lines(heal.PlanB).Where(l => l != "when playing do resume-paused world 3")
+            .Select(l => l.Replace("timer += 3000 do fault-count", "timer >= 3000 do fault-count"))
             .Should().Equal(Lines(count.PlanB));
     }
 
@@ -99,5 +101,84 @@ public class ScenariosHealTest
     {
         Scenarios.AllNames.Should().Contain("fault-heal");
         Scenarios.DefaultTicks("fault-heal").Should().Be(18000);
+    }
+
+    private static readonly SeedInfo Two = new("two", true, true, 16, [0, 1], [new SeedColony(16, 0), new SeedColony(17, 1)]);
+
+    // Rig round 2, rig A: B joined at timer about 1,090, the reload landed after B's speed steps and left B paused. The
+    // resume watchers press play again whenever the reload resets the speed.
+    [TestCase("fault-heal")]
+    [TestCase("fault-heal-twice")]
+    public void TheHealRows_OnATwoColonySeed_GiveBTheResumeWatchersBeforeItsFault(string scenario)
+    {
+        var p = Build(scenario, Two);
+        var b = Lines(p.PlanB);
+
+        var fault = b.ToList().FindIndex(l => l.Contains("fault-count"));
+        foreach (var map in new[] { 0, 1 })
+        {
+            var at = b.ToList().IndexOf($"when playing do resume-paused {map} 3");
+            at.Should().BeGreaterThanOrEqualTo(0);
+            at.Should().BeLessThan(fault);
+        }
+
+        Lines(p.PlanA).Should().Contain("when playing do resume-paused 0 3").And.Contain("when playing do resume-paused 1 3");
+        Scenarios.BKeepsSpeed(scenario, Two).Should().BeTrue();
+    }
+
+    // The documented run has no --seed, so it runs on the plain seed (one map, no async time): B carries the world watcher.
+    [TestCase("fault-heal")]
+    [TestCase("fault-heal-twice")]
+    public void TheHealRows_OnThePlainSeed_GiveBTheWorldWatcherBeforeItsFault(string scenario)
+    {
+        var b = Lines(Build(scenario, Plain).PlanB).ToList();
+        var fault = b.FindIndex(l => l.Contains("fault-count"));
+        var at = b.IndexOf("when playing do resume-paused world 3");
+        at.Should().BeGreaterThanOrEqualTo(0);
+        at.Should().BeLessThan(fault);
+        b.Count(l => l.Contains("resume-paused")).Should().Be(1);
+        Scenarios.BKeepsSpeed(scenario, Plain).Should().BeTrue();
+    }
+
+    [Test]
+    public void NoOtherScenario_GivesBAResumeWatcher_AndASoloSeedGivesNone()
+    {
+        foreach (var name in Scenarios.AllNames)
+        {
+            if (name is "fault-heal" or "fault-heal-twice") continue;
+            if (Scenarios.BKeepsSpeed(name, Two)) Assert.Fail($"{name} keeps B's speed");
+        }
+
+        foreach (var name in Scenarios.AllNames)
+        {
+            if (name is "fault-heal" or "fault-heal-twice") continue;
+            if (Scenarios.BKeepsSpeed(name, Plain)) Assert.Fail($"{name} keeps B's speed on the plain seed");
+        }
+
+        Lines(Build("fault-count", Two).PlanB).Should().NotContain(l => l.Contains("resume-paused"));
+        Lines(Build("joinpoint", Two).PlanB).Should().NotContain(l => l.Contains("resume-paused"));
+    }
+
+    // Rig round 2, B4: B joined at tick 5030, the join point was at 8630 and the reload on the slower rig stood the
+    // reference opinion at 8641 for over 60 s, so the Paused rule ended the run. The heal rows carry a longer limit.
+    [TestCase("fault-heal")]
+    [TestCase("fault-heal-twice")]
+    public void TheHealRows_CarryAPausedLimitThatFitsASlowReload(string scenario)
+    {
+        var timings = Build(scenario, Plain).Timings;
+
+        timings.Should().NotBeNull();
+        timings!.Paused.Should().Be(TimeSpan.FromSeconds(240));
+        Scenarios.HealPausedSeconds.Should().Be(240);
+        timings.Hang.Should().Be(RigTimings.Default.Hang);
+        timings.Should().Be(RigTimings.Default with { Paused = TimeSpan.FromSeconds(Scenarios.HealPausedSeconds) });
+    }
+
+    // second-colony sets its own timings (Scenarios.cs, the case of that name); no other scenario of Scenarios.Names does.
+    [Test]
+    public void EveryOtherScenarioOfTheBaseList_KeepsTheDefaultTimings()
+    {
+        foreach (var name in Scenarios.Names.Except(["second-colony", "fault-heal", "fault-heal-twice"]))
+            Build(name, Two, ticks: Scenarios.DefaultTicks(name)).Timings.Should().BeNull(name);
     }
 }

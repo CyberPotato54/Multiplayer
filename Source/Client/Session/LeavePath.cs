@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Multiplayer.Client.Factions;
 using Multiplayer.Common.Multifaction;
 using UnityEngine;
 using Verse;
@@ -85,7 +86,7 @@ public static class LeavePath
             if (faction == null || faction == Multiplayer.WorldComp.spectatorFaction)
                 return [];
 
-            return LeaveCheck.Items(LeaveFactsReader.Read(faction));
+            return LeaveCheck.Items(LeaveFactsReader.Read(faction), HeldCaravans.PawnHoldActive);
         }
         catch (Exception e)
         {

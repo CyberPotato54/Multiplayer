@@ -15,6 +15,9 @@ public sealed class MailboxStore
 {
     public const string FileName = "mailbox.toml";
     public const string ConsoleKey = "*console";
+
+    /// <summary>The unread mail a mailbox may hold beyond MaxUnreadPerRecipient, for the server's own summaries of a sit only.</summary>
+    public const int SummaryReserve = 3;
     public const string ConsoleName = "Server";
 
     public const int MaxNotes = 50, MaxNotesPerAuthor = 10, MaxNoteLength = 200, MaxUnreadPerRecipient = 30,
@@ -104,7 +107,11 @@ public sealed class MailboxStore
         mails.Add(mail);
         while (mails.Count > MaxMail)
         {
-            var victim = mails.FirstOrDefault(m => !m.Unread && m != mail) ?? mails.First(m => m != mail);
+            // Read mail goes first. Then the oldest unread mail of a player; the server's own mail (the sit summaries) is kept
+            // for last, so other senders cannot push an unread summary out.
+            var victim = mails.FirstOrDefault(m => !m.Unread && m != mail) ??
+                         mails.FirstOrDefault(m => m.FromKey != ConsoleKey && m != mail) ??
+                         mails.First(m => m != mail);
             mails.Remove(victim);
         }
 

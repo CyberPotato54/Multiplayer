@@ -54,6 +54,14 @@ public sealed class MapOwnership
     public int? OwnerOf(int mapId) =>
         entries.TryGetValue(mapId, out var claim) && claim.State != ClaimState.Disputed ? claim.Faction : null;
 
+    /// <summary>
+    /// True when the faction holds a map that an admin or the console assigned, or one claimed by a member that
+    /// byIsVouchedMember accepts (the key in By). A claim by a player's own move proves nothing: any member can claim any map id.
+    /// </summary>
+    public bool HasTrustedMap(int factionId, Func<string, bool> byIsVouchedMember) =>
+        entries.Values.Any(e => e.State != ClaimState.Disputed && e.Faction == factionId &&
+                                (e.State == ClaimState.Assigned || byIsVouchedMember(e.By)));
+
     public IReadOnlyList<int> MapsOf(int factionId) =>
         entries.Values.Where(e => e.State != ClaimState.Disputed && e.Faction == factionId).Select(e => e.MapId)
             .ToList();
@@ -112,8 +120,40 @@ public sealed class MapOwnership
         return true;
     }
 
-    public int DropNewerThan(int tick) =>
-        RemoveWhere(e => e.Tick > tick, "the command log was cut");
+    /// <summary>
+    /// Drops the claims recorded after tick. When a start set commands aside (setAsideFrom to setAsideTo), it drops the
+    /// claims recorded in that range on a map madeBySetAside names, and those whose colony certainly did not exist at the
+    /// join point (colonyIsNew); an open dispute by such a colony is closed (the claim it contested stands).
+    ///
+    /// The dispute rule has no tick bound: a dispute keeps the tick of the claim it contests, and none is stored for the
+    /// dispute itself. If the start's file stayed (a table that could not be written) and a colony made after the resume
+    /// tick, with an id at or above the join point's counter (or one the memory dropped), disputes a map before the next
+    /// join point, a later start closes that valid dispute. The file never outlives a join point.
+    /// </summary>
+    public int DropNewerThan(int tick, int? setAsideFrom = null, Func<int, bool>? madeBySetAside = null,
+        int setAsideTo = int.MaxValue, Func<int, bool>? colonyIsNew = null)
+    {
+        bool InSpan(MapClaim e) => setAsideFrom is { } from && e.Tick >= from && e.Tick <= setAsideTo;
+        var dropped = RemoveWhere(e => e.Tick > tick || (InSpan(e) &&
+                                       (madeBySetAside?.Invoke(e.MapId) != false || colonyIsNew?.Invoke(e.Faction) == true)),
+            "the command log was cut");
+        if (setAsideFrom == null || colonyIsNew == null) return dropped;
+
+        var closed = entries.Values.Where(e => e is { State: ClaimState.Disputed, DisputedFaction: { } f } && colonyIsNew(f)).ToList();
+        foreach (var e in closed)
+        {
+            entries[e.MapId] = e with { State = ClaimState.Claimed, DisputedBy = null, DisputedFaction = null };
+            ServerLog.Log($"Offline: closed the dispute on map {e.MapId} (the colony that made it was made by commands that were set aside).");
+        }
+
+        if (closed.Count > 0) WriteNow();
+        return dropped + closed.Count;
+    }
+
+    /// <summary>True when the file was read and what was dropped is written (or nothing was dropped).</summary>
+    public bool CutIntact => !readFailed && !writeFailed;
+
+    private bool readFailed, writeFailed;
 
     public int Prune(ICollection<int> liveMapIds, int previousJoinPointTick) =>
         RemoveWhere(e => !liveMapIds.Contains(e.MapId) && e.Tick <= previousJoinPointTick, "the map left the world");
@@ -150,8 +190,12 @@ public sealed class MapOwnership
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
         {
+            writeFailed = true;
             ServerLog.Error($"Offline: could not write Saved/{FileName}: {e.Message}");
+            return;
         }
+
+        writeFailed = false;
     }
 
     private static string Quote(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
@@ -198,6 +242,7 @@ public sealed class MapOwnership
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
         {
             owners.entries.Clear();
+            owners.readFailed = true;
             ServerLog.Error($"Offline: could not read Saved/{FileName}: {e.Message}");
         }
 
@@ -223,6 +268,7 @@ public sealed class MapOwnership
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
         {
+            readFailed = true;
             ServerLog.Error($"Offline: could not set Saved/{FileName} aside: {e.Message}");
         }
     }

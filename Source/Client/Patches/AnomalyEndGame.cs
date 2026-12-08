@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using Multiplayer.Client.AsyncTime;
 using Multiplayer.Client.Factions;
 using RimWorld;
 using RimWorld.Planet;
@@ -163,34 +164,19 @@ namespace Multiplayer.Client.Patches
     // RimWorld.Utility/VoidAwakeningUtility.cs:102-103) in the metal hell's tick, so on that map's clock.
     // GameComponent_Anomaly.GameComponentTick compares them with the world clock (GameComponent_Anomaly.cs:318, :340).
     // With async time the clocks differ: the disrupt goodwill fired on a wrong tick or never, and the pawns returned
-    // early or late. Both stamps take the world clock.
+    // early or late. Both stamps take the world clock (ClockStamps.WorldClock).
+    //
+    // ClockStamps.WorldClock adds a 1 only inside the world's DoSingleTick, and that is right here: CloseMetalHell runs only from
+    // EmbraceTheVoid and DisruptTheLink (CompVoidNode.cs:68, :72), in the metal hell map's tick or a command, never inside the
+    // world's DoSingleTick, so between ticks the clock is exactly worldTicks, the clock the world's judge reads. The judge,
+    // TicksGame != metalHellClosedTick + 60, then fires 60 world ticks after the stamp, as in vanilla.
+    //
+    // All or nothing: ClockStamps.ReplaceTicksGame counts the two reads first and changes nothing, with one error naming the patch,
+    // for any other count.
     [HarmonyPatch(typeof(VoidAwakeningUtility), "CloseMetalHell")]
     static class CloseMetalHellWorldClock
     {
-        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
-        {
-            var ticksGame = AccessTools.PropertyGetter(typeof(TickManager), nameof(TickManager.TicksGame));
-            var worldClock = AccessTools.Method(typeof(CloseMetalHellWorldClock), nameof(WorldClock));
-            int replaced = 0;
-
-            foreach (var inst in insts)
-            {
-                if (inst.Calls(ticksGame))
-                {
-                    // The TickManager on the stack becomes WorldClock's argument; labels kept
-                    inst.opcode = OpCodes.Call;
-                    inst.operand = worldClock;
-                    replaced++;
-                }
-
-                yield return inst;
-            }
-
-            if (replaced != 2)
-                Log.Error($"CloseMetalHellWorldClock: expected 2 TicksGame reads in VoidAwakeningUtility.CloseMetalHell, found {replaced}");
-        }
-
-        internal static int WorldClock(TickManager tm) =>
-            Multiplayer.Client != null && Multiplayer.GameComp.asyncTime ? Multiplayer.AsyncWorldTime.worldTicks : tm.TicksGame;
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts) =>
+            ClockStamps.ReplaceTicksGame(insts, "CloseMetalHellWorldClock (VoidAwakeningUtility.CloseMetalHell)", 2);
     }
 }

@@ -43,6 +43,16 @@ public class HealTwiceTest
         new(lines ?? Lines(), A, B, GoodA(), b ?? EventsB(), DigestA(14000), digestB ?? DigestBTwice(),
             [Poll()], status == "good" ? GoodStatus() : status);
 
+    // R-HEAL3 leaves the second fault as it is, so B is diverged again at the end by design: the check must not need the flag
+    // to clear, and passes with the sticky flag of a 0.1.2 server and with a flag that stands at the second fault.
+    [Test]
+    public void JudgeTwice_DoesNotRequireTheFlagToClear()
+    {
+        var facts = Twice() with { Polls = [Poll(cleared: false)] };
+
+        HealCheck.JudgeTwice(facts).Violations.Should().BeEmpty();
+    }
+
     [Test]
     public void JudgeTwice_TheCapHolds_Passes()
     {

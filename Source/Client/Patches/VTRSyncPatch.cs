@@ -77,6 +77,31 @@ namespace Multiplayer.Client.Patches
             lastMovedToMapId = current;
         }
 
+        /// <summary>
+        /// Tells the server where this player looks, after a join or a rejoin has loaded the game. The loaded game
+        /// points at whatever map its save pointed at (the join point issuer's), which MapSwitchPatch never saw, so no
+        /// move would ever report it, and a player who stays on the map they land on would not be counted. The server
+        /// takes the move from its own record (the first number is ignored) and sends nothing when the player is
+        /// already counted on that map, so this is safe to send once after every load.
+        /// </summary>
+        public static void ReportViewAfterJoin()
+        {
+            // The arbiter is no player: a map it shows is not watched by anyone, so it must not count as a viewer
+            if (Multiplayer.arbiterInstance) return;
+
+            int current = Find.World?.renderer?.wantedMode == WorldRenderMode.Planet
+                ? WorldMapId
+                : Find.CurrentMap?.uniqueID ?? InvalidMapId;
+
+            lastMovedToMapId = current;
+            lastSentAtTick = Find.TickManager?.TicksGame ?? -1;
+            if (current == InvalidMapId) return;
+
+            MpLog.Debug($"VTR report after join: map {current}");
+            Multiplayer.Client.SendCommand(CommandType.PlayerCount, ScheduledCommand.Global,
+                ByteWriter.GetBytes(InvalidMapId, current));
+        }
+
         public static void Reset()
         {
             lastMovedToMapId = InvalidMapId;
@@ -128,6 +153,13 @@ namespace Multiplayer.Client.Patches
     static class WorldRenderModePatch
     {
         private static WorldRenderMode lastRenderMode = WorldRenderMode.None;
+
+        // DebugSync pins the view to no map around a global debug action and puts this back, so the pin is no transition.
+        public static WorldRenderMode LastRenderMode
+        {
+            get => lastRenderMode;
+            set => lastRenderMode = value;
+        }
 
         static void Postfix(WorldRenderMode __result)
         {

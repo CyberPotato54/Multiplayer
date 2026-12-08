@@ -1,3 +1,4 @@
+using Multiplayer.Client.Factions;
 using RimWorld;
 using Verse;
 
@@ -42,8 +43,7 @@ public class FactionWorldData : IExposable
             playSettings ??= new PlaySettings();
 
             history ??= new History();
-            storyteller ??= new Storyteller(Find.Storyteller.def, Find.Storyteller.difficultyDef,
-                Find.Storyteller.difficulty);
+            storyteller ??= NewStoryteller(Find.Storyteller);
             storyWatcher ??= new StoryWatcher();
         }
     }
@@ -60,8 +60,21 @@ public class FactionWorldData : IExposable
             o.id = Find.UniqueIDsManager.GetNextThingID();
     }
 
-    public static FactionWorldData New(int factionId)
+    /// <summary>
+    /// A storyteller with the def and the dials of <paramref name="source"/> and no object shared with it. The constructor of
+    /// <c>Storyteller</c> keeps the <c>Difficulty</c> it is given, so the dials are copied first.
+    /// </summary>
+    private static Storyteller NewStoryteller(Storyteller source) =>
+        new Storyteller(source.def, source.difficultyDef, DifficultyCopy.Of(source.difficulty, source.difficultyDef));
+
+    /// <summary>
+    /// The data of a new faction. <paramref name="source"/> is the storyteller its own storyteller starts from (the world
+    /// default, the spectator's), or null for the current one. Nothing is shared with the source.
+    /// </summary>
+    public static FactionWorldData New(int factionId, Storyteller source = null)
     {
+        source ??= Find.Storyteller;
+
         return new FactionWorldData()
         {
             factionId = factionId,
@@ -73,7 +86,7 @@ public class FactionWorldData : IExposable
             playSettings = new PlaySettings(),
 
             history = new History(),
-            storyteller = new Storyteller(Find.Storyteller.def, Find.Storyteller.difficultyDef, Find.Storyteller.difficulty),
+            storyteller = NewStoryteller(source),
             storyWatcher = new StoryWatcher()
         };
     }

@@ -146,6 +146,11 @@ namespace Multiplayer.Client
         public void ChangeRealPlayerFaction(Faction newFaction, bool regenMapDrawers = true)
         {
             RealFactionInstalled = true;
+
+            // An NPC faction or no faction as the player's faction breaks the next drawer; the game stays as it is.
+            if (newFaction == null || !newFaction.def.isPlayer)
+                return;
+
             myFaction = newFaction;
             FactionContext.Set(newFaction);
             worldComp.SetFaction(newFaction);

@@ -305,6 +305,7 @@ public sealed partial class StandaloneHistory
             if (!OnlyTheMarkerIsLeft(id))
                 throw new ServerStartException(H8($"writing Saved/ from generation {id} failed: {Reason(e)}"));
         }
+        StandalonePersistence.ForgetSetAsideFile(SavedDir); // the finished join point is a new world, as in FinishFrom
         var text = $"History: Saved/ was being rewritten when the server stopped. Finished it from generation {id}.";
         ServerLog.Error(text);
         AddStartEvent("history.repaired", text, ("generation", id));

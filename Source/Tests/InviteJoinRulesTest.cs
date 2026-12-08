@@ -54,13 +54,33 @@ public class InviteJoinRulesTest
         Assert.That(d.UpdateText, Does.StartWith(WorkshopTexts.Differs));
     }
 
+    // v0.1.3 (A585): the pending join text carries a bracketed IPv6 address, so an IPv6 invite follows the same rules.
     [TestCase("2001:db8::1")]
     [TestCase("::1")]
     [TestCase("fe80::")]
-    public void ServerNewer_IPv6_JoinsAnyway(string address)
+    public void ServerNewer_IPv6_OffersUpdateNow(string address)
     {
-        // The pending join text cannot carry an IPv6 address, so no Update now is ever offered for one.
         var invite = new InviteData(address, 30502, "0.1.3+bbb", Item);
+        var d = InviteJoinRules.Decide(invite, "0.1.2+aaa", true, Item, false);
+
+        Assert.That(d.JoinNow, Is.False);
+        Assert.That(d.UpdateText, Does.StartWith(WorkshopTexts.Behind).And.Contain("0.1.3+bbb").And.Contain("0.1.2+aaa"));
+    }
+
+    [TestCase("2001:db8::1")]
+    [TestCase("::1")]
+    public void IPv6_SameBuild_JoinsNow(string address)
+    {
+        var invite = new InviteData(address, 30502, "0.1.2+aaa", Item);
         Assert.That(InviteJoinRules.Decide(invite, "0.1.2+aaa", true, Item, false), Is.EqualTo(new InviteJoinDecision(true, null)));
+    }
+
+    [TestCase("2001:db8::1", 1UL, true, 2UL)]    // another Workshop item
+    [TestCase("2001:db8::1", 2UL, false, 2UL)]   // a local install
+    [TestCase("::1", 0UL, true, 2UL)]            // no item in the invite
+    public void IPv6_WithoutAnUpdateToOffer_StillJoinsNow(string address, ulong inviteItem, bool workshop, ulong own)
+    {
+        var invite = new InviteData(address, 30502, "0.1.3+bbb", inviteItem);
+        Assert.That(InviteJoinRules.Decide(invite, "0.1.2+aaa", workshop, own, false), Is.EqualTo(new InviteJoinDecision(true, null)));
     }
 }

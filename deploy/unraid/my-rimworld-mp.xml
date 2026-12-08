@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>rimworld-mp</Name>
-  <Repository>ghcr.io/cyberpotato54/multiplayer:0.1.2</Repository>
+  <Repository>ghcr.io/cyberpotato54/multiplayer:0.1.3</Repository>
   <Registry/>
   <Network>bridge</Network>
   <MyIP/>
@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support/>
   <Project>https://github.com/CyberPotato54/Multiplayer</Project>
-  <Overview>RimWorld Multiplayer dedicated server (LordRevan fork). The image comes from ghcr.io; its tag must match the build of the Workshop mod, so change the tag only when the mod updates. World state lives in /data/Saved, seeded from /data/save.zip; settings are read from /data/settings.toml. The server runs as uid 99, gid 100 (nobody:users), which must own the appdata directory and everything in it; the root filesystem is read-only.</Overview>
+  <Overview>RimWorld Multiplayer dedicated server (LordRevan fork). The image comes from ghcr.io; its tag must match the build of the Workshop mod, so change the tag only when the mod updates. World state lives in /data/Saved, seeded from /data/save.zip; settings are read from /data/settings.toml. Start a new server from deploy/settings.example.toml, with accounts = false and pin = "Off" for the first world upload only (docs/hosting-unraid.md, First-time seeding); it turns on accounts, owned colonies and the colony holds. The server runs as uid 99, gid 100 (nobody:users), which must own the appdata directory and everything in it; the root filesystem is read-only.</Overview>
   <Category>GameServers:</Category>
   <WebUI/>
   <Icon/>

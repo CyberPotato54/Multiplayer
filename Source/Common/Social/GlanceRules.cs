@@ -1,5 +1,4 @@
 using System;
-using System.Net;
 
 namespace Multiplayer.Common.Social;
 
@@ -19,11 +18,21 @@ public static class GlanceRules
 
         var rest = text.Trim();
         if (rest.StartsWith("steam:", StringComparison.Ordinal)) return false;
-        if (rest.StartsWith("lnl:", StringComparison.Ordinal)) rest = rest.Substring(4);
+        var isLnl = rest.StartsWith("lnl:", StringComparison.Ordinal);
+        if (isLnl) rest = rest.Substring(4);
         if (rest.Length == 0 || rest.Length > 255) return false;
         foreach (var c in rest)
             if (c <= ' ' || c > '~')
                 return false;
+
+        // The unbracketed IPv6 text that 0.1.2 saved ("2001:db8::1:5100"): the address and port the join reads.
+        if (isLnl && rest[0] != '[' && rest.IndexOf(':') != rest.LastIndexOf(':') &&
+            LnlAddress.TryParse(rest, MultiplayerServer.DefaultPort, out var lnlHost, out var lnlPort))
+        {
+            host = lnlHost;
+            port = lnlPort;
+            return true;
+        }
 
         string hostPart;
         string? portPart = null;
@@ -39,8 +48,7 @@ public static class GlanceRules
                 portPart = tail.Substring(1);
             }
 
-            if (!IPAddress.TryParse(hostPart, out var v6) || v6.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
-                return false;
+            if (!LnlAddress.IsIPv6Literal(hostPart)) return false;
         }
         else
         {
@@ -49,7 +57,7 @@ public static class GlanceRules
             else if (first != rest.LastIndexOf(':'))
             {
                 // More than one colon without brackets: only a bare IPv6 address is allowed, with the default port.
-                if (!IPAddress.TryParse(rest, out _)) return false;
+                if (!LnlAddress.IsIPv6Literal(rest)) return false;
                 hostPart = rest;
             }
             else

@@ -97,8 +97,17 @@ public sealed class OfflinePolicy
 
     private IEnumerable<ServerPlayer> JoinedPlayers => server.playerManager.Players.Where(p => p.hasJoined);
 
-    private bool IsMemberOf(ServerPlayer p, int factionId) =>
-        p.Identity != null && server.factionMemory != null && server.factionMemory.IsMember(p.Identity.Key, factionId);
+    /// <summary>
+    /// The one seam presence, attendance, the leave takeover and the reminders read. A player who is sitting a colony (a
+    /// grant that runs, and his faction is the one it names) counts as a member of that colony only; every other player
+    /// counts by the faction memory as before, and with no grant nothing differs.
+    /// </summary>
+    private bool IsMemberOf(ServerPlayer p, int factionId)
+    {
+        if (p.Identity == null || server.factionMemory == null) return false;
+        if (server.sitters is { } sitters && sitters.SittingFaction(p) is { } sat) return sat == factionId;
+        return server.factionMemory.IsMember(p.Identity.Key, factionId);
+    }
 
     /// <summary>A connected player with hasJoined is a member.</summary>
     public bool IsPresent(int factionId) => JoinedPlayers.Any(p => IsMemberOf(p, factionId));
@@ -204,6 +213,9 @@ public sealed class OfflinePolicy
         if ((settings.HoldMaps || settings.MapSpeed == MapSpeedRule.Owners) && !Active)
             ServerLog.Log(OfflineTexts.L420(InactiveReason!));
 
+        if (Active && !settings.HoldMaps && !settings.HoldMapsWritten)
+            ServerLog.Log(OfflineTexts.HoldMapsMissing);
+
         lastMapCmds = server.worldData.mapCmds;
 
         if (!Active) return;
@@ -231,6 +243,8 @@ public sealed class OfflinePolicy
 
     public void OnPlayerLeft(ServerPlayer p)
     {
+        // A sitter who left keeps his grant; the service sends the table without him before the policy looks again.
+        server.sitters?.OnPlayerLeft(p);
         // The colonies of the player count as seen present, so a quick join and leave still ends a release.
         if (server.factionMemory is { } memory)
             foreach (var f in memory.FactionIds)
@@ -370,8 +384,10 @@ public sealed class OfflinePolicy
                 ["faction"] = f.ToString(),
                 ["heldSeconds"] = seconds.ToString()
             });
+            // A sitter was not away: the welcome back is for the colony's own players.
             foreach (var p in playing)
-                p.SendMsg(OfflineTexts.R32);
+                if (server.sitters?.IsSitting(p) != true)
+                    p.SendMsg(OfflineTexts.R32);
         }
 
         return lost;

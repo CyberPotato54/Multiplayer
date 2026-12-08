@@ -12,6 +12,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Multiplayer.Client.Patches;
 using UnityEngine;
+using Multiplayer.Client.Factions;
 using Verse;
 using Verse.AI;
 
@@ -506,8 +507,12 @@ namespace Multiplayer.Client
 
                 if (dialog != null && position < dialog.curNode.options.Count)
                 {
-                    SyncUtil.isDialogNodeTreeOpen = false; // Prevents infinite loop, otherwise PreSyncDialog would call this method over and over again
                     var option = dialog.curNode.options[position]; // Get the correct DiaOption
+
+                    // D7: a colony sitter's choice of a tribute or of the AI core request does nothing, and the dialog stays open
+                    if (SitterDialogOptions.Refuses(option)) return;
+
+                    SyncUtil.isDialogNodeTreeOpen = false; // Prevents infinite loop, otherwise PreSyncDialog would call this method over and over again
                     option.Activate(); // Call the Activate method to actually "press" the button
 
                     if (!option.resolveTree) SyncUtil.isDialogNodeTreeOpen = true; // In case dialog is still open, we mark it as such

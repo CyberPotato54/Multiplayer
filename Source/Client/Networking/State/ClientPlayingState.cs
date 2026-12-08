@@ -234,19 +234,35 @@ namespace Multiplayer.Client
         {
             var playerId = packet.playerId;
             var factionId = packet.factionId;
-            Session.GetPlayerInfo(playerId).factionId = factionId;
+            // A player the session does not list (one that left, or one not announced yet) is no reason to throw.
+            if (Session.GetPlayerInfo(playerId) is { } info)
+                info.factionId = factionId;
 
-            if (Session.playerId == playerId)
+            if (Session.playerId != playerId) return;
+
+            // The server counts a joiner as playing once it has sent the world, so this packet can arrive while
+            // the game loads: before the load has made Multiplayer.game (the packets of the scene change are all
+            // handled then), or while a worker thread fills it, when the faction manager, the maps and the faction
+            // context are that thread's. The faction is recorded first, and Loader.PostLoad sets it from the
+            // session when the load ends (a faction that is not a player colony makes it the spectator faction).
+            // Only a game that has its real faction installed takes the change here, and only into a faction it
+            // can play in: an id that names no player faction with world data leaves the game where it is.
+            if (Multiplayer.game is not { RealFactionInstalled: true } game)
             {
-                // The server counts a joiner as playing once it has sent the world, so this packet can arrive while
-                // the game loads: before the load has made Multiplayer.game (the packets of the scene change are all
-                // handled then), or while a worker thread fills it, when the faction manager, the maps and the faction
-                // context are that thread's. The faction is recorded first, and Loader.PostLoad sets it from the
-                // session when the load ends. Only a game that has its real faction installed takes the change here.
                 Session.myFactionId = factionId;
-                if (Multiplayer.game is { RealFactionInstalled: true } game)
-                    game.ChangeRealPlayerFaction(factionId);
+                return;
             }
+
+            var faction = FactionMoves.InstallableOrNull(factionId);
+            if (faction == null)
+            {
+                Log.Warning(FactionTexts.ClientMoveIgnoredLog(factionId));
+                return;
+            }
+
+            Session.myFactionId = factionId;
+            game.ChangeRealPlayerFaction(faction);
+            ViewRecallClient.NoteOwnFactionChanged();
         }
     }
 

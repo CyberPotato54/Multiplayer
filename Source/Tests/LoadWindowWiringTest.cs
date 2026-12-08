@@ -78,29 +78,22 @@ public class LoadWindowWiringTest
     private static MethodDeclarationSyntax HandleSetFaction() =>
         ClientSource.Method("Networking/State/ClientPlayingState.cs", "ClientPlayingState", "HandleSetFaction");
 
-    // The faction is recorded in the session whatever the game's state, and before the game is looked at, so the end
-    // of the load finds it there (EveryMakerOfAGameSetsItsRealFaction pins that Loader.PostLoad reads it).
+    // Without a game that has its real faction installed (before the load made one, or while a worker thread fills it) the
+    // faction is recorded in the session as it came, before the game is looked at any further, so the end of the load finds
+    // it there (EveryMakerOfAGameSetsItsRealFaction pins that Loader.PostLoad reads it, through FactionMoves).
     [Test]
-    public void HandleSetFaction_RecordsTheFactionBeforeItLooksAtTheGame()
+    public void HandleSetFaction_RecordsTheFactionInTheSessionWhenNoGameHasItsRealFaction()
     {
         var method = HandleSetFaction();
-        var records = method.DescendantNodes().OfType<AssignmentExpressionSyntax>()
-            .Where(a => Squash(a) == "Session.myFactionId=factionId").ToList();
-        Assert.That(records, Has.Count.EqualTo(1), "records the faction");
-
-        var enclosing = records[0].Ancestors().OfType<IfStatementSyntax>().First();
-        Assert.That(Squash(enclosing.Condition), Is.EqualTo("Session.playerId==playerId"),
-            "for this player, under no other condition");
-
-        var body = Squash(method);
-        Assert.That(body.IndexOf("Multiplayer.game", StringComparison.Ordinal),
-            Is.GreaterThan(body.IndexOf("Session.myFactionId=factionId;", StringComparison.Ordinal)),
-            "looks at the game after recording it");
+        var guard = method.DescendantNodes().OfType<IfStatementSyntax>()
+            .Single(i => Squash(i.Condition) == "Multiplayer.gameisnot{RealFactionInstalled:true}game");
+        Assert.That(Squash(guard.Statement), Is.EqualTo("{Session.myFactionId=factionId;return;}"),
+            "records the faction and goes no further");
     }
 
     // During the load there is no game, or a game that a worker thread is still filling: Find.FactionManager, the maps
-    // and the faction context are the loading thread's. Only a game that has its real faction installed takes the
-    // change here, and the handler reaches the game through that guard alone.
+    // and the faction context are the loading thread's. Only a game that has its real faction installed takes the change
+    // here, and the handler reaches the game through that guard alone.
     [Test]
     public void HandleSetFaction_ChangesOnlyAGameThatHasItsRealFaction()
     {
@@ -109,15 +102,56 @@ public class LoadWindowWiringTest
             .Where(i => i.Expression.ToString().EndsWith("ChangeRealPlayerFaction", StringComparison.Ordinal)).ToList();
 
         Assert.That(changes, Has.Count.EqualTo(1));
-        Assert.That(Squash(changes[0]), Is.EqualTo("game.ChangeRealPlayerFaction(factionId)"));
-
-        var guard = changes[0].Ancestors().OfType<IfStatementSyntax>().FirstOrDefault();
-        Assert.That(guard, Is.Not.Null, "the change sits in a guard");
-        Assert.That(Squash(guard!.Condition), Is.EqualTo("Multiplayer.gameis{RealFactionInstalled:true}game"));
+        Assert.That(Squash(changes[0]), Is.EqualTo("game.ChangeRealPlayerFaction(faction)"));
 
         var body = Squash(method);
+        Assert.That(body.IndexOf("Multiplayer.gameisnot{RealFactionInstalled:true}game", StringComparison.Ordinal),
+            Is.GreaterThanOrEqualTo(0).And.LessThan(body.IndexOf("game.ChangeRealPlayerFaction", StringComparison.Ordinal)),
+            "the change comes after the guard");
         foreach (var loading in new[] { "Multiplayer.game.", "Find.", "Current.Game", "FactionContext" })
             Assert.That(body, Does.Not.Contain(loading), $"no use of {loading} in the handler");
+    }
+
+    // F4: the handler fails closed. It never throws for a player the session does not list, and a faction that is no
+    // player colony with world data (FactionMoves.InstallableOrNull gives null: no such id, an NPC faction, no world data)
+    // changes nothing: a warning, no new myFactionId, no ChangeRealPlayerFaction.
+    [Test]
+    public void HandleSetFaction_FailsClosed_ForAnUnknownPlayerAndForAFactionThatIsNoColony()
+    {
+        var method = HandleSetFaction();
+        var body = Squash(method);
+
+        Assert.That(body, Does.Contain("if(Session.GetPlayerInfo(playerId)is{}info)info.factionId=factionId;"),
+            "no member access on a player that may be missing");
+        Assert.That(body, Does.Contain("if(Session.playerId!=playerId)return;"), "another player's move records the id only");
+
+        var resolve = method.DescendantNodes().OfType<VariableDeclaratorSyntax>().Single(v => v.Identifier.Text == "faction");
+        Assert.That(Squash(resolve.Initializer!.Value), Is.EqualTo("FactionMoves.InstallableOrNull(factionId)"));
+
+        var refusal = method.DescendantNodes().OfType<IfStatementSyntax>().Single(i => Squash(i.Condition) == "faction==null");
+        Assert.That(Squash(refusal.Statement),
+            Is.EqualTo("{Log.Warning(FactionTexts.ClientMoveIgnoredLog(factionId));return;}"),
+            "one warning, then nothing changes");
+
+        // The faction is recorded and installed after the refusal only.
+        Assert.That(body.IndexOf("Session.myFactionId=factionId;game.ChangeRealPlayerFaction(faction);", StringComparison.Ordinal),
+            Is.GreaterThan(body.IndexOf("faction==null", StringComparison.Ordinal)));
+    }
+
+    // The three facts FactionMoves reads, and what the game does with a faction that is no player colony.
+    [Test]
+    public void FactionMoves_ReadsTheDefAndTheWorldData_AndTheGameIgnoresAFactionThatIsNoColony()
+    {
+        var moves = Squash(ClientSource.Root("Factions/FactionMoves.cs"));
+        Assert.That(moves, Does.Contain("FactionMoveRule.CanInstall(found,found&&faction.def?.isPlayer==true," +
+                                        "found&&Multiplayer.WorldComp.factionData.ContainsKey(faction.loadID))"));
+        Assert.That(moves, Does.Contain("FactionMoveRule.CanStartIn(found,found&&faction.def?.isPlayer==true)"));
+
+        var change = ChangeRealPlayerFactionOf("Faction");
+        var statements = change.Body!.Statements.Take(2).Select(Squash).ToList();
+        Assert.That(statements[0], Is.EqualTo("RealFactionInstalled=true;"));
+        Assert.That(statements[1], Is.EqualTo("if(newFaction==null||!newFaction.def.isPlayer)return;"),
+            "the second statement, before the faction is changed in any way");
     }
 
     private static MethodDeclarationSyntax ChangeRealPlayerFactionOf(string parameterType) =>
@@ -162,7 +196,7 @@ public class LoadWindowWiringTest
 
         // A load from the session's data, after a scene change or in place: from the faction the session recorded.
         Assert.That(Squash(ClientSource.Method("Saving/Loader.cs", "Loader", "PostLoad")), Does.Contain(
-            "Multiplayer.game.ChangeRealPlayerFaction(Find.FactionManager.GetById(Multiplayer.session.myFactionId)" +
+            "Multiplayer.game.ChangeRealPlayerFaction(FactionMoves.PlayerFactionOrNull(Multiplayer.session.myFactionId)" +
             "??Multiplayer.WorldComp.spectatorFaction);"));
 
         // A save and reload in place (a join point): the faction the client had before it.

@@ -21,6 +21,32 @@ public class LagSettingsTest
         Assert.That(LagSettings.Default.Limits, Is.EqualTo(LagLimits.Default));
     }
 
+    [TestCase("gameName = \"T\"\n", false)]
+    [TestCase("[offline]\nreassertSeconds = 300\n", false)]
+    [TestCase("[lag]\nwaitSeconds = 20\n", false)]
+    [TestCase("[offline]\nholdMaps = false\n", true)]
+    [TestCase("[offline]\nholdMaps = true\n", true)]
+    [TestCase("preset = \"coop\"\n", true)]
+    [TestCase("preset = \"dropin\"\n", true)]
+    public void HoldMapsWritten_IsTrueOnlyWhenTheKeyOrAPresetIsInTheFile(string toml, bool written)
+    {
+        var read = Read(toml);
+
+        Assert.That(read.Problem, Is.Null);
+        Assert.That(read.Tables.Lag.HoldMapsWritten, Is.EqualTo(written));
+    }
+
+    [Test]
+    public void HoldMapsWritten_ChangesNoValue()
+    {
+        var none = Read("[offline]\nreassertSeconds = 300\n").Tables.Lag;
+
+        Assert.That(none.HoldMaps, Is.False);
+        Assert.That(none.MapSpeed, Is.EqualTo(MapSpeedRule.Everyone));
+        Assert.That(none.WaitSeconds, Is.EqualTo(0));
+        Assert.That(LagSettings.Default.HoldMapsWritten, Is.False);
+    }
+
     [Test]
     public void EveryKey_IsRead()
     {
@@ -67,6 +93,74 @@ public class LagSettingsTest
         var read = Read($"gameName = \"T\"\n[{table}]\n{key} = {value}\n");
         Assert.That(read.Problem, Is.Not.Null);
         Assert.That(read.Problem!.Render(), Is.EqualTo($"settings.toml, {table}.{key}: out of range"));
+    }
+
+    [Test]
+    public void SitterMaxHours_DefaultsTo48_WithAndWithoutTheTable()
+    {
+        Assert.That(LagSettings.Default.SitterMaxHours, Is.EqualTo(48));
+        Assert.That(Read("gameName = \"T\"\n").Tables.Lag.SitterMaxHours, Is.EqualTo(48));
+        Assert.That(Read("[offline]\nholdMaps = true\n").Tables.Lag.SitterMaxHours, Is.EqualTo(48));
+        Assert.That(Read("[lag]\nwaitSeconds = 20\n").Tables.Lag.SitterMaxHours, Is.EqualTo(48));
+    }
+
+    [TestCase(0)]
+    [TestCase(1)]
+    [TestCase(12)]
+    [TestCase(336)]
+    public void SitterMaxHours_IsReadWithinZeroTo336(int hours)
+    {
+        var read = Read($"[offline]\nsitterMaxHours = {hours}\n");
+
+        Assert.That(read.Problem, Is.Null);
+        Assert.That(read.Tables.Lag.SitterMaxHours, Is.EqualTo(hours));
+    }
+
+    [TestCase(337)]
+    [TestCase(-1)]
+    [TestCase(100000)]
+    public void SitterMaxHours_OutOfRange_RecordsAProblem_AndFallsBackTo48(int hours)
+    {
+        var read = Read($"gameName = \"T\"\n[offline]\nsitterMaxHours = {hours}\n");
+
+        Assert.That(read.Problem, Is.Not.Null);
+        Assert.That(read.Problem!.Render(), Is.EqualTo("settings.toml, offline.sitterMaxHours: out of range"));
+        Assert.That(read.Tables.Lag.SitterMaxHours, Is.EqualTo(48));
+    }
+
+    [Test]
+    public void SitterMaxHours_WrongType()
+    {
+        var read = Read("[offline]\nsitterMaxHours = \"many\"\n");
+
+        Assert.That(read.Problem, Is.Not.Null);
+        Assert.That((read.Problem!.Kind, read.Problem.Key), Is.EqualTo((SettingsProblemKind.WrongType, "sitterMaxHours")));
+    }
+
+    [Test]
+    public void SitterMaxHours_TheKeyIsKnown_AndAnotherStaysUnknown()
+    {
+        Assert.That(Read("[offline]\nsitterMaxHours = 12\n").Problem, Is.Null, "a 0.1.3 file with the key reads");
+        Assert.That(Read("[offline]\nholdMaps = true\n").Problem, Is.Null, "a file without the key reads as before");
+        var unknown = Read("gameName = \"T\"\n[offline]\nsitterMaxHour = 12\n");
+        Assert.That(unknown.Problem!.Render(), Is.EqualTo("settings.toml, line 3, offline: unknown key"));
+    }
+
+    [Test]
+    public void ExampleFile_CarriesTheKey_WithItsWarning()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir != null && !File.Exists(Path.Combine(dir, "deploy", "settings.example.toml")))
+            dir = Path.GetDirectoryName(dir);
+        var text = File.ReadAllText(Path.Combine(dir!, "deploy", "settings.example.toml"));
+
+        // The default (48) is shown commented out: a line that sets it makes a 0.1.2 server refuse to start.
+        var lines = text.Replace("\r\n", "\n").Split('\n');
+        Assert.That(lines, Does.Contain("# sitterMaxHours = 48"));
+        Assert.That(lines.Where(l => l.StartsWith("sitterMaxHours")), Is.Empty);
+        Assert.That(text.Replace("\r\n", "\n").Replace("\n# ", " "),
+            Does.Contain("A 0.1.2 server refuses to start with sitterMaxHours in [offline] (it reads it as an unknown key)"));
+        Assert.That(SettingsFile.Read(text).Tables.Lag.SitterMaxHours, Is.EqualTo(48));
     }
 
     [Test]

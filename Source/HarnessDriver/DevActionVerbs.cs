@@ -14,7 +14,7 @@ namespace Multiplayer.Harness.Driver
     // Rule of Mp.cs: mod types appear only inside Mp method bodies. This file reads RimWorld and Verse types and reaches
     // the mod through Mp. The verbs of the DLC rows (A234 L7, design-dlc-pack sections 8 and 11).
 
-    /// <summary>devaction label [child ...] [at x,z | pawn id] [map id | world]: runs one vanilla debug action as this
+    /// <summary>devaction label [child ...] [at x,z | pawn id] [map id | world | ui]: runs one vanilla debug action as this
     /// PC's synced debug command (DevActionArgs has the grammar).
     ///
     /// The node is resolved on this PC first (Mp.DebugNodePathMatching): the top label loosely, each child by
@@ -27,11 +27,18 @@ namespace Multiplayer.Harness.Driver
     /// no map (world-view nomap) when the command runs there. Only an Action node runs at the world. The world
     /// selection is cleared first, so the command carries no selected world object.
     ///
+    /// Scope ui: the debug window's own click on an Action node (DebugActionNode.Enter), in whatever view this PC has,
+    /// so the mod's MpDebugAction (DebugActionNodeEnter) chooses the command's map from this PC's view through the same Enter and wrapper as a click
+    /// (DebugCommandScopePolicy). The other scopes send the command themselves and skip that choice. The PC needs a
+    /// current map (the world view over it is the case the row tests); the selections are cleared first.
+    ///
     /// Scope map (the viewed map, or map id; at x,z for a cell, else the map's center): the command goes through
     /// Mp.SendDebugTool with the map and the forced cell, tool or action alike. DebugSync.HandleCmd enters the node in
-    /// the map's command context, where Find.CurrentMap is the command's map. "Do incident" still reads the world view
-    /// (WorldRendererUtility.WorldSelected, which a map command does not change), so every role must be off the world
-    /// view (world-view off) when the command runs; the verb refuses while this PC is in it. The map must be this PC's
+    /// the map's command context, where Find.CurrentMap is the command's map. "Do incident" takes its target from the
+    /// command (DebugIncidentTargetPatch), so another role's view does not matter to it. Inside a map command the other
+    /// actions read the command's map too; only global debug commands that read Find.CurrentMap read each PC's view (the
+    /// open set in docs/harness.md, R-DBGT1), so the rows keep every role off the world view (world-view off) when such a
+    /// command runs, and the verb refuses while this PC is in it. The map must be this PC's
     /// current map, because a child list is built on the sender under its own view. The map selection is cleared first.
     /// A pawn tool (ToolMapForPawns) needs pawn id.
     ///
@@ -123,6 +130,21 @@ namespace Multiplayer.Harness.Driver
                 Find.WorldSelector.ClearSelection();
                 DevAction.WriteSent(runner, args, path, "world", "-");
                 Mp.SendDebugTree(path);
+                sent = true;
+                return;
+            }
+
+            if (args.Scope == DevActionScope.Click)
+            {
+                if (Find.CurrentMap == null)
+                    throw new InvalidOperationException("devaction ui needs a current map: the click sends a map command with it");
+                if (actionType != DevAction.ActionNode)
+                    throw new InvalidOperationException("devaction ui clicks an Action node, " + args.Label + " is a " +
+                                                        actionType);
+                Find.Selector.ClearSelection();
+                Find.WorldSelector.ClearSelection();
+                DevAction.WriteSent(runner, args, path, "ui", "-");
+                Mp.ClickDebugNode(path);
                 sent = true;
                 return;
             }
@@ -335,11 +357,58 @@ namespace Multiplayer.Harness.Driver
             var read = DlcReads.Read(args[0], args[1]);
             // quest-verdict names the parts the rule judged, on its own event line (the check text stays the verdict).
             if (args[0] == "quest-verdict")
-                runner.Events.Write("quest-parts", ("root", args[1]), ("parts", Mp.QuestPartsText(args[1])));
+                runner.Events.Write("quest-parts", DlcChecks.QuestPartsEvent(args[1], Mp.QuestPartTypeNames(args[1])));
             Checks.Write(runner, "expect-read", DlcChecks.ReadHolds(args[2], read),
                 DlcChecks.ReadText(args[0], args[1], args[2], read));
             if (DlcChecks.ReadBindName(args[2]) is { } keep)
                 runner.Bind(keep, read);
+        }
+    }
+
+    /// <summary>select-thing thingId: selects the spawned thing alone, as a click on it does (the selection a view memory remembers),
+    /// without changing the map in view or any game state. Writes a `select` event with the thing and the count now selected.</summary>
+    internal sealed class SelectThingVerb : Verb
+    {
+        private readonly PlanRunner runner;
+
+        public SelectThingVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            Drive.NeedPlaying("select-thing", args);
+            var thing = Drive.SpawnedThing("select-thing", args[0]);
+            Find.Selector.ClearSelection();
+            Find.Selector.Select(thing, playSound: false, forceDesignatorDeselect: false);
+            runner.Events.Write("select", ("thing", args[0]),
+                ("selected", Find.Selector.NumSelected.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
+    }
+
+    /// <summary>precondition key subject expected name [leg]: reads one value as expect-read does, but a failed read is no failed check:
+    /// it writes a `precondition` event (`name`, `ok`, `scope`, `text`), and the verdict ends the run inconclusive instead of fail.
+    /// Without `leg` the whole run is inconclusive; with `leg` only when no other check failed. It records the reading either way, so
+    /// the operator sees what a met precondition read.</summary>
+    internal sealed class PreconditionVerb : Verb
+    {
+        private readonly PlanRunner runner;
+
+        public PreconditionVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (!Mp.Playing())
+                throw new InvalidOperationException("precondition needs a playing client, state is " + Mp.ClientState());
+            if (DlcChecks.CheckPrecondition(args) is { } refusal)
+                throw new ArgumentException(refusal);
+            var read = DlcReads.Read(args[0], args[1]);
+            Checks.WritePrecondition(runner, args[3], DlcChecks.ReadHolds(args[2], read),
+                args.Count == 5 ? DlcChecks.LegScope : "run", DlcChecks.PreconditionText(args[3], args[0], args[1], args[2], read));
         }
     }
 
@@ -363,10 +432,115 @@ namespace Multiplayer.Harness.Driver
         }
     }
 
+    /// <summary>cancel-read signal: ends every wait-read watcher of the runner whose signal is that name, so a watcher
+    /// whose event never came stops reading the game once the window it was for is over. A watcher that has fired or
+    /// never existed is no error; the readcancel event says how many live watchers the step ended.</summary>
+    internal sealed class CancelReadVerb : Verb
+    {
+        private readonly PlanRunner runner;
+
+        public CancelReadVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (DlcChecks.CheckCancelRead(args) is { } refusal)
+                throw new ArgumentException(refusal);
+            var count = 0;
+            foreach (var watcher in runner.gameObject.GetComponents<ReadWatcher>())
+                if (watcher.Signal == args[0] && watcher.Cancel())
+                    count++;
+            foreach (var timer in runner.gameObject.GetComponents<SignalAfterWatcher>())
+                if (timer.Signal == args[0] && timer.Cancel())
+                    count++;
+            runner.Events.Write("readcancel", ("signal", args[0]), ("count", count.ToString(CultureInfo.InvariantCulture)));
+        }
+    }
+
+    /// <summary>signal-after timers signal: finishes at once. A watcher raises the signal (and binds it to the timer, as wait-read
+    /// does) once `timers` timers of play passed since the step, with no read: the bound of a wait whose read may never match.
+    /// cancel-read ends it like a wait-read watcher.</summary>
+    internal sealed class SignalAfterVerb : Verb
+    {
+        private readonly PlanRunner runner;
+
+        public SignalAfterVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (DlcChecks.CheckSignalAfter(args) is { } refusal)
+                throw new ArgumentException(refusal);
+            runner.gameObject.AddComponent<SignalAfterWatcher>().Init(runner, VerbArgs.Int("timers", args[0]), args[1]);
+        }
+    }
+
+    internal sealed class SignalAfterWatcher : MonoBehaviour
+    {
+        private PlanRunner runner;
+        private string signal;
+        private int due = -1, timers;
+        private bool over;
+
+        public string Signal => signal;
+
+        public bool Cancel()
+        {
+            if (over)
+                return false;
+            over = true;
+            Destroy(this);
+            return true;
+        }
+
+        public void Init(PlanRunner runner, int timers, string signal)
+        {
+            this.runner = runner;
+            this.timers = timers;
+            this.signal = signal;
+        }
+
+        private void Update()
+        {
+            if (over || runner == null || !Mp.Playing())
+                return;
+            var timer = Mp.Timer();
+            if (due < 0)
+                due = timer + timers;
+            if (timer < due)
+                return;
+            over = true;
+            var text = timer.ToString(CultureInfo.InvariantCulture);
+            runner.Events.Write("signalafter", ("signal", signal), ("timers", timers.ToString(CultureInfo.InvariantCulture)), ("timer", text));
+            runner.Signal(signal);
+            runner.Bind(signal, text);
+            Destroy(this);
+        }
+    }
+
     internal sealed class ReadWatcher : MonoBehaviour
     {
         private PlanRunner runner;
         private string key, subject, expected, signal;
+        private bool over;
+
+        /// <summary>The signal the watcher raises.</summary>
+        public string Signal => signal;
+
+        /// <summary>Ends the watcher at once (Destroy takes effect after the frame's Update calls); true when it was still
+        /// live.</summary>
+        public bool Cancel()
+        {
+            if (over)
+                return false;
+            over = true;
+            Destroy(this);
+            return true;
+        }
 
         public void Init(PlanRunner runner, string key, string subject, string expected, string signal)
         {
@@ -379,11 +553,12 @@ namespace Multiplayer.Harness.Driver
 
         private void Update()
         {
-            if (runner == null || !Mp.Playing())
+            if (over || runner == null || !Mp.Playing())
                 return;
             var read = DlcReads.Read(key, subject);
             if (!DlcChecks.ReadHolds(expected, read))
                 return;
+            over = true;
             var timer = Mp.Timer().ToString(CultureInfo.InvariantCulture);
             runner.Events.Write("readmatch", ("key", key), ("subject", subject), ("value", read), ("signal", signal),
                 ("timer", timer));
@@ -560,6 +735,11 @@ namespace Multiplayer.Harness.Driver
                 }
                 case "unsafe-actions":
                     return Mp.UnsafeActionsAllowed() ? "on" : "off";
+                case "refusals":
+                {
+                    var watch = ErrorWatch.Instance;
+                    return watch == null ? "none" : DevAction.Id(watch.RefusalCount(subject));
+                }
                 case "cancels":
                 {
                     var watch = ErrorWatch.Instance;
@@ -573,6 +753,26 @@ namespace Multiplayer.Harness.Driver
                             if (HasJob(pawn, subject))
                                 count++;
                     return DevAction.Id(count);
+                }
+                case "pawn-job":
+                {
+                    // One pawn's current job and queued jobs of the def: 0 for a thing no map holds, none for a thing
+                    // that is no pawn (a bad subject differs from a quiet pawn).
+                    var (pawnId, jobDef) = DlcChecks.ParseIdDef(key, subject);
+                    // The thing is found once and kept: a watcher reads this every frame, and the search walks every map.
+                    // The kept pawn is dropped when it is Destroyed, when it is not this id or when the game was reloaded.
+                    var game = Current.Game;
+                    if (jobPawnGame != game || jobPawnId != pawnId || jobPawn == null || jobPawn.Destroyed)
+                    {
+                        var found = FindAnyThing(pawnId);
+                        jobPawn = found as Pawn;
+                        jobPawnId = pawnId;
+                        jobPawnGame = game;
+                        if (jobPawn == null)
+                            return found == null ? "0" : "none";
+                    }
+
+                    return DevAction.Id(JobCount(jobPawn, jobDef));
                 }
                 case "queue":
                 {
@@ -685,6 +885,34 @@ namespace Multiplayer.Harness.Driver
                     return Mp.TradeSessionCount();
                 case "traders":
                     return Mp.TraderCount(Int(subject));
+                case "map-condition":
+                {
+                    // 1 when the game condition of the def is active on the map's own manager, 0 when it is not, none
+                    // without the map or the def. R-DBGT3 reads where a debug "Add Game Condition" landed.
+                    var (mapId, defName) = DlcChecks.ParseIdDef(key, subject);
+                    var def = DefDatabase<GameConditionDef>.GetNamedSilentFail(defName);
+                    Map map = null;
+                    foreach (var m in Find.Maps)
+                        if (m.uniqueID == mapId)
+                            map = m;
+                    if (def == null || map == null)
+                        return "none";
+                    return Bool01(map.gameConditionManager.ConditionIsActive(def));
+                }
+                case "once-fired":
+                    return Mp.OnceFiredText(subject);
+                case "home-age":
+                    return Mp.HomeAgeText(subject);
+                case "free-colonists":
+                    return Mp.FreeColonistsText(subject);
+                case "home-extreme":
+                    return Mp.HomeExtremeText(subject);
+                case "empire-hostile":
+                    return Mp.EmpireHostileText(subject);
+                case "empire-favor":
+                    return Mp.EmpireFavorText();
+                case "title-holders":
+                    return Mp.TitleHoldersText(subject);
                 case "quest-owner":
                     return Mp.QuestOwnerText(subject);
                 case "quest-handed":
@@ -695,6 +923,16 @@ namespace Multiplayer.Harness.Driver
                     return Mp.QuestStateText(subject);
                 case "quest-verdict":
                     return Mp.QuestVerdictText(subject);
+                case "quest-cooldown":
+                    return Mp.QuestCooldownText(subject);
+                case "quest-weight":
+                    return Mp.QuestWeightText(subject);
+                case "epic-open":
+                    return Mp.EpicOpenText(subject);
+                case "epic-gate-last":
+                    return Mp.EpicGateLastText(subject);
+                case "colony-stamp":
+                    return Mp.ColonyStampText(subject);
                 case "claims":
                     return Mp.ClaimsText();
                 case "claim-reason":
@@ -703,6 +941,164 @@ namespace Multiplayer.Harness.Driver
                 case "letter-note":
                 case "letter-from":
                     return Mp.GiftLetterText(Int(subject), key);
+                case "viewers":
+                    // The players this PC counts as looking at the map (what the PlayerCount command moves), none without the map.
+                    return Mp.ViewerCount(Int(subject));
+                case "current-map":
+                    // The map the reloaded game points at (and whether the planet is shown), before any view step.
+                    return Mp.CurrentMapText();
+                case "own-faction":
+                    // The faction id this PC's player holds as the server last set it (the session's), -1 outside a session.
+                    return Mp.MyFactionId().ToString(System.Globalization.CultureInfo.InvariantCulture);
+                // v0.1.3 rows A, held caravans (A5): pure reads, HeldReads.cs
+                case "held-active":
+                    return Mp.HeldActive();
+                case "held-objects":
+                    return Mp.HeldObjects();
+                case "held-maps":
+                    return Mp.HeldMapsText();
+                case "caravan-pos":
+                    return Mp.CaravanPos(Int(subject));
+                case "caravan-food":
+                    return Mp.CaravanFood(Int(subject));
+                case "caravan-health":
+                    return Mp.CaravanHealth(Int(subject));
+                case "caravan-rot":
+                    return Mp.CaravanRot(Int(subject));
+                case "pods-progress":
+                    return Mp.PodsProgress();
+                case "pods-state":
+                    return Mp.PodsState();
+                case "caravan-path":
+                    return Mp.CaravanPath(Int(subject));
+                case "caravan-rest":
+                    return Mp.CaravanRest(Int(subject));
+                case "caravan-rotting":
+                    return Mp.CaravanRotting(Int(subject));
+                case "colonists":
+                    return Mp.ColonistCount(Int(subject));
+                case "storyteller-def":
+                    return Mp.StorytellerDefText(subject);
+                case "difficulty-def":
+                    return Mp.DifficultyDefText(subject);
+                case "dial":
+                    return Mp.DialText(subject);
+                case "dial-line":
+                    return Mp.DialLineText(subject, hash: false);
+                case "dial-hash":
+                    return Mp.DialLineText(subject, hash: true);
+                case "comps":
+                    return Mp.CompsText(subject);
+                case "cooldown-left":
+                    return Mp.CooldownLeftText(subject);
+                case "last-change":
+                    return Mp.LastChangeText(subject);
+                case "difficulty-mode":
+                    return Mp.DifficultyModeText();
+                case "same-difficulty":
+                    return Mp.SameDifficultyText(subject);
+                case "difficulty-aliases":
+                    return Mp.DifficultyAliasesText();
+                case "colonies":
+                    return Mp.ColoniesText();
+                case "threat-ratio":
+                    return Mp.ThreatRatioText(subject);
+                case "dont-sync":
+                    return Mp.DontSyncText();
+                case "threat-points":
+                    return Mp.ThreatPointsText(subject, probe: false);
+                case "threat-probe":
+                    return Mp.ThreatPointsText(subject, probe: true);
+                // v0.1.3 quests for the owning colony (R-QCTX1): the recorder's notes, QuestContextVerbs.cs
+                case "quest-gen-faction":
+                    return Mp.QuestGenFactionText(subject);
+                case "quest-gen-mode":
+                    return Mp.QuestGenModeText(subject);
+                case "quest-gen-spectator":
+                    return Mp.QuestGenSpectatorText();
+                case "quest-gen-story":
+                    return Mp.QuestGenStoryText();
+                case "quest-gen-story-spectator":
+                    return Mp.QuestGenStorySpectatorText();
+                // v0.1.3 colony sitter rows (SitterVerbs.cs): pure reads
+                case "sitters":
+                    return Mp.SittersText();
+                case "sitting":
+                    return Mp.SittingText();
+                case "pawn-alive":
+                    return Mp.PawnAliveText(Int(subject));
+                case "sitter-guards":
+                    return Mp.SitterGuardsText();
+                case "sitter-refusals":
+                {
+                    var watch = ErrorWatch.Instance;
+                    return watch == null ? "none" : DevAction.Id(watch.SitterRefusalCount(subject));
+                }
+                case "map-size":
+                {
+                    foreach (var m in Find.Maps)
+                        if (m.uniqueID == Int(subject))
+                            return m.Size.x.ToString(System.Globalization.CultureInfo.InvariantCulture) + "x" +
+                                   m.Size.z.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    return "none";
+                }
+                case "log-warnings":
+                {
+                    var watch = ErrorWatch.Instance;
+                    return watch == null ? "none" : DevAction.Id(watch.LogWarningCount(subject));
+                }
+                case "sitter-messages":
+                    return Mp.SitterMessagesText();
+                case "chat-lines":
+                    return Mp.ChatLinesText(subject);
+                case "patch":
+                    return Mp.PatchText(subject);
+                case "ritual-gaps":
+                    return Mp.RitualGapsText(subject, count: false);
+                case "ritual-gap-count":
+                    return Mp.RitualGapsText(subject, count: true);
+                case "colony-ticks":
+                    return Mp.ColonyTicksText(subject);
+                case "repair-phase":
+                    return Mp.RepairPhaseText(Int(subject));
+                case "ritual-age":
+                    return Mp.RitualAgeText(subject, corpse: false);
+                case "ritual-corpse-age":
+                    return Mp.RitualAgeText(subject, corpse: true);
+                case "clock-gap":
+                    return Mp.ClockGapText(Int(subject));
+                case "ritual-corpse-skew":
+                    return RitualRows.SkewText(Mp.RitualAgeText(subject, corpse: true));
+                case "scanner-signal":
+                    return Mp.ScannerSignalText(Int(subject));
+                case "orbit-launch":
+                    return Mp.OrbitLaunchText(Int(subject));
+                case "orbit-possible":
+                    return OrbitRows.PossibleText(Mp.OrbitLaunchText(Int(subject)));
+                case "launch-state":
+                    return Mp.LaunchStateText(Int(subject));
+                case "colony-pawns":
+                    return Mp.ColonyPawnsText(subject);
+                case "creation-refused":
+                    return Mp.CreationRefusedText(subject);
+                case "pocket-speed":
+                    return Mp.PocketSpeedText();
+                case "pocket-clock":
+                    return Mp.PocketClockText();
+                case "pocket-count":
+                    return Mp.PocketCountText();
+                case "next-map-id":
+                    return Mp.NextMapIdText();
+                case "portal-gap":
+                    return Mp.PortalGapText(Int(subject));
+                case "portal-move":
+                    return Mp.PortalMoveText();
+                case "portal-raw":
+                    return Mp.PortalRawText();
+                case "vat-state":
+                    return Mp.VatStateText(Int(subject));
+                case "vat-occupied":
+                    return Mp.VatOccupiedText(Int(subject));
                 default:
                     return "unknown key " + key;
             }
@@ -803,6 +1199,22 @@ namespace Multiplayer.Harness.Driver
             return false;
         }
 
+        /// <summary>How many of the pawn's current job and queued jobs are of the job def.</summary>
+        private static Pawn jobPawn;
+        private static int jobPawnId;
+        private static Game jobPawnGame;
+
+        private static int JobCount(Pawn pawn, string jobDef)
+        {
+            if (pawn.jobs == null)
+                return 0;
+            var count = pawn.CurJobDef?.defName == jobDef ? 1 : 0;
+            foreach (var queued in pawn.jobs.jobQueue)
+                if (queued.job?.def?.defName == jobDef)
+                    count++;
+            return count;
+        }
+
         private static Faction FactionById(int id)
         {
             foreach (var faction in Find.FactionManager.AllFactions)
@@ -880,6 +1292,12 @@ namespace Multiplayer.Harness.Driver
                 if (thing.Spawned)
                     ids.Add(thing.thingIDNumber);
             var picked = DlcChecks.PickThing(ids, args.Count < 4 || args[3] == "newest");
+            if (picked == null && args.Count == 5)
+            {
+                runner.Events.Write("bindmiss", ("name", args[0]), ("def", args[1]), ("map", args[2]));
+                runner.Bind(args[0], DlcChecks.MissId);
+                return;
+            }
             if (picked == null)
                 throw new InvalidOperationException("bind-thing: no spawned " + args[1] + " on map " + args[2]);
             runner.Bind(args[0], DevAction.Id(picked.Value));
@@ -1055,6 +1473,7 @@ namespace Multiplayer.Harness.Driver
                         continue;
                     cells.Add(c);
                 }
+            Mp.RequireInterface("fishing zone designation");
             designator.DesignateMultiCell(cells);
             runner.Events.Write("fishzonesent", ("map", args[0]), ("cells", DevAction.Id(cells.Count)),
                 ("first", DevAction.CellText(first)));
@@ -1124,7 +1543,7 @@ namespace Multiplayer.Harness.Driver
                 Destroy(this);
                 return;
             }
-            if (!Mp.Playing() || Mp.TickingOrExecuting())
+            if (!Mp.Playing() || Mp.TickingOrExecuting() || !Mp.CanAct())
                 return;
             _ = zone.PausedDueToResourceCount;
             zone.RecheckPausedDueToResourceCount();

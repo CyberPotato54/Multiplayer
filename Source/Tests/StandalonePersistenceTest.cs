@@ -185,7 +185,9 @@ public class StandalonePersistenceTest
 
     private void WriteSaved(byte[] worldCmds, int tick)
     {
-        new StandalonePersistence(tempDir).EnsureDirectories();
+        var persistence = new StandalonePersistence(tempDir);
+        persistence.EnsureDirectories();
+        persistence.WriteBuildRecord(); // a log of this build, unless a test says otherwise
         File.WriteAllBytes(Saved("world.dat"), [1]);
         File.WriteAllBytes(Saved("world_cmds.dat"), worldCmds);
         File.WriteAllBytes(Saved("state.bin"), BitConverter.GetBytes(tick));
@@ -1261,5 +1263,440 @@ public class StandalonePersistenceTest
         Assert.That(Ticks(reloaded.worldData.mapCmds[ScheduledCommand.Global]), Is.EqualTo(new[] { 100, 300 }));
         Assert.That(Ticks(reloaded.worldData.mapCmds[3]), Is.EqualTo(new[] { 50, 150, 310 }));
         Assert.That(reloaded.gameTimer, Is.EqualTo(320));
+    }
+
+    // The viewer counts are in no save and no player is connected when a server starts, but the stored PlayerCount
+    // commands are history that every client replays (they set VTR): they stay, and a view the log leaves open is closed
+    // at the loaded tick.
+    private static ScheduledCommand StoredCmd(CommandType type, int tick, byte[] data) =>
+        new(type, tick, 0, ScheduledCommand.Global, 1, data);
+
+    [Test]
+    public void LoadInto_KeepsStoredCommandsBeforeTheLoadedTick_AndClosesOpenViews()
+    {
+        var stored = new List<ScheduledCommand>
+        {
+            StoredCmd(CommandType.PlayerCount, 100, ByteWriter.GetBytes(-1, 0)),
+            StoredCmd(CommandType.Sync, 150, [1]),
+            StoredCmd(CommandType.PlayerCount, 200, ByteWriter.GetBytes(0, 1)),
+        };
+        WriteSaved(ScheduledCommand.SerializeCmds(stored), 300);
+
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+
+        var log = server.worldData.mapCmds[ScheduledCommand.Global];
+        Assert.That(log, Has.Count.EqualTo(4));
+        for (var i = 0; i < 3; i++)
+            Assert.That(log[i], Is.EqualTo(ScheduledCommand.Serialize(stored[i])), $"stored command {i}");
+        var closing = ScheduledCommand.Deserialize(new ByteReader(log[3]));
+        Assert.That(closing.type, Is.EqualTo(CommandType.PlayerCount));
+        Assert.That(closing.ticks, Is.EqualTo(300));
+        Assert.That(closing.mapId, Is.EqualTo(ScheduledCommand.Global));
+        Assert.That(closing.factionId, Is.EqualTo(ScheduledCommand.NoFaction));
+        Assert.That(closing.data, Is.EqualTo(ByteWriter.GetBytes(1, -1)));
+        Assert.That(logs, Has.Some.Contain("Closed 1 open views at the loaded tick"));
+        Assert.That(logs, Has.None.Contain("Dropped"));
+
+        // The closing command is a stored command like the others: the next save writes it.
+        server.persistence.WriteJoinPoint(server.worldData, 300);
+        var reloaded = TestServers.Standalone(tempDir);
+        reloaded.persistence!.LoadInto(reloaded);
+        Assert.That(reloaded.worldData.mapCmds[ScheduledCommand.Global], Is.EqualTo(log));
+    }
+
+    [Test]
+    public void LoadInto_OfABalancedLog_KeepsEverythingAndAddsNothing()
+    {
+        WriteSaved(ScheduledCommand.SerializeCmds(new List<ScheduledCommand>
+        {
+            StoredCmd(CommandType.PlayerCount, 100, ByteWriter.GetBytes(-1, 0)),
+            StoredCmd(CommandType.PlayerCount, 200, ByteWriter.GetBytes(0, -1)),
+        }), 300);
+
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+
+        Assert.That(server.worldData.mapCmds[ScheduledCommand.Global], Has.Count.EqualTo(2));
+        Assert.That(logs, Has.None.Contain("open views"));
+    }
+
+    // A torn or damaged log is cut to before its last kept command (CutToConsistentPrefix), which can remove the leave commands
+    // that balanced it. The load then resumes at the cut tick, and the views the cut left open are closed there.
+    [Test]
+    public void LoadInto_AfterATornCutThatRemovedTheLeaves_ClosesTheOpenViewsAtTheResumeTick()
+    {
+        // enter @100, sync @150, leave @200, sync @250; the file ends inside the last command, so the cut is before tick 200 and the load resumes at
+        // the last command that is left, tick 150.
+        WriteSaved(ScheduledCommand.SerializeCmds(new List<ScheduledCommand>
+        {
+            StoredCmd(CommandType.PlayerCount, 100, ByteWriter.GetBytes(-1, 0)),
+            StoredCmd(CommandType.Sync, 150, [1]),
+            StoredCmd(CommandType.PlayerCount, 200, ByteWriter.GetBytes(0, -1)),
+            StoredCmd(CommandType.Sync, 250, [1]),
+        })[..^3], 400);
+
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+
+        Assert.That(server.gameTimer, Is.EqualTo(150));
+        var log = server.worldData.mapCmds[ScheduledCommand.Global].Select(b => ScheduledCommand.Deserialize(new ByteReader(b))).ToList();
+        Assert.That(log.Select(c => (c.type, c.ticks)), Is.EqualTo(new[]
+        {
+            (CommandType.PlayerCount, 100), (CommandType.Sync, 150), (CommandType.PlayerCount, 150),
+        }), "the stored leave is gone with the cut, the close comes at the resume tick");
+        Assert.That(log[2].data, Is.EqualTo(ByteWriter.GetBytes(0, -1)));
+        Assert.That(log[2].playerId, Is.EqualTo(ScheduledCommand.NoPlayer));
+        Assert.That(logs, Has.Some.Contain("Closed 1 open views at the loaded tick"));
+    }
+
+    [Test]
+    public void LoadInto_AfterACleanStop_WithTheLeavesInTheLog_ClosesNothing()
+    {
+        WriteSaved(ScheduledCommand.SerializeCmds(new List<ScheduledCommand>
+        {
+            StoredCmd(CommandType.PlayerCount, 100, ByteWriter.GetBytes(-1, 0)),
+            StoredCmd(CommandType.Sync, 150, [1]),
+            StoredCmd(CommandType.PlayerCount, 200, ByteWriter.GetBytes(0, -1)),
+            StoredCmd(CommandType.Sync, 250, [1]),
+        }), 400);
+
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+
+        Assert.That(server.worldData.mapCmds[ScheduledCommand.Global], Has.Count.EqualTo(4));
+        Assert.That(logs, Has.None.Contain("open views"));
+    }
+
+    // The law the restart must keep: a client that replays the log after a restart gets the commands that were played.
+    [Test]
+    public void LoadInto_ReturnsEveryStoredCommandBeforeTheLoadedTickByteIdentical()
+    {
+        var stored = new List<ScheduledCommand>();
+        for (var t = 10; t <= 290; t += 20)
+            stored.Add(StoredCmd(t % 40 == 10 ? CommandType.PlayerCount : CommandType.Sync, t,
+                t % 40 == 10 ? ByteWriter.GetBytes(-1, t % 3 == 0 ? -2 : t % 2) : [(byte)t]));
+        WriteSaved(ScheduledCommand.SerializeCmds(stored), 300);
+
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+
+        var log = server.worldData.mapCmds[ScheduledCommand.Global];
+        var before = log.Where(b => ScheduledCommand.Deserialize(new ByteReader(b)).ticks < 300).ToList();
+        Assert.That(before, Is.EqualTo(stored.Select(ScheduledCommand.Serialize).ToList()));
+        foreach (var extra in log.Skip(stored.Count))
+        {
+            var cmd = ScheduledCommand.Deserialize(new ByteReader(extra));
+            Assert.That((cmd.type, cmd.ticks), Is.EqualTo((CommandType.PlayerCount, 300)));
+        }
+    }
+
+    // ---- The build record next to the command log (U1): a log is replayed only by the build that wrote it ----
+
+    private static string Record(int protocol, string build) => $"protocol={protocol}\nbuild={build}\n";
+
+    private static string ThisBuild => Record(MpVersion.Protocol, MpVersion.Version);
+
+    private static ScheduledCommand Stored(CommandType type, int tick, int mapId, byte[]? data = null) =>
+        new(type, tick, 0, mapId, 1, data ?? [(byte)tick]);
+
+    // A stored log of every kind of command, on the world and on map 3, as one build wrote it.
+    private void WriteMixedLog(string? record)
+    {
+        WriteSaved(ScheduledCommand.SerializeCmds(
+        [
+            Stored(CommandType.CreateJoinPoint, 100, ScheduledCommand.Global, []),
+            Stored(CommandType.PlayerCount, 100, ScheduledCommand.Global, ByteWriter.GetBytes(-1, 3)),
+            Stored(CommandType.InitPlayerData, 100, ScheduledCommand.Global, ByteWriter.GetBytes(1, true)),
+            Stored(CommandType.UnsafeActions, 100, ScheduledCommand.Global, [1]),
+            Stored(CommandType.Sync, 110, ScheduledCommand.Global),
+            Stored(CommandType.DebugTools, 120, ScheduledCommand.Global),
+            Stored(CommandType.GlobalTimeSpeed, 130, ScheduledCommand.Global),
+            Stored(CommandType.TimeSpeedVote, 140, ScheduledCommand.Global),
+            Stored(CommandType.PauseAll, 150, ScheduledCommand.Global, []),
+            Stored(CommandType.Sitters, 160, ScheduledCommand.Global, ByteWriter.GetBytes(0)),
+        ]), 200);
+        WriteMap(3, ScheduledCommand.SerializeCmds(
+        [
+            Stored(CommandType.Designator, 110, 3),
+            Stored(CommandType.PlayerCount, 120, 3, ByteWriter.GetBytes(-1, 3)),
+            Stored(CommandType.Sync, 130, 3),
+            Stored(CommandType.MapTimeSpeed, 140, 3),
+        ]));
+        if (record == null) File.Delete(Saved("build.txt"));
+        else File.WriteAllText(Saved("build.txt"), record);
+    }
+
+    private static List<CommandType> Types(List<byte[]> log) =>
+        log.Select(b => ScheduledCommand.Deserialize(new ByteReader(b)).type).ToList();
+
+    private static readonly CommandType[] ServerKinds =
+    [
+        CommandType.CreateJoinPoint, CommandType.PlayerCount, CommandType.InitPlayerData, CommandType.UnsafeActions,
+        CommandType.PauseAll, CommandType.Sitters,
+    ];
+
+    [Test]
+    public void LoadInto_LogOfAnotherBuild_SetsAsideTheClientCommandsAndKeepsTheServerOnes()
+    {
+        WriteMixedLog(Record(MpVersion.Protocol, "0.1.2+other"));
+        var worldBefore = File.ReadAllBytes(Saved("world_cmds.dat"));
+        var mapBefore = File.ReadAllBytes(Saved("maps/3_cmds.dat"));
+
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+
+        var world = Types(server.worldData.mapCmds[ScheduledCommand.Global]);
+        Assert.That(world.Where(t => !ServerKinds.Contains(t)), Is.Empty);
+        Assert.That(world.Take(6), Is.EqualTo(new[]
+        {
+            CommandType.CreateJoinPoint, CommandType.PlayerCount, CommandType.InitPlayerData, CommandType.UnsafeActions,
+            CommandType.PauseAll, CommandType.Sitters,
+        }));
+        Assert.That(Types(server.worldData.mapCmds[3]), Is.EqualTo(new[] { CommandType.PlayerCount }));
+
+        // One plain line, and the originals next to the world.
+        var lines = logs.Where(l => l.Contains("another build")).ToList();
+        Assert.That(lines, Has.Count.EqualTo(1));
+        Assert.That(lines[0], Does.Contain("0.1.2+other").And.Contain(MpVersion.Version));
+        var worldAside = Directory.GetFiles(Saved(""), "world_cmds.dat.*.otherbuild");
+        var mapAside = Directory.GetFiles(Saved("maps"), "3_cmds.dat.*.otherbuild");
+        Assert.That(worldAside, Has.Length.EqualTo(1));
+        Assert.That(mapAside, Has.Length.EqualTo(1));
+        Assert.That(File.ReadAllBytes(worldAside[0]), Is.EqualTo(worldBefore));
+        Assert.That(File.ReadAllBytes(mapAside[0]), Is.EqualTo(mapBefore));
+
+        // The files on disk hold the kept log and the record is this build's: the next start is quiet.
+        Assert.That(File.ReadAllText(Saved("build.txt")), Is.EqualTo(ThisBuild));
+        logs.Clear();
+        var again = TestServers.Standalone(tempDir);
+        again.persistence!.LoadInto(again);
+        Assert.That(logs.Any(l => l.Contains("another build")), Is.False);
+        Assert.That(Types(again.worldData.mapCmds[ScheduledCommand.Global]).Take(world.Count), Is.EqualTo(world));
+        Assert.That(Types(again.worldData.mapCmds[3]), Is.EqualTo(new[] { CommandType.PlayerCount }));
+    }
+
+    [Test]
+    public void LoadInto_LogOfAnotherProtocol_IsAnotherBuildToo()
+    {
+        WriteMixedLog(Record(MpVersion.Protocol - 1, MpVersion.Version));
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+        Assert.That(Types(server.worldData.mapCmds[3]), Is.EqualTo(new[] { CommandType.PlayerCount }));
+    }
+
+    [Test]
+    public void LoadInto_LogOfTheSameBuild_ReplaysUnchanged()
+    {
+        WriteMixedLog(ThisBuild);
+        var worldBefore = File.ReadAllBytes(Saved("world_cmds.dat"));
+
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+
+        Assert.That(server.worldData.mapCmds[3], Has.Count.EqualTo(4));
+        Assert.That(Types(server.worldData.mapCmds[ScheduledCommand.Global]).Take(10), Has.Member(CommandType.Sync));
+        Assert.That(File.ReadAllBytes(Saved("world_cmds.dat")), Is.EqualTo(worldBefore));
+        Assert.That(logs.Any(l => l.Contains("another build")), Is.False);
+        Assert.That(Directory.GetFiles(Saved(""), "*.otherbuild", SearchOption.AllDirectories), Is.Empty);
+    }
+
+    [Test]
+    public void LoadInto_LogWithoutARecord_TheShapeOf012_IsTreatedAsAnotherBuild()
+    {
+        WriteMixedLog(null);
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+
+        Assert.That(Types(server.worldData.mapCmds[3]), Is.EqualTo(new[] { CommandType.PlayerCount }));
+        Assert.That(Types(server.worldData.mapCmds[ScheduledCommand.Global]).Where(t => !ServerKinds.Contains(t)), Is.Empty);
+        Assert.That(logs.Count(l => l.Contains("another build")), Is.EqualTo(1));
+        Assert.That(File.ReadAllText(Saved("build.txt")), Is.EqualTo(ThisBuild));
+    }
+
+    [Test]
+    public void LoadInto_LogOfAnotherBuildWithOnlyServerCommands_SaysNothingAndKeepsEveryFile()
+    {
+        WriteSaved(ScheduledCommand.SerializeCmds([Stored(CommandType.PlayerCount, 100, ScheduledCommand.Global, ByteWriter.GetBytes(-1, 3))]), 200);
+        File.Delete(Saved("build.txt")); // the log of 0.1.2
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+        Assert.That(logs.Any(l => l.Contains("another build")), Is.False);
+        Assert.That(Directory.GetFiles(Saved(""), "*.otherbuild", SearchOption.AllDirectories), Is.Empty);
+        // Nothing was lost, so nothing is rewritten; the record comes with the next save of the command files.
+        Assert.That(Types(server.worldData.mapCmds[ScheduledCommand.Global]).First(), Is.EqualTo(CommandType.PlayerCount));
+        server.persistence.WriteCommandLog(server.worldData, 300);
+        Assert.That(File.ReadAllText(Saved("build.txt")), Is.EqualTo(ThisBuild));
+    }
+
+    [Test]
+    public void BuildRecord_SurvivesSaveAndLoad_ForJoinPointCommandLogAndSeed()
+    {
+        var server = TestServers.Standalone(tempDir);
+        server.worldData.savedGame = [1];
+        server.worldData.mapCmds[ScheduledCommand.Global] = [ScheduledCommand.Serialize(Stored(CommandType.Sync, 10, ScheduledCommand.Global))];
+        server.persistence!.WriteJoinPoint(server.worldData, 10);
+        Assert.That(File.ReadAllText(Saved("build.txt")), Is.EqualTo(ThisBuild));
+
+        File.WriteAllText(Saved("build.txt"), Record(1, "x"));
+        server.persistence.WriteCommandLog(server.worldData, 20);
+        Assert.That(File.ReadAllText(Saved("build.txt")), Is.EqualTo(ThisBuild));
+
+        var reloaded = TestServers.Standalone(tempDir);
+        reloaded.persistence!.LoadInto(reloaded);
+        Assert.That(Types(reloaded.worldData.mapCmds[ScheduledCommand.Global]), Is.EqualTo(new[] { CommandType.Sync }));
+        Assert.That(logs.Any(l => l.Contains("another build")), Is.False);
+
+        var seedDir = Path.Combine(tempDir, "seeded");
+        Directory.CreateDirectory(seedDir);
+        var zip = ZipWith(z =>
+        {
+            AddEntry(z, "world/000_save", [1, 2]);
+            AddEntry(z, "world/000_cmds", ScheduledCommand.SerializeCmds([Stored(CommandType.Sync, 150, ScheduledCommand.Global)]));
+        });
+        new StandalonePersistence(seedDir).SeedFromSaveZip(zip);
+        Assert.That(File.ReadAllText(Path.Combine(seedDir, "Saved", "build.txt")), Is.EqualTo(ThisBuild));
+    }
+
+    [Test]
+    public void LoadInto_AfterARestoreOfA012ShapedGeneration_SetsThePlayerCommandsAside()
+    {
+        // The server runs this build: Saved/ holds its record. A restore of a generation 0.1.2 stored (no build.txt)
+        // makes Saved/ equal to the generation, which deletes the record.
+        WriteMixedLog(ThisBuild);
+        var server = TestServers.Standalone(tempDir);
+        var cmds = ScheduledCommand.SerializeCmds([Stored(CommandType.Sync, 110, ScheduledCommand.Global), Stored(CommandType.PlayerCount, 120, ScheduledCommand.Global, ByteWriter.GetBytes(-1, 3))]);
+        GenerationSet.Entry E(string path, byte[] data) => new(path, data, HistoryText.Sha256Hex(data));
+        new StandaloneHistory(server, tempDir).WriteRestoredFiles(
+            [E("world.dat", [1]), E("session.dat", []), E("world_cmds.dat", cmds), E("state.bin", BitConverter.GetBytes(200))]);
+        Assert.That(File.Exists(Saved("build.txt")), Is.False);
+
+        var loaded = TestServers.Standalone(tempDir);
+        loaded.persistence!.LoadInto(loaded);
+
+        Assert.That(Types(loaded.worldData.mapCmds[ScheduledCommand.Global]).Take(1), Is.EqualTo(new[] { CommandType.PlayerCount }));
+        Assert.That(Types(loaded.worldData.mapCmds[ScheduledCommand.Global]), Has.None.EqualTo(CommandType.Sync));
+        Assert.That(logs.Count(l => l.Contains("another build") && l.Contains("no build record")), Is.EqualTo(1));
+        Assert.That(logs.Single(l => l.Contains("another build")), Does.Contain("without the players' orders"));
+    }
+
+    [Test]
+    public void LoadInto_UnsavedMapWhoseCommandsAreAllSetAside_LeavesNoFileAndNoLog()
+    {
+        WriteMixedLog(Record(MpVersion.Protocol, "0.1.2+other"));
+        // Map 9 has no save; its log holds player commands only. Map 3 has a save and keeps its PlayerCount.
+        File.WriteAllBytes(Saved("maps/9_cmds.dat"), ScheduledCommand.SerializeCmds([Stored(CommandType.Designator, 130, 9)]));
+
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+
+        Assert.That(server.worldData.mapCmds.ContainsKey(9), Is.False);
+        Assert.That(File.Exists(Saved("maps/9_cmds.dat")), Is.False);
+        Assert.That(Directory.GetFiles(Saved("maps"), "9_cmds.dat.*.otherbuild"), Has.Length.EqualTo(1));
+        Assert.That(server.worldData.mapCmds.ContainsKey(3), Is.True);
+        Assert.That(File.Exists(Saved("maps/3_cmds.dat")), Is.True);
+    }
+
+    // ---- A1: what the server remembers of the span the set-aside commands made ----
+
+    [Test]
+    public void LoadInto_SetAside_ReportsTheEarliestTickAndKeepsItUntilCleared()
+    {
+        WriteMixedLog(Record(MpVersion.Protocol, "0.1.2+other")); // Sync at 110 (world), Designator at 110 (map 3)
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+        Assert.That(server.persistence.SetAsideFromTick, Is.EqualTo(110));
+
+        // A crash before the modules loaded their tables: the next start finds the log already clean (the record is this
+        // build's), and still reports the tick until the tables are cut and it is cleared.
+        var again = TestServers.Standalone(tempDir);
+        again.persistence!.LoadInto(again);
+        Assert.That(again.persistence.SetAsideFromTick, Is.EqualTo(110));
+        Assert.That(logs.Count(l => l.Contains("another build")), Is.EqualTo(1));
+
+        again.persistence.ClearSetAsideTick();
+        Assert.That(again.persistence.SetAsideFromTick, Is.Null);
+        var last = TestServers.Standalone(tempDir);
+        last.persistence!.LoadInto(last);
+        Assert.That(last.persistence.SetAsideFromTick, Is.Null);
+    }
+
+    [Test]
+    public void LoadInto_LogOfTheSameBuild_ReportsNoSetAsideTick()
+    {
+        WriteMixedLog(ThisBuild);
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+        Assert.That(server.persistence.SetAsideFromTick, Is.Null);
+    }
+
+    // ---- A3: the time commands the server itself issues (the pause on the last leave, the hold pauses) survive ----
+
+    [Test]
+    public void LoadInto_LogOfAnotherBuild_KeepsTheServerIssuedTimeCommands_AndSetsAsideThePlayersOwn()
+    {
+        ScheduledCommand Server(CommandType type, int tick, int mapId, byte[] data) =>
+            new(type, tick, ScheduledCommand.NoFaction, mapId, ScheduledCommand.NoPlayer, data);
+        WriteSaved(ScheduledCommand.SerializeCmds(
+        [
+            Server(CommandType.TimeSpeedVote, 110, ScheduledCommand.Global, ByteWriter.GetBytes((byte)TimeVote.ResetGlobal, -1)),
+            Stored(CommandType.TimeSpeedVote, 120, ScheduledCommand.Global, ByteWriter.GetBytes((byte)TimeVote.Fast, -1)),
+            Server(CommandType.GlobalTimeSpeed, 130, ScheduledCommand.Global, [0]),
+            Stored(CommandType.GlobalTimeSpeed, 140, ScheduledCommand.Global, [2]),
+        ]), 200);
+        WriteMap(3, ScheduledCommand.SerializeCmds(
+        [
+            Server(CommandType.MapTimeSpeed, 115, 3, [0]),
+            Stored(CommandType.MapTimeSpeed, 125, 3, [2]),
+        ]));
+        File.Delete(Saved("build.txt"));
+
+        var server = TestServers.Standalone(tempDir);
+        server.persistence!.LoadInto(server);
+
+        var world = server.worldData.mapCmds[ScheduledCommand.Global].Select(b => ScheduledCommand.Deserialize(new ByteReader(b))).ToList();
+        Assert.That(world.Where(c => c.type != CommandType.PlayerCount).Select(c => (c.type, c.ticks)),
+            Is.EqualTo(new[] { (CommandType.TimeSpeedVote, 110), (CommandType.GlobalTimeSpeed, 130) }));
+        var map = server.worldData.mapCmds[3].Select(b => ScheduledCommand.Deserialize(new ByteReader(b))).ToList();
+        Assert.That(map.Select(c => (c.type, c.ticks)), Is.EqualTo(new[] { (CommandType.MapTimeSpeed, 115) }));
+        // Only the commands of players start the cut of the tables: the server's own time commands change no table.
+        Assert.That(server.persistence.SetAsideFromTick, Is.EqualTo(120));
+    }
+
+    // ---- The order of the writes: the record is the last thing a save writes and the last thing a set-aside writes ----
+
+    [Test]
+    public void WriteCommandLog_WhenAFileFails_LeavesTheOldRecord()
+    {
+        // M3: files first, record last. A save that stops after some files must not name this build for files of another.
+        var server = TestServers.Standalone(tempDir);
+        server.worldData.savedGame = [1];
+        server.persistence!.WriteJoinPoint(server.worldData, 10);
+        File.WriteAllText(Saved("build.txt"), Record(1, "0.1.2+other"));
+        server.worldData.mapCmds[3] = [ScheduledCommand.Serialize(Stored(CommandType.Designator, 20, 3))];
+        Directory.CreateDirectory(Saved("maps/3_cmds.dat.tmp")); // the map's file cannot be written
+
+        Assert.Catch(() => server.persistence.WriteCommandLog(server.worldData, 20));
+
+        Assert.That(File.ReadAllText(Saved("build.txt")), Is.EqualTo(Record(1, "0.1.2+other")));
+    }
+
+    [Test]
+    public void LoadInto_SetAsideWhoseRewriteFails_WritesNoRecord_AndTheNextStartDoesItAgain()
+    {
+        // M8: files rewritten first, record last. A rewrite that fails leaves the record alone.
+        WriteMixedLog(Record(MpVersion.Protocol, "0.1.2+other"));
+        Directory.CreateDirectory(Saved("world_cmds.dat.tmp"));
+        var first = TestServers.Standalone(tempDir);
+        first.persistence!.LoadInto(first);
+        Assert.That(logs.Any(l => l.StartsWith("Failed to rewrite Saved/ without the commands of another build")), Is.True);
+        Assert.That(File.ReadAllText(Saved("build.txt")), Is.EqualTo(Record(MpVersion.Protocol, "0.1.2+other")));
+
+        Directory.Delete(Saved("world_cmds.dat.tmp"));
+        logs.Clear();
+        var second = TestServers.Standalone(tempDir);
+        second.persistence!.LoadInto(second);
+        Assert.That(logs.Count(l => l.Contains("another build")), Is.EqualTo(1));
+        Assert.That(File.ReadAllText(Saved("build.txt")), Is.EqualTo(ThisBuild));
     }
 }

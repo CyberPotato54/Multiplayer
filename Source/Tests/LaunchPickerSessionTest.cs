@@ -19,6 +19,7 @@ public class LaunchPickerSessionTest
     private static readonly string[] Sources =
     [
         "Guardrails/UnsafeActions.cs",
+        "Guardrails/OrbitTravelRule.cs",
         "Guardrails/UnsafeActionCancels.cs",
         "Persistent/GravshipTravelSession.cs",
         "Patches/GravshipTravelSessionPatches.cs",
@@ -616,6 +617,7 @@ public class LaunchPickerSessionTest
             public class Map
             {
                 public RimWorld.Planet.PlanetTile Tile;
+                public RimWorld.Faction ParentFaction;
                 public GlowGrid glowGrid = new GlowGrid();
             }
 
@@ -734,6 +736,7 @@ public class LaunchPickerSessionTest
                 public static WindowStack WindowStack = new WindowStack();
                 public static RimWorld.Planet.WorldObjectsHolder WorldObjects = new RimWorld.Planet.WorldObjectsHolder();
                 public static Map CurrentMap;
+                public static List<Map> Maps = new List<Map>();
                 public static RimWorld.Planet.World World = new RimWorld.Planet.World();
                 public static RimWorld.Planet.TilePicker TilePicker = new RimWorld.Planet.TilePicker();
                 public static WorldComponent_GravshipController GravshipController = new WorldComponent_GravshipController();
@@ -766,14 +769,37 @@ public class LaunchPickerSessionTest
             public struct PlanetTile
             {
                 public int id;
-                public PlanetTile(int id) { this.id = id; }
+                public PlanetLayerDef LayerDef;
+                public bool Valid => id >= 0;
+                public PlanetTile(int id) { this.id = id; LayerDef = null; }
                 public static bool operator ==(PlanetTile a, PlanetTile b) => a.id == b.id;
                 public static bool operator !=(PlanetTile a, PlanetTile b) => a.id != b.id;
                 public override bool Equals(object o) => o is PlanetTile t && t.id == id;
                 public override int GetHashCode() => id;
             }
 
-            public class MapParent { public Verse.Map Map; }
+            public class MapParent { public Verse.Map Map; public bool HasMap => Map != null; }
+
+            public class PlanetLayerDef { public string defName; public bool isSpace; }
+            public class Site { public PlanetTile Tile; }
+            public abstract class TransportersArrivalAction { public abstract bool GeneratesMap { get; } }
+            public class TransportersArrivalAction_VisitSpace : TransportersArrivalAction { public override bool GeneratesMap => true; }
+            public class TransportersArrivalAction_LandInSpecificCell : TransportersArrivalAction { public override bool GeneratesMap => false; }
+
+            public class TransportersArrivalAction_VisitSite : TransportersArrivalAction
+            {
+                public override bool GeneratesMap => true;
+                private Site site;
+                public TransportersArrivalAction_VisitSite(Site site) { this.site = site; }
+            }
+
+            public class Caravan { }
+
+            // The four launches that carry an arrival action, with the parameter name the cancel's prefix reads.
+            public static class CaravanShuttleUtility
+            {
+                public static void LaunchShuttle(Caravan caravan, PlanetTile destinationTile, TransportersArrivalAction arrivalAction) { }
+            }
 
             public class WorldObjectsHolder
             {
@@ -834,6 +860,40 @@ public class LaunchPickerSessionTest
             }
 
             public static class SoundDefOf { public static SoundDef Gravship_Land = new SoundDef(); }
+
+            public class QuestPart { }
+            public class QuestPart_NewColony : QuestPart { }
+
+            public class Faction { }
+
+            public static class PlanetLayerDefOf
+            {
+                public static RimWorld.Planet.PlanetLayerDef Orbit = new RimWorld.Planet.PlanetLayerDef { defName = "Orbit", isSpace = true };
+                public static RimWorld.Planet.PlanetLayerDef Surface = new RimWorld.Planet.PlanetLayerDef { defName = "Surface" };
+            }
+
+            public class CompLaunchable
+            {
+                public void TryLaunch(RimWorld.Planet.PlanetTile destinationTile, RimWorld.Planet.TransportersArrivalAction arrivalAction) { }
+            }
+
+            public class ShipJob_Wait
+            {
+                private void Launch(RimWorld.Planet.PlanetTile destinationTile, RimWorld.Planet.TransportersArrivalAction arrivalAction) { }
+            }
+
+            public class RoyalTitlePermitWorker_CallShuttle
+            {
+                public void CallShuttleToCaravan(Pawn caller, object faction, bool free) { }
+                public static void LaunchLocal(RimWorld.Planet.PlanetTile tile, RimWorld.Planet.TransportersArrivalAction arrivalAction) { }
+            }
+
+
+            public class Quest
+            {
+                public System.Collections.Generic.List<QuestPart> PartsListForReading = new System.Collections.Generic.List<QuestPart>();
+                public void Accept(Pawn by) { }
+            }
 
             public static class JobDefOf
             {
@@ -955,6 +1015,12 @@ public class LaunchPickerSessionTest
             public record struct ClientFreezePacket(bool freeze);
         }
 
+        namespace Multiplayer.Client.Guardrails
+        {
+            internal static class OrbitPair { public static bool Whole = true; }
+            internal static class ArchonexusPair { public static bool Whole = true; }
+        }
+
         namespace Multiplayer.Client.Util
         {
             public static class MpMethodUtil
@@ -966,13 +1032,26 @@ public class LaunchPickerSessionTest
                     lambdaOrdinal == 4
                         ? typeof(RimWorld.GravshipUtility.SharedLambdas).GetMethod("PreLaunchCancel")
                         : null;
+
+                public static System.Reflection.MethodInfo GetLocalFunc(Type parentType, string parentMethod = null,
+                    HarmonyLib.MethodType parentMethodType = HarmonyLib.MethodType.Normal, Type[] parentArgs = null,
+                    string localFunc = null) =>
+                    typeof(RimWorld.RoyalTitlePermitWorker_CallShuttle).GetMethod("LaunchLocal");
             }
 
             public static class MpLog { public static void Error(string text) { } }
         }
 
+        namespace Multiplayer.Client.Factions
+        {
+            public static class PlayerFactions { public static bool IsReal(RimWorld.Faction f) => f != null; }
+            public static class MapRouting { public static bool IsHomeOf(Verse.Map map, RimWorld.Faction f) => false; }
+        }
+
         namespace Multiplayer.Client.Patches
         {
+            public static class LocationGeneratorLayerKeyPatch { public static bool Applied; }
+
             public static class CancelDesignatorDeselection
             {
                 public static void EnableCanceling() { }
@@ -1001,7 +1080,7 @@ public class LaunchPickerSessionTest
         {
             public class Connection { public void Send(object packet) { } }
 
-            public class MultiplayerGameComp { public bool unsafeActionsAllowed; }
+            public class MultiplayerGameComp { public bool unsafeActionsAllowed; public bool multifaction; }
 
             public class MultiplayerMapComp
             {

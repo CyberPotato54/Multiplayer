@@ -69,6 +69,8 @@ public class CommandGateTest
     [TestCase(CommandType.PauseAll)]
     [TestCase(CommandType.CreateJoinPoint)]
     [TestCase(CommandType.InitPlayerData)]
+    [TestCase(CommandType.UnsafeActions)]
+    [TestCase(CommandType.Sitters)]
     public void G1_ServerOnlyTypes_AreDropped(CommandType type)
     {
         Send(alice, type, ScheduledCommand.Global);
@@ -78,7 +80,7 @@ public class CommandGateTest
         Assert.That(logs, Does.Contain($"Command policy: dropped {type} from alice: only the server sends this command."));
     }
 
-    [TestCase((CommandType)11, 11)]
+    [TestCase((CommandType)12, 12)]
     [TestCase((CommandType)200, 200)]
     public void G1_UndefinedType_IsDropped(CommandType type, int number)
     {

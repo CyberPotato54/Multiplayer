@@ -79,7 +79,61 @@ public sealed class MailboxService
                     : "");
                 break;
             case "mods.pinned": Journal.Add("mods"); break;
+            case "colony.sitter_ended": MailSitSummary(e); break;
         }
+    }
+
+    // The summary of a sit: one mail from the server to every member of the colony except the sitter. The text is built from
+    // the event data by SitterTexts.Mail, which cleans every name and cuts the text to the mailbox's limit; nothing the
+    // sitter typed is in it. A damaged event adds nothing. With the notes and mail off nothing is added.
+    private void MailSitSummary(ServerEvent e)
+    {
+        if (!Store.Enabled || server.factionMemory is not { } memory) return;
+        if (!e.Data.TryGetValue("faction", out var factionText) ||
+            !int.TryParse(factionText, NumberStyles.None, CultureInfo.InvariantCulture, out var faction)) return;
+
+        string Get(string key) => e.Data.TryGetValue(key, out var value) ? value : "";
+        int Count(string key) => int.TryParse(Get(key), NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
+        var minutes = long.TryParse(Get("minutes"), NumberStyles.None, CultureInfo.InvariantCulture, out var m) ? m : 0;
+        SitterTexts.TryParseWire(Get("reason"), out var reason);
+        var taken = Get("taken") == "1";
+        // A grant that was never used is told only when it ran out. When a member, an admin or the sitter ended it, the people
+        // who did it know, and a loop of grant and end must not fill the mailboxes of the others.
+        if (!taken && reason != SitterEndReason.Expired) return;
+        var sitter = Get("sitter");
+        var by = Get("by");
+        var text = SitterTexts.Mail(sitter, Get("colony"), taken, minutes, reason, by.Length == 0 ? null : by,
+            Count("threats"), Count("fallen"));
+
+        var sitterKey = Account.KeyOf(EventText.Clean(sitter, 40));
+        int full = 0, notStored = 0;
+        foreach (var key in memory.MembersOf(faction))
+        {
+            if (key == sitterKey) continue;
+            // The summary has a small cap of its own beyond the unread limit, so mail from other players cannot keep it out of
+            // a mailbox and summaries alone cannot grow one without bound.
+            if (Store.UnreadFor(key) >= MailboxStore.MaxUnreadPerRecipient + MailboxStore.SummaryReserve)
+            {
+                full++;
+                continue;
+            }
+
+            var mail = Store.AddMail(MailboxStore.ConsoleKey, MailboxStore.ConsoleName, key, text);
+            if (mail == null)
+            {
+                notStored++;
+                continue;
+            }
+
+            // A member who is online reads it at once, as live mail does; any other reads it at the next join.
+            foreach (var player in server.PlayingPlayers.Where(p => served.Contains(p) && KeyOf(p) == key).ToList())
+                if (SendGuarded(player, MailTexts.MailLiveLine(MailboxStore.ConsoleName, mail.Text)))
+                    Store.MarkRead(mail);
+        }
+
+        // The owner must not miss a summary without the operator knowing: one line for the end, with the colony.
+        if (full > 0) ServerLog.Log(SitterTexts.SummaryNotMailedLog(faction, full, SitterTexts.WhyMailboxFull));
+        if (notStored > 0) ServerLog.Log(SitterTexts.SummaryNotMailedLog(faction, notStored, SitterTexts.WhyNotStored));
     }
 
     // ---- /seen ----

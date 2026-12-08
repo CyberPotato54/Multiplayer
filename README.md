@@ -25,7 +25,7 @@ happen with the original mod belong to [rwmt/Multiplayer](https://github.com/rwm
 The server image is `ghcr.io/cyberpotato54/multiplayer:<version>`. A client joins only a server of its own build, so
 the image tag must match the Workshop build.
 
-The Workshop build of version 0.1.2 is this repository's v0.1.2 tag. The part of its build string after the `+` is the
+The Workshop build of version 0.1.3 is this repository's v0.1.3 tag. The part of its build string after the `+` is the
 build id, not a commit here. Development happens in another repository, and this one receives a snapshot of each
 release. The build id names the release's commit there. `deploy/release-build.txt` holds it, and a local build of the
 server image uses it (see `docs/hosting.md`).

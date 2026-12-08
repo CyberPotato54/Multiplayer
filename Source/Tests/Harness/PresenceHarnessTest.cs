@@ -43,6 +43,7 @@ public class PresenceHarnessTest
     [TestCase("presence")]
     [TestCase("presence-rejoin")]
     [TestCase("presence-restart")]
+    [TestCase("presence-late")]
     public void ThePresenceScenarios_ReadOnB_AndNotOnA(string name)
     {
         Scenarios.Names.Should().Contain(name);
@@ -90,6 +91,42 @@ public class PresenceHarnessTest
         File.ReadAllText(Path.Combine(root, "Source", "Client", "Multiplayer.csproj")).Should().Contain("HARNESS_CONTROL_");
         var client = File.ReadAllText(Path.Combine(root, "Source", "Client", "UI", "ViewRecallClient.cs"));
         client.Should().Contain("#if HARNESS_CONTROL_RECALL_DIRECT").And.Contain("#else").And.Contain("#endif");
+    }
+
+    // R-PRES2 has no control that can fail on this rig (task 10 of the v0.1.3 harness plan: nothing in the code lets a
+    // read of the viewer count tell the restore's setter from the control's field write). The docs say why, and no cell
+    // promises a result "to be confirmed".
+    [Test]
+    public void TheDocs_SayWhyNoControlOfTheRestoresSetterCanFail_AndPromiseNothingUnconfirmed()
+    {
+        var docs = File.ReadAllText(Path.Combine(DriverRulesTest.FindRepositoryRoot(), "docs", "harness.md")).Replace("\r\n", "\n");
+        var row = docs.Split('\n').Single(l => l.StartsWith("| R-PRES2 |", StringComparison.Ordinal));
+        row.Should().Contain("none: see the paragraph below").And.NotContain("to be confirmed");
+        var start = docs.IndexOf("**Why no control of the restore's setter can fail on this rig.**", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0);
+        // The paragraph, its numbered facts and the closing paragraph are the end of the file.
+        var paragraph = docs.Substring(start);
+        paragraph.Should().Contain("CurrentPlayerCount").And.Contain("is not saved").And.Contain("lastMovedToMapId")
+            .And.Contain("`viewers`").And.Contain("`view` event").And.Contain("seed `mf`");
+        docs.Should().NotContain("to be confirmed on the first run");
+    }
+
+    [TestCase("presence-rejoin")]
+    [TestCase("presence-restart")]
+    [TestCase("presence-late")]
+    [TestCase("presence")]
+    public void ThePresenceRows_ReadNoViewerCount_AndMoveNoView(string name)
+    {
+        var two = new SeedInfo("two", true, true, 16, [0, 1], [new SeedColony(16, 0), new SeedColony(17, 1)]);
+        foreach (var seed in new[] { Mf, two })
+        {
+            var p = Scenarios.Build(new ScenarioOptions(name, seed, Path.GetTempPath(), Ticks: 18000));
+            Lines(p.PlanA).Concat(Lines(p.PlanB)).Should().NotContain(l => l.Contains("viewers"));
+            // A view-map with a cell moves the camera on the map B already views (the view memory needs a camera away from the
+            // default); one without a cell, or on another map, would move the viewed map and its count.
+            Lines(p.PlanA).Should().NotContain(l => l.Contains("view-map"));
+            Lines(p.PlanB).Where(l => l.Contains("view-map")).Should().OnlyContain(l => l.EndsWith(" 40,40"));
+        }
     }
 
     [Test]

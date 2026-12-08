@@ -53,10 +53,12 @@ namespace Multiplayer.Harness.Driver
     /// as always).</summary>
     internal sealed class OrderPawnVerb : Verb
     {
+        private readonly PlanRunner runner;
         private readonly bool forge;
 
-        public OrderPawnVerb(bool forge)
+        public OrderPawnVerb(PlanRunner runner, bool forge)
         {
+            this.runner = runner;
             this.forge = forge;
         }
 
@@ -64,7 +66,10 @@ namespace Multiplayer.Harness.Driver
         {
             if (!Mp.Playing())
                 throw new InvalidOperationException("order-pawn needs a playing client, state is " + Mp.ClientState());
-            Mp.OrderPawn(VerbArgs.Int("pawn id", args[0]), forge);
+            var id = VerbArgs.Int("pawn id", args[0]);
+            var cell = Mp.OrderPawn(id, forge);
+            runner.Events.Write("order", ("pawn", id.ToString(CultureInfo.InvariantCulture)), ("cell", cell),
+                ("forge", forge ? "true" : "false"));
         }
     }
 
@@ -92,15 +97,27 @@ namespace Multiplayer.Harness.Driver
             }
         }
 
-        /// <summary>A Goto order three cells from the pawn, sent through the synced TryTakeOrderedJob.</summary>
-        public static void OrderPawn(int pawnId, bool forge)
+        /// <summary>A Goto order five cells from the pawn, sent through the synced TryTakeOrderedJob, and the cell as x,z. The
+        /// cell is the first of OrderCells' fixed scan that is in bounds, standable and reachable by the pawn, so the job
+        /// lasts long enough for the rows' watcher to see it. Only the role that runs the step chooses: the cell is carried
+        /// in the command, so the other PCs run the same order. Throws when no cell qualifies.</summary>
+        public static string OrderPawn(int pawnId, bool forge)
         {
             var pawn = PawnOrThrow(pawnId);
             if (pawn.Map == null)
                 throw new InvalidOperationException("pawn " + pawnId.ToString(CultureInfo.InvariantCulture) + " is not on a map");
-            var cell = pawn.Position + new IntVec3(3, 0, 0);
-            if (!cell.InBounds(pawn.Map))
-                cell = pawn.Position - new IntVec3(3, 0, 0);
+            var map = pawn.Map;
+            var offset = OrderCells.Pick(OrderCells.Distance, o =>
+            {
+                var c = pawn.Position + new IntVec3(o.Dx, 0, o.Dz);
+                return c.InBounds(map) && c.Standable(map) && pawn.CanReach(c, PathEndMode.OnCell, Danger.Deadly);
+            });
+            if (offset == null)
+                throw new InvalidOperationException("order-pawn: no reachable cell " +
+                    OrderCells.Distance.ToString(CultureInfo.InvariantCulture) + " away from pawn " +
+                    pawnId.ToString(CultureInfo.InvariantCulture) + " at " + pawn.Position.x.ToString(CultureInfo.InvariantCulture) +
+                    "," + pawn.Position.z.ToString(CultureInfo.InvariantCulture));
+            var cell = pawn.Position + new IntVec3(offset.Value.Dx, 0, offset.Value.Dz);
             var job = JobMaker.MakeJob(JobDefOf.Goto, cell);
 
             PawnClaimSendGuard.bypass = forge;
@@ -112,6 +129,8 @@ namespace Multiplayer.Harness.Driver
             {
                 PawnClaimSendGuard.bypass = false;
             }
+
+            return cell.x.ToString(CultureInfo.InvariantCulture) + "," + cell.z.ToString(CultureInfo.InvariantCulture);
         }
 
         /// <summary>The claim table as id=name pairs in id order, or none.</summary>

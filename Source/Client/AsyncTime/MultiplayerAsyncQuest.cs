@@ -45,6 +45,7 @@ namespace Multiplayer.Client.Comp
             if (!Multiplayer.GameComp.asyncTime) return;
 
             var mapAsyncTimeComp = map.AsyncTime();
+            // A map whose clock component is already gone has no list to move: TryRemoveCachedMap would find none either.
             if (mapAsyncTimeComp != null)
                 MultiplayerAsyncQuest.TryRemoveCachedMap(mapAsyncTimeComp);
         }
@@ -302,7 +303,7 @@ namespace Multiplayer.Client.Comp
         /// Moves the tick stamps generation sets (appearanceTick from Quest.MakeRaw, acceptanceExpireTick from QuestGen
         /// and QuestNode_SetTicksUntilAcceptanceExpiry, acceptanceTick from SetInitiallyAccepted for an auto-accepted
         /// quest) by the offset between the clock the quest ticks on and the generation clock. An unset stamp (-1) stays
-        /// unset.
+        /// unset. A set stamp never goes below 0.
         /// </summary>
         /// <param name="quest">The quest QuestGen.Generate returned</param>
         /// <param name="offset">The clock the quest ticks on (its map's ticks, else the world ticks) minus the generation
@@ -315,8 +316,26 @@ namespace Multiplayer.Client.Comp
             quest.acceptanceExpireTick = Rebase(quest.acceptanceExpireTick, offset);
         }
 
-        // A set stamp that lands on -1 would read as unset, so it goes one lower: still long past.
-        private static int Rebase(int stamp, int offset) => stamp < 0 ? stamp : stamp + offset == -1 ? -2 : stamp + offset;
+        // A set stamp never goes below 0: a negative acceptanceTick reads as "not accepted", and -1 as "unset".
+        // A stamp that would go below 0 is a tick before the clock it now sits on began: 0 is the nearest tick that exists.
+        private static int Rebase(int stamp, int offset) => stamp < 0 ? stamp : Math.Max(0, stamp + offset);
+
+        // Quest.cleanedUp and Quest.ended are private, saved fields (Scribe "cleanedUp", "ended"). Reading them does not touch a clock.
+        private static readonly AccessTools.FieldRef<Quest, bool> QuestCleanedUp = AccessTools.FieldRefAccess<Quest, bool>("cleanedUp");
+        private static readonly AccessTools.FieldRef<Quest, bool> QuestEnded = AccessTools.FieldRefAccess<Quest, bool>("ended");
+
+        /// <summary>0.1.2 could leave an accepted quest's acceptanceTick at -2 or lower (a clock rebase went below 0), which
+        /// reads as "not accepted". -1 is the unset value and stays. A quest that 0.1.2 already cleaned up (its first tick
+        /// read the stamp as an expired offer and ran CleanupQuestParts, cleanedUp true) or ended is left as it is: writing 0
+        /// would turn it back into an ongoing quest with cleaned-up parts. The guard reads only the quest's own saved flags,
+        /// no clock. Runs at the start of the quest's own tick on every PC, never at load: a joiner would write it while
+        /// the running clients, which never reload, kept the old value.</summary>
+        public static void RepairStamps(Quest quest)
+        {
+            if (quest.acceptanceTick >= -1) return;
+            if (QuestCleanedUp(quest) || QuestEnded(quest)) return;
+            quest.acceptanceTick = 0;
+        }
 
         /// <summary>
         /// The map context a quest patch opens for the quest's map: null when the quest has no map, or when that map's
@@ -440,6 +459,7 @@ namespace Multiplayer.Client.Comp
         {
             foreach (var quest in quests.ToList())
             {
+                RepairStamps(quest);
                 quest.QuestTick();
             }
         }

@@ -73,18 +73,15 @@ public static class LeaveCheck
         standalone && !desynced && (shownOn & entry) != 0;
 
     /// <summary>Caravans, pods, people away and sessions, in that order; each kind in the order of its facts.</summary>
-    public static IReadOnlyList<LeaveItem> Items(LeaveFacts facts)
+    public static IReadOnlyList<LeaveItem> Items(LeaveFacts facts, bool heldCaravansOn = true)
     {
         var items = new List<LeaveItem>();
 
         foreach (var c in facts.Caravans)
-            items.Add(new LeaveItem(LeaveItemKind.Caravan, c.Destination != null
-                ? $"{c.Name} travels to {c.Destination} with {Food(c.DaysOfFood)}. It keeps travelling and eating while you are away."
-                : $"{c.Name} stands on the world map with {Food(c.DaysOfFood)}. It keeps eating while you are away."));
+            items.Add(new LeaveItem(LeaveItemKind.Caravan, CaravanLine(c, heldCaravansOn)));
 
         foreach (var p in facts.Pods)
-            items.Add(new LeaveItem(LeaveItemKind.Pods,
-                $"Transport pods fly to {p.Destination}. They land while you are away."));
+            items.Add(new LeaveItem(LeaveItemKind.Pods, PodsLine(p.Destination, HeldCaravanRule.HoldPodsInFlight && heldCaravansOn)));
 
         foreach (var a in facts.Away)
         {
@@ -105,6 +102,30 @@ public static class LeaveCheck
 
         return items;
     }
+
+    /// <summary>
+    /// The line for a caravan. When the held caravans hook is off for this session (heldCaravansOn false) nothing waits, and
+    /// the line says only that the caravan keeps going.
+    /// </summary>
+    private static string CaravanLine(CaravanFact c, bool heldCaravansOn)
+    {
+        if (!heldCaravansOn)
+            return c.Destination != null
+                ? $"{c.Name} travels to {c.Destination} with {Food(c.DaysOfFood)}. It keeps travelling and eating while you are away."
+                : $"{c.Name} stands on the world map with {Food(c.DaysOfFood)}. It keeps eating while you are away.";
+
+        return c.Destination != null
+            ? $"{c.Name} travels to {c.Destination} with {Food(c.DaysOfFood)}. If your server holds colonies that are away, it waits with your maps. If it does not, it keeps travelling and eating."
+            : $"{c.Name} stands on the world map with {Food(c.DaysOfFood)}. If your server holds colonies that are away, it waits with your maps. If it does not, it keeps eating.";
+    }
+
+    /// <summary>
+    /// The line for pods in flight. When pods are held with their colony (HeldCaravanRule.HoldPodsInFlight) they wait; when
+    /// they are not, the pods land while the leaver is away and the line must not say otherwise.
+    /// </summary>
+    public static string PodsLine(string destination, bool held) => held
+        ? $"Transport pods fly to {destination}. If your server holds colonies that are away, they wait with your maps. If it does not, they land while you are away."
+        : $"Transport pods fly to {destination}. They land while you are away.";
 
     public static string KindName(LeaveItemKind kind) => kind switch
     {

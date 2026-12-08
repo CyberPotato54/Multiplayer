@@ -253,7 +253,10 @@ public static class RunCommand
         var launchA = args.Flag("windowed") || args.Flag("mixed") ? LaunchMode.Windowed : LaunchMode.Batch;
         var launchB = args.Flag("windowed") ? LaunchMode.Windowed : LaunchMode.Batch;
         if ((VisitScenarios.ModeRefusal(scenario, launchA, launchB)
-                ?? DlcScenarios.ModeRefusal(scenario, launchA, launchB)) is { } modeRefusal)
+                ?? DlcScenarios.ModeRefusal(scenario, launchA, launchB)
+                ?? DlcRowsScenarios.ModeRefusal(scenario, launchA, launchB)
+                ?? PresenceRows.ModeRefusal(scenario, launchA, launchB)
+                ?? SitterScenarios.ModeRefusal(scenario, launchA, launchB)) is { } modeRefusal)
             return UsageError(output, modeRefusal);
         if (economy || visit || WorldNewsScenarios.Names.Contains(scenario) || DlcScenarios.Names.Contains(scenario))
         {
@@ -267,7 +270,7 @@ public static class RunCommand
         if (hosted && args.Flag("password"))
             return UsageError(output, "--password does not apply to hosted");
 
-        var seed = args.Option("seed") ?? DlcScenarios.DefaultSeed(scenario) ?? "plain";
+        var seed = args.Option("seed") ?? DlcScenarios.DefaultSeed(scenario) ?? DlcRowsScenarios.SeedOf(scenario) ?? MapGenDialsScenarios.SeedOf(scenario) ?? "plain";
         if (!RunLayout.IsPlainName(seed))
             return UsageError(output, $"--seed needs a plain name, got '{seed}'");
 

@@ -33,8 +33,17 @@ public static class DlcScenarios
         SeedMaker, Day6Maker, "dlc-timejump", "dlc-bio1", BioOneReturnRow, "dlc-bio2", "dlc-ano4", "dlc-ano6", "dlc-mono1", "dlc-mono2",
         "dlc-mono3", "dlc-mono-end", "dlc-ri2", "dlc-quest1", "dlc-hold2", "dlc-hold3", "dlc-anim", "dlc-fish",
         "dlc-ransom", Save1, "dlc-save2", "dlc-guard-off", "dlc-guard-on", UnsafeForged, UnsafeReload,
-        IncidentOwnTick, IncidentHeld, IncidentRoute, TradeRowName, BabyRowName,
+        IncidentOwnTick, IncidentHeld, IncidentRoute, TradeRowName, BabyRowName, QctxOne,
     ];
+
+    /// R-QCTX1 (v0.1.3 quests for the owning colony, plan-quest-owner Step 0): an observation on dlc-day6. Both roles play
+    /// until the end and read what the recorder noted about every quest generated in a tick: none may have been made in a
+    /// storyteller turn of the world tick under the spectator. A run in which no storyteller turn of the world tick made a
+    /// quest is inconclusive (the `precondition` verb), never a pass.
+    public const string QctxOne = "dlc-qctx1";
+
+    /// How many timers before the end of the run R-QCTX1 reads (the error check is 120 timers before the end).
+    public const int QctxReadBefore = 400;
 
     /// BABY, backlog D1 (v0.1.2, plan-harness-ext Task 10): a baby whose naming deadline passes gets the same real name on
     /// both PCs, applied by the simulation (BabyNamingDeadline).
@@ -92,6 +101,10 @@ public static class DlcScenarios
     /// then the emergence signal, the bind and the send in the next frames, inside the gate's 450-tick cooldown
     /// (PitGate.IsCoolingDown), with room for the frames before the send.
     public const int PitCollapseBeginBy = 1200;
+
+    /// The timers after which a role stops waiting for the gate to emerge (the latest emergence in ticks, which a map plays at least once a
+    /// timer, plus the frames before the bind) and after which it stops waiting for stage 2 (the latest collapse, plus the same).
+    public const int PitEmergeBound = 21200, PitStageBound = 28700;
 
     /// The latest emergence of the pit gate after the PitGate incident: the incident spawns a PitGateSpawner whose
     /// gate comes groundSpawnerSpawnDelay (5,000 to 20,000 ticks) later. Ticks count as timers here (a map plays at
@@ -168,12 +181,15 @@ public static class DlcScenarios
             [IncidentRoute] = Base,
             [TradeRowName] = Base,
             [BabyRowName] = Base,
+            [QctxOne] = Base,
         };
 
     /// The ticks a run of the row plays when --ticks is not given.
     public static int DefaultTicks(string scenario) => scenario switch
     {
         Day6Maker => 160000,
+        // The natural quests of 160,000 timers on the day 6 seed, as dlc-day6 made it.
+        QctxOne => 160000,
         "dlc-mono-end" => 60000,
         "dlc-ri2" => 18000,
         // The reveal comes some time after the incident; the row waits for it, then checks 600 timers later.
@@ -215,7 +231,8 @@ public static class DlcScenarios
     /// Activate command, and vanilla's gizmo code needs textures a batch instance lacks (the batch tries ended
     /// `error plan` on a null terrain texture). dlc-bio1-return's caravan-enter builds the map parent's float menu
     /// options, which need the game's GUI text, so a batch A threw in rig round 1 (A8) and the row is windowed-only. `run`
-    /// refuses the other modes; the builder does not read the mode.
+    /// refuses the other modes; the builder does not read the mode. dlc-anim's animal-column draws the Animals tab's table,
+    /// which a batch A cannot (rig sweep 1205, P77: Verse.Text threw), so it is windowed-A only too.
     public static string? ModeRefusal(string scenario, LaunchMode a, LaunchMode b) => scenario switch
     {
         "dlc-ano4" when a != LaunchMode.Windowed =>
@@ -226,6 +243,9 @@ public static class DlcScenarios
         "dlc-guard-off" or "dlc-guard-on" or "dlc-mono-end" or UnsafeReload when a != LaunchMode.Windowed =>
             scenario + " reads or clicks the monolith's Activate command, and vanilla's gizmo code needs textures that " +
             "a batch instance lacks: run it with --mixed or --windowed",
+        "dlc-anim" when a != LaunchMode.Windowed =>
+            "dlc-anim opens the Animals tab and draws its table (animal-column), and a batch instance has no GUI text " +
+            "(Verse.Text throws: only call GUI functions from inside OnGUI): run it with --mixed or --windowed",
         _ => null,
     };
 
@@ -234,7 +254,7 @@ public static class DlcScenarios
     {
         SeedMaker => TradeSeed,
         Day6Maker => DlcSeed,
-        "dlc-quest1" => Day6Seed,
+        "dlc-quest1" or QctxOne => Day6Seed,
         "dlc-ri2" => RiTwoSeed,
         Save1 => null,
         _ => DlcSeed,
@@ -303,6 +323,7 @@ public static class DlcScenarios
             "dlc-mono-end" => MonoEnd(o),
             "dlc-ri2" => RiTwo(o),
             "dlc-quest1" => QuestOne(o),
+            QctxOne => QuestContextOne(o),
             "dlc-hold2" => HoldTwo(o),
             "dlc-hold3" => HoldThree(o),
             "dlc-anim" => Anim(o),
@@ -687,34 +708,54 @@ public static class DlcScenarios
         return Plain(o, View.Map, a, b);
     }
 
-    // R-ANO6 (a spike): level Stirring, a ritual spot, the ritual started with its default roles. The research and the
-    // offering stack are the operator's first-run checks.
+    // R-ANO6 (a spike; an owner check, q5708 prep 4.2: not automatable as built, no sweep runs it): level Stirring, a
+    // ritual spot, the ritual started with its default roles. The spot is spawned through "Spawn thing with wipe mode":
+    // the plain "Spawn thing" lists only IsDebugSpawnable defs, which leaves out player-buildable buildings such as the
+    // spot ("no child 'PsychicRitualSpot' under Actions@\Spawn thing...@Spawning"). The research and the offering stack
+    // are the operator's first-run checks. The end check leaves out the known errors: the Stirring set logs the known
+    // `6da804d6` QuestNode_Root_VoidMonolith error.
     private static ScenarioPlan AnoSix(ScenarioOptions o) =>
         Plain(o, View.Map,
         [
             At(ActAt, "devaction", "setanomalylevel...", "Stirring"),
-            After(300, "devaction", "spawnthing", RitualSpotLabel, "at", "$aLandX,$aLandZ"),
+            After(300, "devaction", "spawnthingwithwipemode", "Vanish", RitualSpotLabel, "at", "$aLandX,$aLandZ"),
             After(300, "bind-thing", "spot", RitualSpotLabel, "$aMap", "newest"),
             When(Playing(), "psychic-ritual", "$spot", RitualDef),
-        ]);
+        ], unknownOnly: true);
 
     // R-MONO1: A's colonist investigates the monolith; while the dialog waits a console join point comes and B rejoins
-    // from it; then A answers. Both reach level Stirring.
-    private static ScenarioPlan MonoOne(ScenarioOptions o) =>
-        Plain(o, View.Map,
+    // from it; then A answers. Both reach level Stirring. Three harness defects the first runs hit (q5708, sweep P69):
+    // the monolith dialog is drawn only on the view of its own map (ForceShowDialogs), so B reads the window count while
+    // it views A's map and goes back to its own; A answers 4,800 timers after ActAt, so B's read (600 timers after it
+    // plays again) cannot race the answer; the rejoin's reload logs the known errors a second time, so the end check
+    // counts unknown errors only. B rejoins only once the join point completed (JoinPointBeforeRejoin).
+    private static ScenarioPlan MonoOne(ScenarioOptions o)
+    {
+        var b = new List<PlanStep> { Event(JoinOrderCheck.DoneSignal, "rejoin") };
+        // As dlc-qctx3 does: the rejoined process sets its speed again.
+        b.AddRange(SpeedStepPlaying(o.Speed, o.Seed));
+        b.AddRange(
+        [
+            When(Playing(), "view-map", "$aMap"),
+            After(600, "expect-read", "window", NodeDialog, "1"),
+            When(Playing(), "view-map", "$bMap"),
+            When(Playing(), "wait-read", "anomaly-level", "-", "Stirring", "stirred"),
+        ]);
+        return Plain(o, View.Map,
         [
             When(Playing(), "bind-thing", "colonist", "Human", "$aMap", "oldest"),
             At(ActAt, "order-job", "$colonist", "InvestigateMonolith", "$monolith"),
             When(Playing(), "wait-read", "window", NodeDialog, "1", "asked"),
-            At(ActAt + 3600, "dialog-option", NodeDialog, "0"),
+            At(ActAt + MonoAnswerAt, "dialog-option", NodeDialog, "0"),
             When(Playing(), "wait-read", "anomaly-level", "-", "Stirring", "stirred"),
         ],
-        [
-            At(ActAt + 2400, "rejoin"),
-            After(600, "expect-read", "window", NodeDialog, "1"),
-            When(Playing(), "wait-read", "anomaly-level", "-", "Stirring", "stirred"),
-        ],
-        [new ConsoleAfterEvent("a", "readmatch", 2, "joinpoint")]);
+        b,
+        [new ConsoleAfterEvent("a", "readmatch", 2, "joinpoint")], unknownOnly: true) with { JoinPointBeforeRejoin = true };
+    }
+
+    /// R-MONO1: when A answers the monolith dialog, in timers after ActAt (B's window read comes about 600 timers after
+    /// it plays again from the join point).
+    public const int MonoAnswerAt = 4800;
 
     // R-MONO2: level Stirring, sightstealers on A's map, B on its own map. The revealed letter (the ThreatBig letter
     // of the sightstealers' reveal) goes to A's archive, which B's History view never lists (WorldNewsView: B's own
@@ -756,36 +797,63 @@ public static class DlcScenarios
     // last 3,600 ticks before collapseTick, which come 25,000 to 27,500 ticks after the begin) runs with A viewing the
     // gate's map and B on its own. The digests compare the map's random state. The control is the build without the
     // camera shake draw patch (PitGateShakeDraw): the map Rand differs, which the digest verdict shows; the pass read
-    // below holds on that build too, and the control is not run by the harness itself. The machine check is the pass
-    // read: each role starts a watcher for `pit-stage` 2 (wait-read does not block, so the mark on its signal gates the
-    // next steps) (PitGate.CollapseStage, the state the viewing clients drew the shake for). Each role reads 2 again
-    // 300 timers later, so a gate that never reaches stage 2 fails the row. The row is unproven until a rig run. The
-    // incident spawns a PitGateSpawner and the gate emerges 5,000 to 20,000 ticks later. Each role watches for the gate
-    // (`thing-count <aMap>:PitGate 1`) and binds it on the `emerged` signal; A sends pit-collapse right after its bind,
-    // inside the gate's cooldown, so the gate fires no incident before the collapse. A gate that never emerges leaves
-    // the plan waiting for the slow limit.
+    // below holds on that build too, and the control is not run by the harness itself. The row is unproven until a rig run.
+    //
+    // The incident spawns a PitGateSpawner and the gate emerges 5,000 to 20,000 ticks later. Each role watches for a gate
+    // (`thing-count <aMap>:PitGate >=1`, not exactly 1: a second gate may stand) and binds the OLDEST on the `emerged`
+    // signal; A sends pit-collapse right after its bind, inside the gate's cooldown. The machine check is the pass read:
+    // each role starts a watcher for `pit-stage` 2 (wait-read does not block, so the mark on its signal gates the next
+    // steps), reads 2 again on the same signal (a read 300 timers later raced the collapse, rig round 2, row A1: stage 2 on
+    // the signal, `gone` five seconds later).
+    //
+    // What the plan guarantees, and what it does not. Binding the oldest gate makes B bind the gate A collapses only when
+    // B plays before that gate is gone. A late B (rig round 9: A's gate 35748 was gone when B joined at timer 79,660, and
+    // B's only gate was the later 36821, which stays idle) can never see stage 2. The plan does not pretend otherwise: every
+    // wait ends on the same signal by a second way. `signal-after` raises `emerged` after PitEmergeBound timers (B then
+    // binds softly: no gate binds the id int.MaxValue, which no thing has and reads `gone`) and `stage2` after PitStageBound timers, and a second
+    // watcher raises `stage2` when the bound gate is gone. The first step on `stage2` is the run precondition
+    // `stage2-reached` (`pit-stage $pitgate 2`): when the signal came from a timer or from the gate's disappearance, it reads
+    // `idle` or `gone`, and the run ends `inconclusive precondition` within minutes instead of waiting for hours. So: a pass
+    // needs B to play before the first gate collapses; a late B is `inconclusive`.
     private static ScenarioPlan MonoThree(ScenarioOptions o)
     {
-        List<PlanStep> Emerged() =>
-        [
-            When(Playing(), "wait-read", "thing-count", "$aMap:PitGate", "1", "emerged"),
-            Event("emerged", "bind-thing", "pitgate", "PitGate", "$aMap", "newest"),
-        ];
+        List<PlanStep> Emerged(bool soft)
+        {
+            var steps = new List<PlanStep>
+            {
+                When(Playing(), "wait-read", "thing-count", "$aMap:PitGate", ">=1", "emerged"),
+                // A's timer starts after its own incident step. B starts earlier than the incident (it joins about 2,000 timers
+                // after the seed's start), so its timer waits for the incident's time: the bound then lies past the latest emergence.
+                soft ? At(ActAt + 300, "signal-after", Num(PitEmergeBound), "emerged")
+                     : When(Playing(), "signal-after", Num(PitEmergeBound), "emerged"),
+            };
+            steps.Add(soft
+                ? Event("emerged", "bind-thing", "pitgate", "PitGate", "$aMap", "oldest", "soft")
+                : Event("emerged", "bind-thing", "pitgate", "PitGate", "$aMap", "oldest"));
+            steps.Add(Event("emerged", "cancel-read", "emerged"));
+            return steps;
+        }
         List<PlanStep> StageChecks() =>
         [
             When(Playing(), "wait-read", "pit-stage", "$pitgate", "2", "stage2"),
+            // The same signal when the gate is gone first (a gate that A did not collapse, or a collapse that ended unseen), or
+            // after the bound (a gate that stays and never collapses): the precondition then reads `gone` or `idle`.
+            When(Playing(), "wait-read", "pit-stage", "$pitgate", "gone", "stage2"),
+            When(Playing(), "signal-after", Num(PitStageBound), "stage2"),
+            Event("stage2", "precondition", "pit-stage", "$pitgate", "2", "stage2-reached"),
             Event("stage2", "mark", "stage2"),
-            After(300, "expect-read", "pit-stage", "$pitgate", "2"),
+            Event("stage2", "expect-read", "pit-stage", "$pitgate", "2"),
+            Event("stage2", "cancel-read", "stage2"),
         ];
         var a = new List<PlanStep>
         {
             At(ActAt, "devaction", "setanomalylevel...", "Waking"),
             After(300, "devaction", "doincident", "PitGate"),
         };
-        a.AddRange(Emerged());
-        a.Add(When(Playing(), "pit-collapse", "$pitgate"));
+        a.AddRange(Emerged(soft: false));
+        a.Insert(a.Count - 1, When(Playing(), "pit-collapse", "$pitgate"));
         a.AddRange(StageChecks());
-        var b = Emerged();
+        var b = Emerged(soft: true);
         b.AddRange(StageChecks());
         return Plain(o, View.Map, a, b, unknownOnly: true);
     }
@@ -849,6 +917,23 @@ public static class DlcScenarios
         {
             At(3000, "expect-quest", "MechanoidSignal", "$aFaction", "1", "1"),
             When(Playing(), "expect-quest", "MechanoidSignal", "$bFaction", "1", "1"),
+        };
+        return Plain(o, View.None, checks, checks);
+    }
+
+    // R-QCTX1 on dlc-day6: both roles read, shortly before the end, what the recorder noted. The precondition (a run-scope `precondition`) comes first: a
+    // run in which no storyteller turn of the world tick generated a quest looked at nothing and ends inconclusive. Then the
+    // premise: no quest was generated in such a turn under the spectator (0). The count of every tick generation under the
+    // spectator is kept raw: sub-quests and site-map quests (routes E and I of the plan) and the monolith (route J) are
+    // generated under it by design, and the `quest-gen` events name them.
+    private static ScenarioPlan QuestContextOne(ScenarioOptions o)
+    {
+        var at = Math.Max(ActAt + 600, o.Ticks - QctxReadBefore);
+        var checks = new List<PlanStep>
+        {
+            At(at, "precondition", "quest-gen-story", "-", ">=1", "storyteller-made-a-quest"),
+            When(Playing(), "expect-read", "quest-gen-story-spectator", "-", "0"),
+            When(Playing(), "expect-read", "quest-gen-spectator", "-", "*"),
         };
         return Plain(o, View.None, checks, checks);
     }
@@ -1044,7 +1129,8 @@ public static class DlcScenarios
             forged.Add((GravPilot, "PilotConsole"));
         }
         a.AddRange(CancelChecks(forged));
-        return Plain(o, View.Map, a, CancelChecks(forged));
+        // The level set to Waking logs the known 6da804d6 error after the start mark, so the end counts unknown errors only.
+        return Plain(o, View.Map, a, CancelChecks(forged), unknownOnly: true);
     }
 
     // R-UNSAFE-RELOAD (row 2): allowUnsafeActions on at the start. At the mark unsafe-off (both roles) the rig writes

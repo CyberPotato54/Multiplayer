@@ -162,7 +162,18 @@ namespace Multiplayer.Client
         static bool Prefix() =>
             FactionRepeater.Template(
                 Multiplayer.game?.worldComp.factionData,
-                d => d.storyteller.StorytellerTick(),
+                d =>
+                {
+                    QuestVerdictTurn.ForTurn();
+                    try
+                    {
+                        d.storyteller.StorytellerTick();
+                    }
+                    finally
+                    {
+                        QuestVerdictTurn.ForTurn();
+                    }
+                },
                 null,
                 ref ignore
             );

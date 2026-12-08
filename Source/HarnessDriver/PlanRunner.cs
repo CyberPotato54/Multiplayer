@@ -26,10 +26,16 @@ namespace Multiplayer.Harness.Driver
         private bool halted;
         private Verb current;
         private float pollStart;
+        private float lastRunStepAt = -1f;
+        private readonly HoldAccount hold = new HoldAccount();
 
         // Baseline of the timer += condition: the timer when the previous step finished (or at plan start) once the
         // instance is playing. -1 means it is not taken yet; the first playing frame takes it.
         private int timerBaseline = -1;
+
+        // The rig's phaseScale (see Init) and whether this process's first playing frame was checked for a late start.
+        private double phaseScale = 1.0;
+        private bool lateChecked;
 
         private bool hadClient;
         private bool wasPlaying;
@@ -138,10 +144,18 @@ namespace Multiplayer.Harness.Driver
                 Events.Write("hookerror", (EventLine.TextKey, "savehash " + job.Tick + ": not finished after 15 s"));
         }
 
-        public void Init(Plan plan, string planPath, EventWriter events)
+        /// <summary>phaseScale is the rig's harness.toml value (-mpphasescale, 1 without it): every verb's LimitSeconds is
+        /// multiplied by it. restarted is true for a process that the rig started again after a quit: it is not judged for
+        /// a late start, because its plan's timers are written for the run's first start.</summary>
+        public void Init(Plan plan, string planPath, EventWriter events, double phaseScale = 1.0, bool restarted = false)
         {
             this.plan = plan;
             Events = events;
+            this.phaseScale = phaseScale;
+            lateChecked = restarted;
+            Log.Message("[harness] phasescale=" + phaseScale.ToString("0.###", CultureInfo.InvariantCulture));
+            if (phaseScale != 1.0)
+                Events.Write("phasescale", ("value", phaseScale.ToString("0.###", CultureInfo.InvariantCulture)));
             HarnessDir = Path.GetDirectoryName(Path.GetFullPath(planPath)) ?? "";
             signalsPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(planPath)) ?? "", "signals.txt");
             errorWatch = ErrorWatch.Instance ?? ErrorWatch.Install(GenFilePaths.SaveDataFolderPath);
@@ -285,6 +299,16 @@ namespace Multiplayer.Harness.Driver
                 var timer = Mp.Timer();
                 Events.Write("playing", ("timer", timer.ToString()));
                 nextBeat = (timer / BeatInterval + 1) * BeatInterval;
+                if (!lateChecked)
+                {
+                    // Rig B: the joining role can play thousands of timers after its plan's first timed step. Those
+                    // steps then run at once, in a burst after the other role's actions. The verdict ends the run
+                    // inconclusive late-start.
+                    lateChecked = true;
+                    if (LateStartGuard.Check(plan.Steps, timer) is { } late)
+                        Events.Write(LateStartGuard.EventName, ("n", late.Step.ToString()), ("due", late.Due.ToString()),
+                            ("timer", late.Timer.ToString()), ("slack", LateStartGuard.Slack.ToString()));
+                }
             }
             if (!playing && wasPlaying)
             {
@@ -360,11 +384,23 @@ namespace Multiplayer.Harness.Driver
         private void RunStep(float now)
         {
             var step = plan.Steps[stepIndex];
+            var delta = lastRunStepAt < 0 ? 0f : now - lastRunStepAt;
+            lastRunStepAt = now;
+            // A step does not begin, and a begun verb is not polled, while the client cannot act (a join point's or an
+            // autosave's long event, a reload): the mod's synced writes would run on this PC only (CanActRule).
+            var canAct = Mp.CanAct();
 
             if (current == null)
             {
-                if (!ConditionHolds(step.Condition))
+                var gated = CanActRule.GatesBegin(step.Verb);
+                if (!ConditionHolds(step.Condition, gated ? canAct : true))
+                {
+                    // A step that is due but held for the client: its wait is bounded, and a step that is not due waits free.
+                    var due = gated && !canAct && ConditionHolds(step.Condition, true);
+                    if (hold.NoteBegin(gated, canAct, due, delta, phaseScale))
+                        FailHeld(step);
                     return;
+                }
                 if (!VerbTable.Factories.TryGetValue(step.Verb, out var factory))
                 {
                     FailStep(step, "unknown verb " + step.Verb);
@@ -384,6 +420,18 @@ namespace Multiplayer.Harness.Driver
                     return;
                 }
             }
+            else
+            {
+                // The wait for a long event does not count against the verb's limit; it has its own bound.
+                var held = hold.NotePoll(CanActRule.GatesPoll(step.Verb), canAct, delta, phaseScale, pollStart);
+                if (held.Held)
+                {
+                    pollStart = held.PollStart;
+                    if (held.Expired)
+                        FailHeld(step);
+                    return;
+                }
+            }
 
             try
             {
@@ -392,9 +440,11 @@ namespace Multiplayer.Harness.Driver
                     Events.Write("step", ("n", (stepIndex + 1).ToString()), ("verb", step.Verb), ("ok", "true"));
                     FinishStep();
                 }
-                else if (now - pollStart > current.LimitSeconds)
+                else
                 {
-                    FailStep(step, "timeout after " + current.LimitSeconds.ToString(CultureInfo.InvariantCulture) + " s");
+                    var limit = PhaseScale.Limit(current.LimitSeconds, phaseScale);
+                    if (now - pollStart > limit)
+                        FailStep(step, "timeout after " + limit.ToString(CultureInfo.InvariantCulture) + " s");
                 }
             }
             catch (Exception e)
@@ -403,9 +453,14 @@ namespace Multiplayer.Harness.Driver
             }
         }
 
+        private void FailHeld(PlanStep step) =>
+            FailStep(step, "waited " + hold.Waited.ToString("0", CultureInfo.InvariantCulture) +
+                           " s for the client to be able to act (a long event or a reload stayed current)");
+
         private void FinishStep()
         {
             current = null;
+            hold.Reset();
             stepIndex++;
             SkipTickSteps();
             timerBaseline = Mp.Playing() ? Mp.Timer() : -1;
@@ -425,28 +480,15 @@ namespace Multiplayer.Harness.Driver
             halted = true;
         }
 
-        private bool ConditionHolds(PlanCondition condition)
+        private bool ConditionHolds(PlanCondition condition, bool canAct = true)
         {
-            switch (condition.Kind)
-            {
-                case ConditionKind.Menu:
-                    return AtMenu();
-                case ConditionKind.Playing:
-                    return Mp.Playing();
-                case ConditionKind.TimerAtLeast:
-                    return Mp.Playing() && Mp.Timer() >= condition.Number;
-                case ConditionKind.TimerAfter:
-                    if (!Mp.Playing())
-                        return false;
-                    if (timerBaseline < 0)
-                        timerBaseline = Mp.Timer();
-                    return Mp.Timer() >= timerBaseline + condition.Number;
-                case ConditionKind.Event:
-                    return condition.Name != null &&
-                           (signals.Contains(condition.Name) || localSignals.Contains(condition.Name));
-                default:
-                    return false;
-            }
+            if (condition.Kind == ConditionKind.Menu)
+                return AtMenu();
+            if (condition.Kind == ConditionKind.TimerAfter && Mp.Playing() && timerBaseline < 0)
+                timerBaseline = Mp.Timer();
+            var playing = Mp.Playing();
+            return PlanCursor.Holds(condition, playing, playing ? Mp.Timer() : 0, timerBaseline,
+                name => signals.Contains(name) || localSignals.Contains(name), canAct);
         }
 
         internal static string FirstLine(Exception e)

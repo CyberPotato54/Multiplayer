@@ -289,6 +289,35 @@ public class BootstrapSettingsTest
         }
     }
 
+    // The first-run window opens by applying "dropin" to the copy of the remembered settings.
+    [Test]
+    public void ApplyFlat_DropIn_OnDefaultSettings_GivesTheCombinationTheWindowOpensWith()
+    {
+        var settings = new ServerSettings { pauseOnJoin = true, asyncTime = false, multifaction = false };
+
+        SettingsPresets.ApplyFlat(settings, "dropin");
+
+        Assert.That(settings.preset, Is.EqualTo("dropin"));
+        Assert.That(settings.asyncTime, Is.True);
+        Assert.That(settings.multifaction, Is.True);
+        Assert.That(settings.pauseOnJoin, Is.False);
+        Assert.That(settings.timeControl, Is.EqualTo(TimeControl.EveryoneControls));
+    }
+
+    // What a click-through server reads: the preset supplies the three keys that the file does not name.
+    [Test]
+    public void AFileWrittenFromTheDropInWindow_ReadsHoldsOnOwnersAndTwentySeconds()
+    {
+        var settings = new ServerSettings();
+        SettingsPresets.ApplyFlat(settings, "dropin");
+        var read = SettingsFile.Read(TomlSettings.Serialize(settings));
+
+        Assert.That(read.Problem, Is.Null);
+        Assert.That(read.Tables.Lag.HoldMaps, Is.True);
+        Assert.That(read.Tables.Lag.MapSpeed, Is.EqualTo(MapSpeedRule.Owners));
+        Assert.That(read.Tables.Lag.WaitSeconds, Is.EqualTo(20));
+    }
+
     [Test]
     public void Binder_RoundTripsThePresetName()
     {

@@ -77,10 +77,14 @@ public sealed class SavedLoginStore
 
     public SavedLogin? Find(string server, string user)
     {
-        server = server.ToLowerInvariant();
+        server = KeyOf(server);
         user = user.ToLowerInvariant();
         return entries.FirstOrDefault(e => e.Server == server && e.User == user);
     }
+
+    // The key of a server text: lower case, and an IPv6 lnl text in its bracketed form, so an entry 0.1.2 saved under the
+    // unbracketed text is the same entry (v0.1.3, A585).
+    private static string KeyOf(string server) => ConnectionText.Canonical(server.ToLowerInvariant());
 
     /// <summary>
     /// Replaces the entry of the same server and user and moves it last, keeps the newest 64 and writes the file.
@@ -90,7 +94,7 @@ public sealed class SavedLoginStore
     {
         var entry = login with
         {
-            Server = login.Server.ToLowerInvariant(),
+            Server = KeyOf(login.Server),
             User = login.User.ToLowerInvariant(),
             Saved = utcNow().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
         };
@@ -216,7 +220,7 @@ public sealed class SavedLoginStore
                 // A login key that does not parse is no saved login; the entry stays.
                 var loginKeyText = el.Attribute("loginKey") == null ? null : Read(el, "loginKey");
                 SavedKey.TryParse(loginKeyText, out var loginKey);
-                server = server!.ToLowerInvariant();
+                server = KeyOf(server!);
                 user = user!.ToLowerInvariant();
                 // A later line for the same pair replaces the earlier one and counts as the newest.
                 list.RemoveAll(e => e.Server == server && e.User == user);

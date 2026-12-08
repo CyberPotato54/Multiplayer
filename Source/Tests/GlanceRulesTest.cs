@@ -18,6 +18,12 @@ public class GlanceRulesTest
     [TestCase("lnl:[2001:db8::5]:30502", "2001:db8::5", 30502)]
     [TestCase("2001:db8::5", "2001:db8::5", 30502)]
     [TestCase("host:65535", "host", 65535)]
+    // The text 0.1.2 saved for an IPv6 server, without brackets: the probe goes where the join goes.
+    [TestCase("lnl:2001:db8::1:5100", "2001:db8::1", 5100)]
+    [TestCase("lnl:::1:30502", "::1", 30502)]
+    [TestCase("lnl:2001:db8::1", "2001:db8::1", 30502)]
+    [TestCase("lnl:1.2.3.4:5100", "1.2.3.4", 5100)]
+    [TestCase("lnl:host.example", "host.example", 30502)]
     public void TheTarget_IsParsed(string text, string host, int port)
     {
         Assert.That(GlanceRules.TryParseTarget(text, out var h, out var p), Is.True);

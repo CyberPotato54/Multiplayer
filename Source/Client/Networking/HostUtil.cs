@@ -9,8 +9,10 @@ using Multiplayer.Client.Comp;
 using Multiplayer.Client.Networking;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
 using RimWorld;
 using UnityEngine;
+using Multiplayer.Client.Patches;
 using Verse;
 
 namespace Multiplayer.Client
@@ -36,7 +38,7 @@ namespace Multiplayer.Client
 
             var serverConn = CreateLocalClient(settings);
             PrepareGame();
-            SetGameState(settings);
+            SetGameState(settings, fromReplay);
 
             Multiplayer.session.dataSnapshot = await CreateGameData();
 
@@ -50,6 +52,10 @@ namespace Multiplayer.Client
             Multiplayer.LocalServer.serverVerifier = serverVerifier.GetAwaiter().GetResult();
 
             StartLocalServer();
+
+            // The new server's records are all "no view" and a joiner starts its counts at 0 (the reload above carried none),
+            // so the host is counted on the map it shows only by reporting it now.
+            VTRSync.ReportViewAfterJoin();
         }
 
         private static void CreateSession(ServerSettings settings) =>
@@ -98,7 +104,7 @@ namespace Multiplayer.Client
             Multiplayer.session.AddMsg(Multiplayer.ReportProblemsText, false);
         }
 
-        private static void SetGameState(ServerSettings settings)
+        private static void SetGameState(ServerSettings settings, bool fromReplay)
         {
             Multiplayer.AsyncWorldTime.DesiredTimeSpeed = TimeSpeed.Paused;
             foreach (var map in Find.Maps)
@@ -112,12 +118,19 @@ namespace Multiplayer.Client
             Multiplayer.GameComp.logDesyncTraces = settings.desyncTraces;
             Multiplayer.GameComp.pauseOnLetter = settings.pauseOnLetter;
             Multiplayer.GameComp.timeControl = settings.timeControl;
+            // The mode a new world starts with; from here the world owns it and an admin may switch it. A world hosted from a
+            // replay already has its saved mode (an admin may have locked it), which the setting must not overwrite. A value that
+            // is no mode (it cannot arrive from a settings file, which refuses it) leaves the working default.
+            if (!fromReplay)
+                Multiplayer.GameComp.colonyDifficultyMode =
+                    (byte)(ColonyDifficultyModes.FromByte((byte)settings.colonyDifficulty) ?? ColonyDifficultyPolicy.DefaultMode);
         }
 
         private static async Task<GameDataSnapshot> CreateGameData()
         {
             await LongEventTask.ContinueInLongEvent("MpSaving", false);
-            return SaveLoad.CreateGameDataSnapshot(SaveLoad.SaveAndReload(), Multiplayer.GameComp.multifaction);
+            return SaveLoad.CreateGameDataSnapshot(SaveLoad.SaveAndReload(carryViewerCounts: false),
+                Multiplayer.GameComp.multifaction);
         }
 
         private static void SetupGameFromSingleplayer()
@@ -126,7 +139,14 @@ namespace Multiplayer.Client
 
             Multiplayer.game = new MultiplayerGame
             {
-                gameComp = new MultiplayerGameComp(),
+                // The marker of the old world repair starts at 0, not at the latest version a new game starts on: a single player
+                // save has never been through the repair, so the postfix of Game.LoadGame that SaveAndReload triggers runs every
+                // step once, on this host's own bytes. The snapshot the other clients load is made from the bytes saved BEFORE that
+                // reload (marker 0), so each of them runs every step on those same bytes when it loads them and gets the same result
+                // as the host; none of them loads already repaired bytes.
+                // A brand-new world takes the same path and every step is a no-op on it: the copy steps copy defaults (an unset stamp
+                // or an empty vanilla table copies nothing) and the clamps clamp stamps that are not ahead.
+                gameComp = new MultiplayerGameComp { colonyClockRules = 0 },
                 asyncWorldTimeComp = new AsyncWorldTimeComp(Find.World) { worldTicks = Find.TickManager.TicksGame },
                 worldComp = worldComp
             };
@@ -201,7 +221,8 @@ namespace Multiplayer.Client
         {
             var server = Multiplayer.LocalServer;
             var player = server.playerManager.OnConnected(serverConnection);
-            server.playerManager.MakeHost(player);
+            // A save made on a standalone server during a sit carries its table; a hosted game clears it (see MakeHost)
+            server.playerManager.MakeHost(player, Multiplayer.game?.gameComp?.sitters is { Count: > 0 });
             // Normally set during ClientJoiningState, but when hosting we skip straight through to the playing state.
             Multiplayer.session.playerId = player.id;
         }

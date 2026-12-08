@@ -118,6 +118,22 @@ namespace Multiplayer.Common
             SentCmds++;
         }
 
+        /// <summary>
+        /// Adds a command to the log of the join point being created, and to nothing else: it is not sent, and the log
+        /// that the running join point replaces does not hold it. Its tick and position are those of a command sent now,
+        /// so it runs first for a joiner. Only the start of a join point calls this, before any later command is stored.
+        /// </summary>
+        public void AddToJoinPointLog(CommandType cmdType, int factionId, int mapId, byte[] data)
+        {
+            server.CheckServerThread();
+            var tmp = server.worldData.tmpMapCmds ?? throw new InvalidOperationException("No join point is being created");
+            var cmd = new ScheduledCommand(cmdType, server.gameTimer, factionId, mapId, ScheduledCommand.NoPlayer, data)
+            {
+                order = NextOrder()
+            };
+            tmp.GetOrAddNew(mapId).Add(ScheduledCommand.Serialize(cmd));
+        }
+
         // The send position of the next stored command (ScheduledCommand.order). It only grows. When the log object
         // changes (a join point swaps in tmpMapCmds, a load fills a new one) or after ContinueOrderAfterLoad, it is
         // raised past the newest position the log holds: a server that loads stored command files starts at 0 and

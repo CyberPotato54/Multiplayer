@@ -26,8 +26,7 @@ public class ChoiceLetterBadgeWiringTest
         Assert.That(body, Does.Contain("Find.LetterStack.LettersListForReading"));
         Assert.That(body, Does.Contain("LetterAnswers.IsChoiceLetter(letter)"));
         Assert.That(body, Does.Contain("timed.CanShowInLetterStack"));
-        Assert.That(body, Does.Contain("timed.disappearAtTick-now"));
-        Assert.That(body, Does.Contain("Find.TickManager.TicksGame"));
+        Assert.That(body, Does.Contain("timed.disappearAtTick-LetterClock.Ticks(timed)"));
     }
 
     [Test]
@@ -65,13 +64,63 @@ public class ChoiceLetterBadgeWiringTest
         Assert.That(Squash(postfix.ToString()), Does.Not.Contain("TicksGame"));
     }
 
+    // The badge reads the letter's own clock (LetterClock), never the clock in force; only the label postfix compares the two.
     [Test]
-    public void OnlyTheCapture_ReadsTheClock()
+    public void TheBadgeClass_ReadsNoViewClock_OnlyTheLabelPostfixDoes()
     {
         var root = ClientSource.Root(Badge);
         var readers = root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>()
             .Where(m => m.ToString().Contains("TicksGame")).Select(m => m.Identifier.Text).ToList();
-        Assert.That(readers, Is.EqualTo(new[] { "OpenChoices" }));
+        Assert.That(readers, Is.EqualTo(new[] { "Postfix" }));
+        Assert.That(Squash(ClientSource.Method(Badge, "LetterLabelOnOwnClock", "Postfix").ToString()),
+            Does.Contain("Find.TickManager.TicksGame"));
+    }
+
+    [Test]
+    public void TheLabelPostfix_PatchesTheTimedLettersLabel_ForHeldChoiceLettersOnly()
+    {
+        var text = Squash(File.ReadAllText(ClientSource.File(Badge)));
+        Assert.That(text, Does.Contain("[HarmonyPatch(typeof(LetterWithTimeout),\"PostProcessedLabel\")]"));
+
+        var postfix = ClientSource.Method(Badge, "LetterLabelOnOwnClock", "Postfix");
+        var calls = string.Join(",", ClientSource.Calls(postfix));
+        Assert.That(calls, Does.Contain("LetterAnswers.IsChoiceLetter"));
+        Assert.That(calls, Does.Contain("LetterClock.Ticks"));
+        Assert.That(calls, Does.Contain("LetterTimeoutLabel.Rewrite"));
+        Assert.That(Squash(postfix.ToString()), Does.Contain("refstring__result"));
+    }
+
+    [Test]
+    public void TheLabelPostfix_ChangesTheTextOnly_AndNeverWhenTheLetterLeavesTheStack()
+    {
+        InterfaceOnly.AssertClean(Badge);
+        var postfix = Squash(ClientSource.Method(Badge, "LetterLabelOnOwnClock", "Postfix").ToString());
+        Assert.That(postfix, Does.Not.Contain("disappearAtTick="));
+        Assert.That(postfix, Does.Not.Contain("TimeoutPassed"));
+        var text = Squash(File.ReadAllText(ClientSource.File(Badge)));
+        Assert.That(text, Does.Not.Contain("nameof(LetterWithTimeout.TimeoutPassed)"));
+        Assert.That(text, Does.Not.Contain("LastTickBeforeTimeout"));
+    }
+
+    private const string Clock = "Factions/LetterClock.cs";
+
+    [Test]
+    public void LetterClock_ReadsOnlySyncedClocks()
+    {
+        var text = Squash(File.ReadAllText(ClientSource.File(Clock)));
+        Assert.That(text, Does.Contain("AsyncTime()"));
+        Assert.That(text, Does.Contain("TryGetCachedQuestMap"));
+        Assert.That(text, Does.Contain("worldTicks"));
+        foreach (var banned in new[] { "Find.CurrentMap", "Find.Maps", "Rand.", "Faction.OfPlayer" })
+            Assert.That(text, Does.Not.Contain(banned), banned);
+        InterfaceOnly.AssertClean(Clock);
+    }
+
+    [Test]
+    public void LetterClock_FallsBackToTheClockInForce_WithoutAsyncTime()
+    {
+        var ticks = Squash(ClientSource.Method(Clock, "LetterClock", "Ticks").ToString());
+        Assert.That(ticks, Does.Contain("if(Multiplayer.Client==null||!Multiplayer.GameComp.asyncTime)returnFind.TickManager.TicksGame;"));
     }
 
     [Test]

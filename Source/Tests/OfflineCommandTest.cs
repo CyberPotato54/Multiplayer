@@ -142,6 +142,7 @@ public class OfflineCommandTest
     [Test]
     public void Claim_WithoutArgument_UsesTheViewedMap()
     {
+        server.worldData.mapData[8] = [1];
         Run(ben, "offline claim");
 
         Assert.That(owners.OwnerOf(8), Is.EqualTo(17));
@@ -312,6 +313,7 @@ public class OfflineCommandTest
     [Test]
     public void Claim_Auto_WhileInactive_DoesNothing()
     {
+        server.worldData.mapData[9] = [1];
         using var detail = new DetailCapture();
         server.offlinePolicy = new OfflinePolicy(server, owners, server.lagPolicy!.Gate, false);
         var before = Chat(anna).Count;
@@ -470,6 +472,8 @@ public class OfflineCommandTest
     [Test]
     public void Limit_TwentyAMinutePerAccount_ConsoleUnlimited()
     {
+        for (var i = 0; i < 20; i++) server.worldData.mapData[20 + i] = [1];
+        server.worldData.mapData[90] = [1];
         for (var i = 0; i < 20; i++) Run(ben, $"offline claim {20 + i}");
         var count = Chat(anna).Count(l => l.Contains("claimed map"));
         Assert.That(count, Is.EqualTo(8 - 2));
@@ -489,6 +493,8 @@ public class OfflineCommandTest
     [Test]
     public void Limit_CountsClaimUnclaimAndAssignTogether()
     {
+        for (var i = 0; i < 8; i++) server.worldData.mapData[30 + i] = [1];
+        server.worldData.mapData[71] = [1];
         memory.AddMember("anna", "anna", 14, "test");
         for (var i = 0; i < 8; i++) Run(anna, $"offline claim {30 + i}");
         for (var i = 0; i < 6; i++) Run(anna, $"offline assign {50 + i} 14");

@@ -67,7 +67,7 @@ public static class RejoinMenu
         if (!ConnectorRegistry.TryParse(connect, out var connector)) return;
 
         if (Event.current.shift)
-            SavedLogins.Policy.RequestWindowFor(connect, Multiplayer.username, LoginWindowMode.LogIn);
+            SavedLogins.Policy.RequestWindowFor(connector.GetConnectionString(), Multiplayer.username, LoginWindowMode.LogIn);
 
         ClientUtil.TryConnectWithWindow(connector);
     }

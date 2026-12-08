@@ -63,18 +63,21 @@ namespace Multiplayer.Client
                 .TransformField("things", Serializer.SimpleReader(() => Find.CurrentMap.listerThings.AllThings)).SetContext(SyncContext.CurrentMap);
             SyncMethod.LambdaInGetter(typeof(Designator), nameof(Designator.RightClickFloatMenuOptions), 1).SetContext(SyncContext.CurrentMap); // Remove all designations
 
-            SyncDelegate.Lambda(typeof(SettleInEmptyTileUtility), nameof(SettleInEmptyTileUtility.SetupCamp), 0);
+            // Set up camp: the owner of the caravan, on a tile that can still take a new map (the camp button's own test, run again when the
+            // command executes, so a camp after another colony settled the tile does not hand that colony's settlement over)
+            SyncDelegate.Lambda(typeof(SettleInEmptyTileUtility), nameof(SettleInEmptyTileUtility.SetupCamp), 0)
+                .CancelIf(SettleGuard.RefusesOccupiedCampTile).OwnedBy(CommandOwners.CaravanOfClosure);
 
             SyncDelegate.Lambda(typeof(Caravan), nameof(Caravan.GetRefuelGizmo), 2); // Fill shuttle from cargo on world map
 
-            SyncDelegate.Lambda(typeof(CaravanAbandonOrBanishUtility), nameof(CaravanAbandonOrBanishUtility.TryAbandonOrBanishViaInterface), 1, [typeof(Thing), typeof(Caravan)]).CancelIfAnyFieldNull(); // Abandon caravan thing
-            SyncDelegate.Lambda(typeof(CaravanAbandonOrBanishUtility), nameof(CaravanAbandonOrBanishUtility.TryAbandonOrBanishViaInterface), 0, [typeof(TransferableImmutable), typeof(Caravan)]).CancelIfAnyFieldNull(); // Abandon caravan transferable
+            SyncDelegate.Lambda(typeof(CaravanAbandonOrBanishUtility), nameof(CaravanAbandonOrBanishUtility.TryAbandonOrBanishViaInterface), 1, [typeof(Thing), typeof(Caravan)]).CancelIfAnyFieldNull().OwnedBy(CommandOwners.CaravanOfClosure).RefusedForSitters(); // Abandon caravan thing
+            SyncDelegate.Lambda(typeof(CaravanAbandonOrBanishUtility), nameof(CaravanAbandonOrBanishUtility.TryAbandonOrBanishViaInterface), 0, [typeof(TransferableImmutable), typeof(Caravan)]).CancelIfAnyFieldNull().OwnedBy(CommandOwners.CaravanOfClosure).RefusedForSitters(); // Abandon caravan transferable
 
-            SyncDelegate.Lambda(typeof(CaravanAbandonOrBanishUtility), nameof(CaravanAbandonOrBanishUtility.TryAbandonSpecificCountViaInterface), 0, [typeof(Thing), typeof(Caravan)]).CancelIfAnyFieldNull();                  // Abandon thing specific count
-            SyncDelegate.Lambda(typeof(CaravanAbandonOrBanishUtility), nameof(CaravanAbandonOrBanishUtility.TryAbandonSpecificCountViaInterface), 0, [typeof(TransferableImmutable), typeof(Caravan)]).CancelIfAnyFieldNull();  // Abandon transferable specific count
+            SyncDelegate.Lambda(typeof(CaravanAbandonOrBanishUtility), nameof(CaravanAbandonOrBanishUtility.TryAbandonSpecificCountViaInterface), 0, [typeof(Thing), typeof(Caravan)]).CancelIfAnyFieldNull().OwnedBy(CommandOwners.CaravanOfClosure).RefusedForSitters();                  // Abandon thing specific count
+            SyncDelegate.Lambda(typeof(CaravanAbandonOrBanishUtility), nameof(CaravanAbandonOrBanishUtility.TryAbandonSpecificCountViaInterface), 0, [typeof(TransferableImmutable), typeof(Caravan)]).CancelIfAnyFieldNull().OwnedBy(CommandOwners.CaravanOfClosure).RefusedForSitters();  // Abandon transferable specific count
 
             SyncDelegate.Lambda(typeof(CaravanVisitUtility), nameof(CaravanVisitUtility.TradeCommand), 0).CancelIfAnyFieldNull();       // Caravan trade with settlement
-            SyncDelegate.Lambda(typeof(FactionGiftUtility), nameof(FactionGiftUtility.OfferGiftsCommand), 0).CancelIfAnyFieldNull();    // Caravan offer gifts
+            SyncDelegate.Lambda(typeof(FactionGiftUtility), nameof(FactionGiftUtility.OfferGiftsCommand), 0).CancelIfAnyFieldNull().RefusedForSitters();    // Caravan offer gifts
 
             SyncDelegate.Lambda(typeof(Building_Bed), nameof(Building_Bed.GetBedRestFloatMenuOption), 0).CancelIfAnyFieldNull(); // Use medical bed
 
@@ -84,7 +87,7 @@ namespace Multiplayer.Client
             SyncMethod.Lambda(typeof(CompRefuelable), nameof(CompRefuelable.CompGetGizmosExtra), 4).SetDebugOnly();     // -20% fuel
             SyncMethod.Lambda(typeof(CompRefuelable), nameof(CompRefuelable.CompGetGizmosExtra), 5).SetDebugOnly();     // Set fuel to max
 
-            SyncMethod.Lambda(typeof(CompShuttle), nameof(CompShuttle.CompGetGizmosExtra), 1);  // Toggle autoload
+            SyncMethod.Lambda(typeof(CompShuttle), nameof(CompShuttle.CompGetGizmosExtra), 1).RefusedForSitters();  // Toggle autoload: only a quest shuttle offers it, and it loads what the shuttle then takes away by itself
 
             SyncDelegate.LocalFunc(typeof(RoyalTitlePermitWorker_CallShuttle), nameof(RoyalTitlePermitWorker_CallShuttle.CallShuttleToCaravan), "Launch").ExposeParameter(1);  // Call shuttle permit on caravan
 
@@ -105,8 +108,8 @@ namespace Multiplayer.Client
             SyncMethod.Lambda(typeof(CompPilotConsole), nameof(CompPilotConsole.CompGetGizmosExtra), 1).SetDebugOnly(); // Dev launch instantly
             SyncMethod.Lambda(typeof(CompPilotConsole), nameof(CompPilotConsole.CompGetGizmosExtra), 2).SetDebugOnly(); // Dev reset cooldown
             SyncDelegate.Lambda(typeof(CompPilotConsole), nameof(CompPilotConsole.StartChoosingDestination_NewTemp), 4);  // Cancel gravship tile picker
-            SyncDelegate.Lambda(typeof(CompPilotConsole), nameof(CompPilotConsole.StartChoosingDestination_NewTemp), 5);  // Launch to the confirmed tile: the settle action CheckConfirmSettle runs
-            SyncDelegate.Lambda(typeof(RitualOutcomeEffectWorker_GravshipLaunch), nameof(RitualOutcomeEffectWorker_GravshipLaunch.Apply), 0); // Confirm gravship prelaunch dialog
+            SyncDelegate.Lambda(typeof(CompPilotConsole), nameof(CompPilotConsole.StartChoosingDestination_NewTemp), 5).RefusedForSitters();  // Launch to the confirmed tile: the settle action CheckConfirmSettle runs; the colony moves, so a sitter may not
+            SyncDelegate.Lambda(typeof(RitualOutcomeEffectWorker_GravshipLaunch), nameof(RitualOutcomeEffectWorker_GravshipLaunch.Apply), 0).RefusedForSitters(); // Confirm gravship prelaunch dialog: the launch itself, so a sitter may not
             SyncDelegate.Lambda(typeof(GravshipUtility), nameof(GravshipUtility.PreLaunchConfirmation), 4).SetContext(SyncContext.MapSelected); // Cancel gravship prelaunch dialog
 
             // Biosculpter pod
@@ -122,7 +125,7 @@ namespace Multiplayer.Client
             SyncDelegate.Lambda(typeof(ITab_Pawn_Visitor), nameof(ITab_Pawn_Visitor.DoSlaveTab), 6).SetContext(SyncContext.MapSelected).CancelIfNoSelectedMapObjects();     // Cancel setting slave mode to execution
 
             SyncMethod.Lambda(typeof(ShipJob_Wait), nameof(ShipJob_Wait.GetJobGizmos), 0);  // Dismiss (unload) shuttle
-            SyncMethod.Lambda(typeof(ShipJob_Wait), nameof(ShipJob_Wait.GetJobGizmos), 1);  // Send loaded shuttle
+            SyncMethod.Lambda(typeof(ShipJob_Wait), nameof(ShipJob_Wait.GetJobGizmos), 1).RefusedForSitters();  // Send loaded shuttle: the cargo and people are gone for good
 
             SyncMethod.Lambda(typeof(Building_PodLauncher), nameof(Building_PodLauncher.GetGizmos), 0);  // Pod launcher gizmo: Build pod
             SyncMethod.Register(typeof(Building_PodLauncher), nameof(Building_PodLauncher.ToggleAutoBuildTransportPods));  // Pod launcher gizmo: toggle auto build
@@ -289,6 +292,8 @@ namespace Multiplayer.Client
             InitRituals();
             InitChoiceLetters();
             InitDevTools();
+            SitterDialogOptions.Resolve(); // D7: finds the two dialog options a sitter may not choose
+            GiftLaunchInCommand.ResolveSitterFields(); // D7: finds the caravan field of a gift to a caravan
         }
 
         private static void InitRituals()
@@ -353,7 +358,7 @@ namespace Multiplayer.Client
                 LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter_AcceptVisitors), nameof(ChoiceLetter_AcceptVisitors.Option_RejectWithCharityConfirmation), 1))
                     .method); // Reject visitors join offer
 
-            LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter_RansomDemand), nameof(ChoiceLetter_RansomDemand.Choices), 0)); // Accept ransom demand
+            LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter_RansomDemand), nameof(ChoiceLetter_RansomDemand.Choices), 0), refusedForSitters: true); // Accept ransom demand: the silver leaves
             CloseDialogsForExpiredLetters.RegisterDefaultLetterChoice(
                 LetterChoice(SyncMethod.LambdaInGetter(typeof(ChoiceLetter), nameof(ChoiceLetter.Option_Reject), 0))
                     .method, typeof(ChoiceLetter_RansomDemand)); // Generic reject (currently only used by ransom demand)
@@ -384,9 +389,12 @@ namespace Multiplayer.Client
         // without multifaction both pass through, so the double answer within one colony stays as on dev. The expiry
         // default choice calls the method directly, outside Handle, and is unreachable in MP (DontAutoOpenLettersOnTimeout).
         // A refuse predicate also cancels the command, before the mark, so a refused command leaves the letter open.
+        // refusedForSitters: a colony sitter's answer does nothing and leaves the letter open (D7, SyncMethod.RefusedForSitters)
         private static SyncMethod LetterChoice(SyncMethod sync, System.Func<Letter, bool> answers = null,
-            System.Func<object, bool> refuse = null)
+            System.Func<object, bool> refuse = null, bool refusedForSitters = false)
         {
+            if (refusedForSitters)
+                sync.RefusedForSitters();
             sync.CancelIf((target, _) => LetterAnswers.IsAnswered(target) || refuse != null && refuse(target));
             sync.SetPreInvoke((target, _) => LetterAnswers.MarkAnswered(target, answers));
             return sync;

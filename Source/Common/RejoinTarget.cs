@@ -10,6 +10,19 @@ public static class ConnectionText
     private const string SteamPrefix = "steam:";
 
     /// <summary>
+    /// The one key form of a join text (v0.1.3, A585): an <c>lnl:</c> text for an IPv6 host that parses becomes
+    /// <c>lnl:[host]:port</c>, so the text 0.1.2 wrote without brackets and the bracketed one are the same key. Any other
+    /// text, including an IPv4 or host name text, is returned unchanged.
+    /// </summary>
+    public static string Canonical(string connect)
+    {
+        if (!connect.StartsWith(LiteNetPrefix, StringComparison.Ordinal)) return connect;
+        if (!LnlAddress.TryParse(connect.Substring(LiteNetPrefix.Length), MultiplayerServer.DefaultPort, out var host, out var port))
+            return connect;
+        return host.IndexOf(':') < 0 ? connect : LiteNetPrefix + LnlAddress.Format(host, port);
+    }
+
+    /// <summary>
     /// <c>lnl:host:port</c> gives the host (an IPv6 address keeps its brackets), <c>steam:id</c> gives "Steam",
     /// anything else gives null.
     /// </summary>
@@ -21,6 +34,13 @@ public static class ConnectionText
         if (!connect.StartsWith(LiteNetPrefix, StringComparison.Ordinal)) return null;
 
         var rest = connect.Substring(LiteNetPrefix.Length);
+
+        // An unbracketed text with several colons is the IPv6 text that 0.1.2 saved: the address is whatever LnlAddress reads
+        // (never the part up to the first colon). It is shown in brackets, as the writer now writes it.
+        if (!rest.StartsWith("[", StringComparison.Ordinal) && rest.IndexOf(':') != rest.LastIndexOf(':') &&
+            LnlAddress.TryParse(rest, MultiplayerServer.DefaultPort, out var parsed, out _))
+            return parsed.IndexOf(':') < 0 ? parsed : "[" + parsed + "]";
+
         int end;
         if (rest.StartsWith("[", StringComparison.Ordinal))
         {

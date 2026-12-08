@@ -11,7 +11,11 @@ namespace Multiplayer.Common;
 public readonly record struct SyncSegment(string Reference, int FirstTick, int LastTick, int Expected,
     int Compared, int Dropped, string ClosedBy);
 
-/// <summary>Desync check counters of one player name. Ticks with no value are -1.</summary>
+/// <summary>
+/// Desync check counters of one player name. Ticks with no value are -1. DivergedTick is the tick of the first
+/// mismatch of the latest divergence: it stays after the flag clears (a clean window after a rejoin or a reference change), so a reader can
+/// still tell that the player once diverged.
+/// </summary>
 public readonly record struct SyncStats(string Player, bool IsReference, int Expected, int Compared,
     int Dropped, int LastComparedTick, bool Diverged, int DivergedTick, string? Mismatch,
     IReadOnlyList<SyncSegment> Segments);
@@ -41,6 +45,8 @@ internal sealed class SyncStatsBook(Func<string, bool> isConnected)
         public int Expected, Compared, Dropped;
         public int LastComparedTick = -1;
         public bool Diverged;
+        // Set when the segment that held the divergence closes; the first clean window after it clears Diverged.
+        public bool AwaitingClean;
         public int DivergedTick = -1;
         public string? Mismatch;
         public readonly List<Segment> Segments = new();
@@ -100,11 +106,19 @@ internal sealed class SyncStatsBook(Func<string, bool> isConnected)
         entry.Compared++;
         entry.LastComparedTick = tick;
 
-        if (mismatch != null && !entry.Diverged)
+        // A mismatch after the segment of the old divergence closed is a new divergence, so it takes the new tick.
+        if (mismatch != null && (!entry.Diverged || entry.AwaitingClean))
         {
             entry.Diverged = true;
+            entry.AwaitingClean = false;
             entry.DivergedTick = tick;
             entry.Mismatch = mismatch;
+        }
+        else if (mismatch == null && entry.Diverged && entry.AwaitingClean)
+        {
+            entry.Diverged = false;
+            entry.AwaitingClean = false;
+            entry.Mismatch = null;
         }
     }
 
@@ -118,15 +132,19 @@ internal sealed class SyncStatsBook(Func<string, bool> isConnected)
 
     public void Close(string player, string closedBy)
     {
-        if (!Unnamed(player) && entries.TryGetValue(player, out var entry) && entry.Open is { } open)
-            open.ClosedBy = closedBy;
+        if (Unnamed(player) || !entries.TryGetValue(player, out var entry) || entry.Open is not { } open) return;
+        open.ClosedBy = closedBy;
+        if (entry.Diverged) entry.AwaitingClean = true;
     }
 
     public void CloseAll(string closedBy)
     {
         foreach (var entry in entries.Values)
             if (entry.Open is { } open)
+            {
                 open.ClosedBy = closedBy;
+                if (entry.Diverged) entry.AwaitingClean = true;
+            }
     }
 
     public IReadOnlyList<SyncStats> Stats(string? referenceName)

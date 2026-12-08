@@ -294,6 +294,11 @@ namespace Multiplayer.Client
                 }
 
                 ClientTiming.Ticks.AddTickable(tickable.TickableId, TimingClock.Ms(start, TimingClock.Timestamp()));
+
+                // A map that removed itself inside its own tick (a labyrinth deleting its pocket map, the metal hell
+                // closing) is never ticked again: vanilla ticks a map once per tick, and a removed map is not in
+                // Find.Maps for the next one. The rest of this timer's batch would tick a disposed map.
+                if (tickable is AsyncTimeComp time && time.MapGone) break;
             }
         }
 

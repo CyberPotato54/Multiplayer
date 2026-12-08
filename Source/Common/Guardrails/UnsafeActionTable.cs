@@ -33,6 +33,15 @@ public static class UnsafeActionTable
         new UnsafeAction("MONO-AWAKEN", "void awakening", "The void monolith",
             new[] { "MonoAwakenGizmoGuard", "MonoAwakenOptionGuard" },
             new[] { "OrderedJobCancel", "MonolithOrderActivationCancel", "MonolithActivateCancel" }),
+        // The Archonexus quests that found a new colony (QuestPart_NewColony): the move runs from a dialog's callbacks on
+        // the clicking PC only. Stays until a synced colony move exists.
+        new UnsafeAction("ARCHON-MOVE", "the Archonexus colony move", "The Archonexus colony move",
+            new[] { "ArchonexusAcceptGuard" }, new[] { "ArchonexusAcceptCancel" }),
+        // Pods and shuttles to an orbit destination (a space site, an orbit map or a site in orbit): the space map that
+        // arrival makes is not safe in multiplayer yet. Stays until the space map is.
+        new UnsafeAction("ORBIT-TRAVEL", "orbit travel", "Gravships and orbit",
+            new[] { "OrbitTravelGuard", "OrbitTravelSiteGuard", "OrbitTravelAttackGuard", "OrbitTravelMapGuard", "OrbitTravelShuttleMapGuard" },
+            new[] { "OrbitTravelCancel" }),
     };
 
     /// <exception cref="KeyNotFoundException">No entry has this id.</exception>

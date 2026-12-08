@@ -49,7 +49,30 @@ public static class ViewRecallClient
     public static bool Pending
     {
         get => pending;
-        set { pending = value; pendingSince = 0f; escapePressed = false; if (value) capturedSession = null; }
+        set
+        {
+            pending = value; pendingSince = 0f; escapePressed = false;
+            if (value)
+            {
+                capturedSession = null;
+                retryGate.Cancel();
+                retryDue = false;
+                retryMemory = null;
+            }
+        }
+    }
+
+    // The one-shot retry of a join-time restore that ended NotMine (a returning player who picks the colony after the join).
+    // It is its own flag, not Pending, so the away window is not delayed. While it is armed the loaded memory is kept and the
+    // sampler and the leave save write nothing, so the default camera does not overwrite the remembered view.
+    private static readonly ViewRetry retryGate = new();
+    private static ViewMemory? retryMemory;
+    private static bool retryDue;
+
+    /// <summary>The own faction changed (a successful change in ClientPlayingState.HandleSetFaction): the armed retry may run.</summary>
+    public static void NoteOwnFactionChanged()
+    {
+        if (retryGate.SuppressesWrites(Time.realtimeSinceStartup)) retryDue = true;
     }
 
     private static bool pending;
@@ -110,6 +133,7 @@ public static class ViewRecallClient
                 return 0f;
             }
 
+            RetryTick();
             Sample();
         }
         catch (Exception e)
@@ -127,6 +151,9 @@ public static class ViewRecallClient
         var now = Time.realtimeSinceStartup;
         if (now - lastSample < SampleSeconds) return;
         lastSample = now;
+
+        // Not while a retry of the restore is armed: the camera is still the default one and would overwrite the memory.
+        if (retryGate.SuppressesWrites(now)) return;
 
         // Not while the join catches up: the camera is still the default one then.
         if (!Multiplayer.InInterface || TickPatch.Simulating) return;
@@ -187,6 +214,13 @@ public static class ViewRecallClient
             // The snapshots are saved even when no view can be read; the recorder has its own try.
             AwayRecorder.SaveSnapshots();
 
+            // A leave while the retry is armed has the default camera: only the leave time is saved.
+            if (retryGate.SuppressesWrites(Time.realtimeSinceStartup))
+            {
+                MemoryStore.Update(memory => memory.LastLeaveUnix = Now());
+                return;
+            }
+
             var key = MemoryStore.CurrentKey();
             var view = ReadView() ?? (sampledKey == key ? sampled : null);
             if (view == null) return;
@@ -215,13 +249,39 @@ public static class ViewRecallClient
 
     private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-    private static void Restore()
+    private static bool Idle() =>
+        Multiplayer.InInterface && !TickPatch.Simulating && Find.WindowStack.WindowOfType<DisconnectedWindow>() == null &&
+        Find.Maps.Count > 0 && Find.CurrentMap != null;
+
+    private static bool OwnHasMap() =>
+        Find.WorldObjects.Settlements.Any(s => s.Faction == Multiplayer.RealPlayerFaction && s.HasMap);
+
+    // Runs the armed retry once, when the own faction has a map and the game is idle; gives up at the timeout.
+    private static void RetryTick()
     {
-        var dropped = droppedAt;
-        var reconnecting = reconnectingNow;
+        if (!retryDue) return;
+        var now = Time.realtimeSinceStartup;
+        if (!retryGate.SuppressesWrites(now))
+        {
+            retryDue = false;
+            retryGate.TryRun(now, false);
+            return;
+        }
+
+        if (Idle() && retryGate.TryRun(now, OwnHasMap()))
+        {
+            retryDue = false;
+            Restore(retry: true);
+        }
+    }
+
+    private static void Restore(bool retry = false)
+    {
+        var dropped = retry ? -1f : droppedAt;
+        var reconnecting = !retry && reconnectingNow;
         droppedAt = -1f;
         reconnectingNow = false;
-        var skipped = escapePressed && Time.realtimeSinceStartup - pendingSince <= EscapeGraceSeconds;
+        var skipped = !retry && escapePressed && Time.realtimeSinceStartup - pendingSince <= EscapeGraceSeconds;
 
         // Cleared first: a throw below must not run the restore again on the next frame.
         Pending = false;
@@ -232,14 +292,14 @@ public static class ViewRecallClient
             return;
         }
 
-        var view = MemoryStore.Load(MemoryStore.CurrentKey()).View;
+        var view = retry && retryMemory != null ? retryMemory : MemoryStore.Load(MemoryStore.CurrentKey()).View;
         if (view == null)
         {
             Record("none", -1, "nofile");
             return;
         }
 
-        var ownHasMap = Find.WorldObjects.Settlements.Any(s => s.Faction == Multiplayer.RealPlayerFaction && s.HasMap);
+        var ownHasMap = OwnHasMap();
         var thingMap = -1;
         if (view.SelectedThingId != 0 && Multiplayer.ThingsById.TryGetValue(view.SelectedThingId, out var remembered) &&
             remembered is Pawn { Spawned: true } spawned)
@@ -252,6 +312,13 @@ public static class ViewRecallClient
         // Only a map view comes back. A world view (an older file) is left alone: the join already shows a map.
         if (decision.Action != ViewAction.Map)
         {
+            // NotMine: a returning player may pick the colony after the join. Keep the memory and wait for that, once.
+            if (!retry && decision.Reason == ViewSkip.NotMine)
+            {
+                retryMemory = view;
+                retryGate.Restored(ViewSkip.NotMine, Time.realtimeSinceStartup);
+            }
+
             Record("none", -1, decision.Action == ViewAction.World ? "world" : decision.Reason.ToString());
             return;
         }

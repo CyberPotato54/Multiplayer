@@ -19,9 +19,15 @@ public sealed class LagSettings
     public int WaitSeconds { get; init; }
     public int CatchUpTicks { get; init; } = 30;
     public bool HoldMaps { get; init; }
+
+    /// <summary>True when holdMaps is in the file, or a preset supplied it. Only the start hint reads it.</summary>
+    public bool HoldMapsWritten { get; init; }
     public int ReassertSeconds { get; init; } = 300;
     public int MaxMapsPerFaction { get; init; } = 8;
     public MapSpeedRule MapSpeed { get; init; } = MapSpeedRule.Everyone;
+
+    /// <summary>The longest a colony sitter may run an absent colony, in hours; 0 turns sitters off.</summary>
+    public int SitterMaxHours { get; init; } = 48;
 
     public LagLimits Limits => new(PauseBehindTicks, MaxSlowdownPercent / 100f, MaxFrameTimePercent / 100f);
 
@@ -40,10 +46,12 @@ public sealed class LagSettings
         var wait = lag.Int("waitSeconds", 0, 0, 3600);
         var catchUp = lag.Int("catchUpTicks", 30, 5, 600);
 
+        var holdWritten = offline.Has("holdMaps");
         var hold = offline.Bool("holdMaps", false);
         var reassert = offline.Int("reassertSeconds", 300, 0, 3600);
         var maxMaps = offline.Int("maxMapsPerFaction", 8, 1, 32);
         var speed = offline.Enum("mapSpeed", MapSpeedRule.Everyone);
+        var sitterHours = offline.Int("sitterMaxHours", 48, 0, 336);
 
         // A value out of range falls back to its default and records a problem, so the cross check runs only
         // while no problem exists.
@@ -58,9 +66,11 @@ public sealed class LagSettings
             WaitSeconds = wait,
             CatchUpTicks = catchUp,
             HoldMaps = hold,
+            HoldMapsWritten = holdWritten,
             ReassertSeconds = reassert,
             MaxMapsPerFaction = maxMaps,
-            MapSpeed = speed
+            MapSpeed = speed,
+            SitterMaxHours = sitterHours
         };
     }
 }

@@ -143,7 +143,7 @@ public class ViewRecallWiringTest
     public void SettingOrClearingPending_ResetsTheEscapeState()
     {
         var text = Squash(File.ReadAllText(ClientSource.File(Client)));
-        Assert.That(text, Does.Contain("set{pending=value;pendingSince=0f;escapePressed=false;if(value)capturedSession=null;}"));
+        Assert.That(text, Does.Contain("set{pending=value;pendingSince=0f;escapePressed=false;if(value){capturedSession=null;retryGate.Cancel();retryDue=false;retryMemory=null;}}"));
     }
 
     [Test]

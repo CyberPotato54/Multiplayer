@@ -43,6 +43,11 @@ public class StopPersistenceTest
         return server;
     }
 
+    // What Saved/world_cmds.dat holds, read as the file (a load keeps the PlayerCount commands in it).
+    private List<CommandType> StoredWorldCmdTypes() =>
+        ScheduledCommand.DeserializeCmds(File.ReadAllBytes(Path.Combine(tempDir, "Saved", "world_cmds.dat")))
+            .Select(c => c.type).ToList();
+
     private int SavedTick() => BitConverter.ToInt32(File.ReadAllBytes(Path.Combine(tempDir, "Saved", "state.bin")), 0);
 
     // Call last in a test: it replaces MultiplayerServer.instance.
@@ -79,8 +84,13 @@ public class StopPersistenceTest
 
         Assert.That(server.playerManager.Players, Is.Empty);
         Assert.That(logs.Count(l => l.StartsWith("Saved the command log")), Is.EqualTo(1));
+        Assert.That(StoredWorldCmdTypes(),
+            Is.EqualTo(new[] { CommandType.Sync, CommandType.PlayerCount, CommandType.TimeSpeedVote }));
+        // The log is balanced (the leave is the last word on the map), so the load keeps every command and adds none:
+        // a client that replays it plays the history that was played, with its viewer counts.
         Assert.That(ReloadedWorldCmdTypes(out _),
             Is.EqualTo(new[] { CommandType.Sync, CommandType.PlayerCount, CommandType.TimeSpeedVote }));
+        Assert.That(logs.Any(l => l.Contains("open views")), Is.False);
     }
 
     [Test]
@@ -168,7 +178,7 @@ public class StopPersistenceTest
     }
 
     [Test]
-    public void Stop_WithPlayers_ReloadsWithNoCutLinesAndKeepsTheLeaveCommands()
+    public void Stop_WithPlayers_ReloadsWithNoCutLinesAndKeepsTheViewerCounts()
     {
         var server = ServerWithJoinPoint();
         foreach (var name in new[] { "alice", "bob", "carol" })
@@ -178,10 +188,12 @@ public class StopPersistenceTest
 
         server.TryStop();
 
+        Assert.That(StoredWorldCmdTypes().Count(t => t == CommandType.PlayerCount), Is.EqualTo(3));
         var types = ReloadedWorldCmdTypes(out var tick);
         Assert.That(tick, Is.EqualTo(150));
         Assert.That(types.Count(t => t == CommandType.PlayerCount), Is.EqualTo(3));
         Assert.That(types.Count(t => t == CommandType.TimeSpeedVote), Is.EqualTo(3));
+        Assert.That(types, Has.Count.EqualTo(StoredWorldCmdTypes().Count), "a clean stop adds nothing on load");
         Assert.That(logs.Any(l => l.Contains("interrupted save") || l.Contains("cut every") || l.Contains("truncated")), Is.False);
     }
 

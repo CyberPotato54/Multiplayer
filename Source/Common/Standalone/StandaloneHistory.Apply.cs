@@ -122,6 +122,8 @@ public sealed partial class StandaloneHistory
     internal void WriteRestoredFiles(IReadOnlyList<GenerationSet.Entry> files)
     {
         WriteWorldFiles(files.Where(f => GenerationSet.IsWorldFile(f.Path)).ToList());
+        // The tick of a start's set-aside belongs to the log that start loaded, not to the restored world.
+        StandalonePersistence.ForgetSetAsideFile(SavedDir);
         foreach (var entry in files.Where(f => !GenerationSet.IsWorldFile(f.Path)))
             Files.WriteFile(SavedFilePath(entry.Path), entry.Data, true);
 

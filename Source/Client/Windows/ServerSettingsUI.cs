@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
+using Multiplayer.Common.Multifaction;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -111,6 +112,11 @@ public static class ServerSettingsUI
         DoTimeControl(entry.Right(LabelWidth + 10), settings);
         entry = entry.Down(30);
 
+        LeftLabel(entry, $"{ColonyDifficultyTexts.Title}:  ");
+        TooltipHandler.TipRegion(entry.Width(LabelWidth), ColonyDifficultyTexts.LockTip);
+        DoColonyDifficulty(entry.Right(LabelWidth + 10), settings);
+        entry = entry.Down(30);
+
         MpUI.CheckboxLabeledWithTipNoHighlight(entry.Width(CheckboxWidth), $"{"MpLogDesyncTraces".Translate()}:  ",
             MpUtil.TranslateWithDoubleNewLines("MpLogDesyncTracesDesc", 2), ref settings.desyncTraces,
             placeTextNearCheckbox: true);
@@ -161,6 +167,19 @@ public static class ServerSettingsUI
         {
             foreach (var opt in Enum.GetValues(typeof(TimeControl)).OfType<TimeControl>())
                 yield return new FloatMenuOption($"MpTimeControl{opt}".Translate(), () => source.timeControl = opt);
+        }
+    }
+
+    // The mode a new world starts with (the key colonyDifficulty): the colonies choose their own dials, or only an admin does.
+    private static void DoColonyDifficulty(Rect entry, ServerSettings settings)
+    {
+        if (CustomButton(entry, ColonyDifficultyTexts.ModeName(settings.colonyDifficulty)))
+            Find.WindowStack.Add(new FloatMenu(Options(settings).ToList()));
+
+        IEnumerable<FloatMenuOption> Options(ServerSettings source)
+        {
+            foreach (var opt in new[] { ColonyDifficultyMode.Free, ColonyDifficultyMode.Locked })
+                yield return new FloatMenuOption(ColonyDifficultyTexts.ModeName(opt), () => source.colonyDifficulty = opt);
         }
     }
 

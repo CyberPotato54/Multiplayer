@@ -180,7 +180,8 @@ public sealed class JoinPointRequestLimiter
     /// before the move, while the mover is still in their old faction.
     /// </summary>
     public bool IsUnknownFaction(ServerPlayer mover, int factionId) =>
-        factionId >= 0 && !FactionIdRules.IsKnown(server, mover, factionId);
+        factionId >= 0 && !FactionIdRules.IsKnown(server, mover, factionId) &&
+        !(server.worldData.factionList is { } list && list.IsPlayerById.TryGetValue(factionId, out var isPlayer) && isPlayer);
 
     /// <summary>
     /// Records a player's own move into a new colony (ServerPlayingState.HandleSetFaction, after IsUnknownFaction).

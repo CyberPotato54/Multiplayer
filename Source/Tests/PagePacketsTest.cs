@@ -34,7 +34,7 @@ public class PagePacketsTest
     [Test]
     public void TheProtocolIsTheReleasePrepNumber()
     {
-        Assert.That(MpVersion.Protocol, Is.EqualTo(GameLine.ProtocolOffset + 5711));
+        Assert.That(MpVersion.Protocol, Is.EqualTo(GameLine.ProtocolOffset + 5712));
     }
 
     [Test]

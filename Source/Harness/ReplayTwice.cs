@@ -13,6 +13,8 @@ public static class ReplayTwice
     public const string Name = "replay-twice";
     private const string OutputFile = "r1.txt";
     private const string TpsPrefix = "TPS:";
+    private const string TimingPrefix = "MpTiming";
+    private static readonly string[] WallClockPrefixes = { TpsPrefix, TimingPrefix };
 
     /// G34: the first replay runs the requested ticks and writes r1.txt; the second never ends.
     public static IReadOnlyList<string> ExtraArgs(string dataDir, int ticks) => new[]
@@ -29,7 +31,7 @@ public static class ReplayTwice
     private static bool HasLine(string text, string prefix) =>
         text.Split('\n').Any(l => l.StartsWith(prefix, StringComparison.Ordinal));
 
-    /// Null when the texts are equal apart from the lines that start with "TPS:"; else the first difference.
+    /// Null when the texts are equal apart from the lines that start with "TPS:" or "MpTiming"; else the first difference.
     public static string? Compare(string a, string b)
     {
         var left = Lines(a);
@@ -50,8 +52,15 @@ public static class ReplayTwice
     {
         var lines = text.Replace("\r\n", "\n").Split('\n').ToList();
         if (lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
-        // The TPS line differs from run to run; its place in the file still counts, so it is blanked and kept.
-        return lines.Select(l => l.StartsWith(TpsPrefix, StringComparison.Ordinal) ? TpsPrefix : l).ToList();
+        // The TPS and MpTiming lines carry wall-clock values that differ from run to run; their place in the file
+        // still counts, so each is blanked to its prefix and kept.
+        return lines.Select(l =>
+        {
+            foreach (var prefix in WallClockPrefixes)
+                if (l.StartsWith(prefix, StringComparison.Ordinal))
+                    return prefix;
+            return l;
+        }).ToList();
     }
 
     private sealed class Role(string name, string username, LaunchMode mode)

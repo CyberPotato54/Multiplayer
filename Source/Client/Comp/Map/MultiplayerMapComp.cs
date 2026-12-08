@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
 using Multiplayer.Client.Factions;
+using Multiplayer.Client.Patches;
 using Multiplayer.Client.Persistent;
 using Multiplayer.Client.Saving;
 using Multiplayer.Common;
@@ -240,7 +241,13 @@ namespace Multiplayer.Client
 
             if (comp.mapDialogs.Any())
             {
-                var newDialog = comp.mapDialogs.First().Dialog;
+                // The first dialog this client did not close for itself: a monolith dialog that another colony's player
+                // cannot answer is closed by that player and not forced back (MonolithPins, interface only)
+                var next = MonolithPins.First(Multiplayer.game, comp.mapDialogs,
+                    () => Find.Maps.SelectMany(m => m.MpComp().mapDialogs));
+                if (next == null) return;
+
+                var newDialog = next.Dialog;
                 //If NO mapdialogs (Dialog_NodeTrees) are open, add the first one to the window stack
                 if (!Find.WindowStack.IsOpen(typeof(Dialog_NodeTree)) && !Find.WindowStack.IsOpen(newDialog.GetType()))
                 {

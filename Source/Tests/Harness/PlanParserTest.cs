@@ -132,6 +132,7 @@ public class PlanParserTest
     [TestCase("when playing do expect-no-error unknown", "expect-no-error", 1)]
     [TestCase("when playing do expect-read forage $animal true", "expect-read", 3)]
     [TestCase("when playing do wait-read growth-session $child 1 s1", "wait-read", 4)]
+    [TestCase("when playing do cancel-read leaked", "cancel-read", 1)]
     [TestCase("when playing do view-map $aMap", "view-map", 1)]
     [TestCase("when playing do view-map $aMap 52,64", "view-map", 2)]
     [TestCase("when playing do bind-thing child Human $aMap newest", "bind-thing", 4)]
@@ -207,7 +208,7 @@ public class PlanParserTest
     [TestCase("when playing do devaction", "devaction takes 1 to 12 arguments, got 0")]
     [TestCase("when playing do devaction x at 1,2 pawn 5", "devaction: at and pawn exclude each other")]
     [TestCase("when playing do devaction x map 0 extra",
-        "devaction: only at, pawn, map and world may follow the children, got 'extra'")]
+        "devaction: only at, pawn, map, world and ui may follow the children, got 'extra'")]
     [TestCase("when playing do expect-quest MechanoidSignal any", "expect-quest takes 3 to 5 arguments, got 2")]
     [TestCase("when playing do expect-quest MechanoidSignal x 1",
         "expect-quest: the faction must be a faction id, a $name or any, got 'x'")]
@@ -217,6 +218,9 @@ public class PlanParserTest
     [TestCase("when playing do expect-no-error unknown x", "expect-no-error takes 0 to 1 arguments, got 2")]
     [TestCase("when playing do expect-read forage x true", "expect-read: forage needs a thing id, got 'x'")]
     [TestCase("when playing do wait-read forage 5 true", "wait-read takes 4 arguments, got 3")]
+    [TestCase("when playing do cancel-read", "cancel-read takes 1 arguments, got 0")]
+    [TestCase("when playing do cancel-read a b", "cancel-read takes 1 arguments, got 2")]
+    [TestCase("when playing do cancel-read Leaked", "cancel-read: the signal must be [a-z0-9-]+, got 'Leaked'")]
     [TestCase("when playing do view-map 0 52", "view-map: the cell must be x,z, got '52'")]
     [TestCase("when playing do bind-thing a Gorilla 0 middle",
         "bind-thing: the order must be newest or oldest, got 'middle'")]
@@ -333,20 +337,22 @@ public class PlanParserTest
             "create-faction", "savehash", "reload", "roundtrip", "host", "save-replay", "devmode", "chat", "quit-save",
             "world-view", "throttle",
             "stock-read", "stock-open", "econ-seed-a", "god-mode", "build", "yard-build", "bind-spectators",
-            "launch-pods", "caravan-goto", "wait-caravan", "wait-thing", "bind-colony", "expect-allowed",
+            "launch-pods", "caravan-goto", "caravan-teleport", "wait-caravan", "wait-thing", "bind-colony", "bind-settle-tile", "expect-allowed",
             "resume-paused", "unforbid", "visit", "visit-leave", "link-read", "double", "vote", "end-link", "keep-link",
             "link-again", "force-normal", "hostile-clear", "set-relation", "remove-map", "found-home", "visit-limit",
             "visit-pods", "probe", "scenario-read", "ideo-read", "static-read", "cctor", "build-free", "quit-window",
             "stockpile", "deconstruct", "expect-stock", "leavecheck", "split-open", "expect-archive",
             "expect-news", "world-condition", "wait-condition", "devaction",
-            "expect-quest", "quest-clock", "expect-no-error", "expect-read", "wait-read", "view-map", "bind-thing",
+            "expect-quest", "quest-clock", "expect-no-error", "expect-read", "wait-read", "cancel-read", "view-map", "bind-thing",
             "animal-column", "fish-zone", "fish-tab", "save-menu", "order-job", "gizmo-click", "dialog-option",
             "expect-gizmo", "expect-option", "psychic-ritual", "forge-pilot", "forge-activate", "queue-incident", "pit-collapse",
             "harbinger-check", "bind-caravan-pawn", "transfer-count", "split-accept",
             "form-open", "form-instant", "caravan-enter", "set-has-quest", "bind-trader", "trade-cancel", "pawn-read", "bind-newborn",
             "quest-handoff", "forge-quest-handoff", "forge-quest-accept", "quest-generate", "expect-generated", "allow-violent-quests",
             "forge-launch-pods", "forge-launch-other", "claim", "release", "take-over", "forge-claim", "forge-order", "order-pawn",
-            "presence-read", "view-recall", "wait-stock", "fault-count-later");
+            "presence-read", "view-recall", "wait-stock", "fault-count-later", "forge-set-faction", "precondition", "select-thing",
+            "difficulty-set", "forge-difficulty-set", "storyteller-set", "forge-admin-apply", "forge-difficulty-mode",
+            "difficulty-draft", "set-classic-mortars", "set-world-classic-mortars", "sitter-try", "ritual-read", "forge-quest-accept-soft", "forge-launch-orbit", "forge-create-faction", "gizmo-click-soft", "vat-enter", "quest-subquest", "set-map-ticks", "add-colonist", "signal-after");
     }
 
     [Test]
@@ -365,14 +371,17 @@ public class PlanParserTest
     }
 
     [Test]
-    public void QuitSave_TakesNoArgument()
+    public void QuitSave_TakesNoArgument_OrAnyway()
     {
+        PlanParser.Parse(Header + "when playing do quit-save anyway\n").Steps[0].Args.Should().Equal("anyway");
         var plan = PlanParser.Parse(Header + "when playing do quit-save\n");
         plan.Steps[0].Verb.Should().Be("quit-save");
 
         var act = () => PlanParser.Parse(Header + "when playing do quit-save now\n");
         act.Should().Throw<PlanException>().Where(e => e.Line == 3 &&
-            e.Reason == "quit-save takes 0 arguments, got 1");
+            e.Reason == "quit-save: the argument must be anyway, got 'now'");
+        var two = () => PlanParser.Parse(Header + "when playing do quit-save anyway now\n");
+        two.Should().Throw<PlanException>().Where(e => e.Line == 3 && e.Reason == "quit-save takes 0 to 1 arguments, got 2");
     }
 
     [Test]
@@ -608,7 +617,7 @@ public class PlanParserTest
     public void PlanVerbs_TickVerbs()
     {
         PlanVerbs.TickVerbs.Should().BeEquivalentTo("mark", "quit", "fault-trace", "fault-count", "fault-state",
-            "savehash", "reload", "roundtrip", "link-read", "scenario-read", "ideo-read", "static-read", "pawn-read");
+            "savehash", "reload", "roundtrip", "link-read", "scenario-read", "ideo-read", "static-read", "pawn-read", "ritual-read");
         PlanVerbs.TickOnlyVerbs.Should().BeEquivalentTo("savehash", "reload", "roundtrip", "link-read");
     }
 

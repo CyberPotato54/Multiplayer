@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Linq;
 using Ionic.Zlib;
+using Multiplayer.Client.Patches;
 using Multiplayer.Client.Saving;
 using Multiplayer.Common;
 using Verse;
@@ -141,6 +142,8 @@ public class ClientLoadingState(ConnectionBase connection) : ClientBaseState(con
                 ViewRecallClient.Pending = true;
                 AwayCollector.Begin();
                 Multiplayer.Client.Send(Packets.Client_WorldReady);
+                // After WorldReady: the server takes commands in its playing state, which this packet follows.
+                VTRSync.ReportViewAfterJoin();
             },
             cancelButtonKey: "Quit",
             onCancel: GenScene.GoToMainMenu // Calls StopMultiplayer through a patch

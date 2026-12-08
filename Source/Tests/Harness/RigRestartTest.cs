@@ -392,6 +392,89 @@ public class RigRestartTest
         b.Should().BeGreaterThan(a);
     }
 
+    // Rig round 10, rig B: a plan that read on fixed timers read before the restarted roles had returned. The rig tells the plan when
+    // every role plays again: the role signal `returned`, after the last role's playing line, to every role that plays.
+    [Test]
+    public void Restart_SignalsReturnedToEveryRole_OnlyOnceTheLastOneIsPlayingAgain()
+    {
+        var second = new Dictionary<string, bool> { ["a"] = false, ["b"] = false };
+        RestartSetup(second);
+        RoleReconnectsOnSignal(second);
+
+        f.Run(Request("restart")).Should().Be(0, f.Out.ToString());
+
+        var bSecondPlaying = f.Journal.Select((l, i) => (l, i)).Where(x => x.l == "wrote b playing").Select(x => x.i).ElementAt(1);
+        var aReturned = f.Journal.IndexOf("signal a returned");
+        var bReturned = f.Journal.IndexOf("signal b returned");
+        aReturned.Should().BeGreaterThan(bSecondPlaying, "A is told only when B plays again too");
+        bReturned.Should().BeGreaterThan(bSecondPlaying);
+        f.Journal.Count(l => l == "signal a returned").Should().Be(1);
+    }
+
+    // R-VTR3 with a console join point: the stop waits for "Join point completed" (a stop before it aborts the join point, and the
+    // replay then runs from the seed: the shape of the row without one). With no completion the run ends inconclusive.
+    private void JoinPointPlan()
+    {
+        f.EditPlan = p => p with
+        {
+            JoinPointBeforeRejoin = true,
+            Actions = new RigAction[] { new ConsoleAt(9000, "joinpoint"), new RestartServerAfterMark("restart", AfterJoinPoint: true) },
+        };
+    }
+
+    [Test]
+    public void ARestartWithAJoinPoint_WaitsForItToComplete_ThenStops_AndTheRunIsNotInconclusive()
+    {
+        var second = new Dictionary<string, bool> { ["a"] = false, ["b"] = false };
+        JoinPointPlan();
+        RestartSetup(second);
+        RoleReconnectsOnSignal(second);
+        var stoppedBeforeDone = false;
+        DateTime? sentAt = null;
+        f.When(() => f.Server != null && f.Server.Stdin.Contains("joinpoint"), () =>
+        {
+            sentAt = f.Clock.UtcNow;
+            f.Server!.Emit("Join point started at tick 9000 by HarnessA.", false);
+        });
+        f.When(() => sentAt != null && f.Clock.UtcNow - sentAt >= TimeSpan.FromSeconds(20), () =>
+        {
+            stoppedBeforeDone = f.Journal.Contains("stdin stop");
+            f.Server!.Emit("Join point completed at tick 9000.", false);
+        });
+
+        var code = f.Run(Request("restart"));
+
+        stoppedBeforeDone.Should().BeFalse("the stop waits for the join point");
+        f.Journal.Should().Contain("stdin stop");
+        code.Should().Be(0, f.Out.ToString());
+    }
+
+    [Test]
+    public void ARestartWithAJoinPoint_ThatNeverCompletes_EndsInconclusiveJoinPointOrder()
+    {
+        var second = new Dictionary<string, bool> { ["a"] = false, ["b"] = false };
+        JoinPointPlan();
+        RestartSetup(second);
+        RoleReconnectsOnSignal(second);
+        f.When(() => f.Server != null && f.Server.Stdin.Contains("joinpoint"),
+            () => f.Server!.Emit("Join point started at tick 9000 by HarnessA.", false));
+        // The server keeps ticking while the rig waits for the join point (a stood clock would be a hang).
+        f.Each(TimeSpan.FromSeconds(10), () => f.Server != null && f.Server.Stdin.Contains("joinpoint") && !f.Journal.Contains("stdin stop"), () =>
+        {
+            f.ServerClock += 100;
+            f.Block = Recordings.Block(f.ServerClock - 30, 1, [Recordings.Seg(60, f.ServerClock - 30, 298, 297, "open")]);
+            f.Write("a", "beat");
+            f.Write("b", "beat");
+        });
+
+        var code = f.Run(Request("restart"));
+
+        code.Should().Be(2, f.Out.ToString());
+        var verdict = Verdict();
+        verdict.GetProperty("result").GetString().Should().Be("inconclusive");
+        verdict.GetProperty("reason").GetString().Should().Contain("joinpoint-order", f.Out.ToString());
+    }
+
     // The first server ends its stop in the given way: no exit at all (the rig kills it) or an exit with a code.
     private void FirstServerStopsBadly(int? exitCode)
     {

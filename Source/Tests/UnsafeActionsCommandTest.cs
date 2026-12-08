@@ -100,7 +100,7 @@ public class UnsafeActionsCommandTest
         server.playerManager.SendInitDataCommand(alice);
 
         var global = Global();
-        Assert.That(global.Select(c => c.type), Is.EqualTo(new[] { CommandType.InitPlayerData, Type }));
+        Assert.That(global.Select(c => c.type), Is.EqualTo(new[] { CommandType.InitPlayerData, Type, CommandType.Sitters }));
         var command = global[1];
         Assert.That(command.mapId, Is.EqualTo(ScheduledCommand.Global));
         Assert.That(command.factionId, Is.EqualTo(ScheduledCommand.NoFaction));

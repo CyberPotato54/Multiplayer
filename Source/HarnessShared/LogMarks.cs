@@ -15,6 +15,7 @@ public static class LogMarks
         "MpTiming autosave at timer",
         "MpTiming join point at timer",
         "Unsafe action ",
+        GravshipRows.CreationRefusedPrefix,
     };
 
     private const string TimerMarker = "at timer ";

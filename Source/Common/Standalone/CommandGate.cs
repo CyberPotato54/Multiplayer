@@ -101,7 +101,7 @@ public sealed class CommandGate
     /// </summary>
     public static bool IsServerOnly(CommandType type) =>
         type is CommandType.PauseAll or CommandType.CreateJoinPoint or CommandType.InitPlayerData
-            or CommandType.UnsafeActions;
+            or CommandType.UnsafeActions or CommandType.Sitters;
 
     private static string Check(ServerPlayer p, CommandType type, byte[] data)
     {

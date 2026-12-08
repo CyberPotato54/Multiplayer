@@ -3,8 +3,10 @@ using Multiplayer.Common;
 using Multiplayer.Common.Networking.Packet;
 using RimWorld;
 using RimWorld.Planet;
+using HarmonyLib;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Xml;
@@ -20,19 +22,26 @@ namespace Multiplayer.Client
 
     public static class SaveLoad
     {
-        public static TempGameData SaveAndReload()
+        /// <param name="carryViewerCounts">
+        /// True for a reload inside a running game (the join point, the harness): the counts of who looks at which map are in
+        /// no save, so the game carries them across. False when the game is about to be hosted (HostUtil): its counts are
+        /// whatever a replay or an earlier session built, while the new server starts every record at none and a joiner
+        /// starts at 0, so the host starts at 0 too and reports its view once the server runs.
+        /// </param>
+        public static TempGameData SaveAndReload(bool carryViewerCounts = true)
         {
-            return SaveAndReload(ReloadOptimizationMode.None);
+            return SaveAndReload(ReloadOptimizationMode.None, carryViewerCounts);
         }
 
-        public static TempGameData SaveAndReload(ReloadOptimizationMode optimizationMode)
+        public static TempGameData SaveAndReload(ReloadOptimizationMode optimizationMode, bool carryViewerCounts = true)
         {
-            var data = SaveAndReloadCore(optimizationMode, new PhaseTimes());
+            var data = SaveAndReloadCore(optimizationMode, new PhaseTimes(), carryViewerCounts);
             ReloadOptimization.Complete(optimizationMode);
             return data;
         }
 
-        private static TempGameData SaveAndReloadCore(ReloadOptimizationMode optimizationMode, PhaseTimes times)
+        private static TempGameData SaveAndReloadCore(ReloadOptimizationMode optimizationMode, PhaseTimes times,
+            bool carryViewerCounts)
         {
             times ??= new PhaseTimes();
             var phaseStart = TimingClock.Timestamp();
@@ -44,6 +53,8 @@ namespace Multiplayer.Client
             var mapCmds = new Dictionary<int, Queue<ScheduledCommand>>();
             var planetRenderMode = Find.World.renderer.wantedMode;
             var chatWindow = ChatWindow.Opened;
+
+            var viewerCounts = ViewerCountCarry.Capture(carryViewerCounts);
 
             var selectedData = new ByteWriter();
             SyncSerialization.WriteSync(selectedData, Find.Selector.selected.OfType<ISelectable>().ToList());
@@ -117,6 +128,9 @@ namespace Multiplayer.Client
             Find.World.renderer.wantedMode = planetRenderMode;
             Multiplayer.AsyncWorldTime.cmds = mapCmds[ScheduledCommand.Global];
 
+            // After the load's own tick (registered by LoadPatch, before this), as a joiner's counts arrive after it.
+            viewerCounts.RestoreAfterLoad();
+
             Multiplayer.reloading = false;
 
             times.Lap("restore", phaseStart);
@@ -128,7 +142,7 @@ namespace Multiplayer.Client
             ReloadOptimizationMode optimizationMode, PhaseTimes times = null)
         {
             times ??= new PhaseTimes();
-            var data = SaveAndReloadCore(optimizationMode, times);
+            var data = SaveAndReloadCore(optimizationMode, times, true);
             var phaseStart = TimingClock.Timestamp();
             var snapshot = CreateGameDataSnapshot(data, removeCurrentMapId);
             phaseStart = times.Lap("snapshot", phaseStart);
@@ -237,13 +251,43 @@ namespace Multiplayer.Client
             byte[] gameData = ScribeUtil.XmlToByteArray(data.SaveData);
             mapCmdsDict[ScheduledCommand.Global] = new List<ScheduledCommand>(Multiplayer.AsyncWorldTime.cmds);
 
+            var factions = TryReadFactionList(out var nextFactionId);
+
             return new GameDataSnapshot(
                 TickPatch.Timer,
                 gameData,
                 data.SessionData,
                 mapDataDict,
-                mapCmdsDict
+                mapCmdsDict,
+                factions,
+                nextFactionId
             );
+        }
+
+        private static readonly FieldInfo NextFactionIdField = AccessTools.Field(typeof(UniqueIDsManager), "nextFactionID");
+
+        /// <summary>
+        /// The ids of the world's factions and its faction id counter, read on the main thread at the snapshot, for the
+        /// tail of the join point upload. Null (no tail) when the counter field is missing, so a game version that renames
+        /// it still uploads the world.
+        /// </summary>
+        private static List<(int Id, bool IsPlayer)> TryReadFactionList(out int nextFactionId)
+        {
+            nextFactionId = -1;
+            try
+            {
+                if (NextFactionIdField == null || Find.UniqueIDsManager == null || Find.FactionManager == null)
+                    return null;
+
+                nextFactionId = (int)NextFactionIdField.GetValue(Find.UniqueIDsManager);
+                return Find.FactionManager.AllFactionsListForReading.Select(f => (f.loadID, f.IsPlayer)).ToList();
+            }
+            catch (System.Exception e)
+            {
+                MpLog.Warn($"Could not read the faction list for the join point upload: {e.Message}");
+                nextFactionId = -1;
+                return null;
+            }
         }
 
         public static void SendGameData(GameDataSnapshot snapshot, bool async, int timingTimer = -1)
@@ -253,6 +297,8 @@ namespace Multiplayer.Client
             var mapsData = new Dictionary<int, byte[]>(snapshot.MapData);
             var gameData = snapshot.GameData;
             var sessionData = snapshot.SessionData;
+            var factions = snapshot.Factions;
+            var nextFactionId = snapshot.NextFactionId;
 
             void Send()
             {
@@ -268,6 +314,11 @@ namespace Multiplayer.Client
 
                 writer.WritePrefixedBytes(GZipStream.CompressBuffer(gameData));
                 writer.WritePrefixedBytes(GZipStream.CompressBuffer(sessionData));
+
+                // The faction list of the world (v0.1.3), after the session data. The server reads it only when bytes
+                // are left, and a body without it keeps the older faction id bound.
+                if (factions != null)
+                    FactionList.Write(writer, nextFactionId, factions);
 
                 byte[] data = writer.ToArray();
                 var timingMs = TimingClock.Ms(timingStart, TimingClock.Timestamp());

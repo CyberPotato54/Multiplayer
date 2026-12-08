@@ -1,4 +1,5 @@
 ﻿using Multiplayer.API;
+using Multiplayer.Client.Factions;
 using Multiplayer.Client.Guardrails;
 using RimWorld;
 using Verse;
@@ -40,6 +41,12 @@ public class RitualSession : SemiPersistentSession
             UnsafeActions.Cancel("GRAV-RITUAL");
             return;
         }
+
+        // D7: a colony sitter does not start the launch ritual of a gravship: it moves the colony, and what is left on the old
+        // map is abandoned. The start does nothing and keeps the session as it is: no Remove, so the setup the owner made
+        // (roles, options) is not destroyed and nothing is consumed, and the sitter can still cancel the session, which every
+        // player can do to a session that pauses the map.
+        if (data.isGravshipRitual && SitterGuard.Refuses("Gravship launch")) return;
 
         // Handle the same stuff as Dialog_BeginGravshipLaunch
         if (data.isGravshipRitual)

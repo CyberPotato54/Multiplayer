@@ -51,6 +51,12 @@ public static class OfflineTexts
 
     public static string L420(string reason) => $"Offline: holdMaps and mapSpeed are inactive: {reason}.";
 
+    /// <summary>Start hint for an async, owned world whose settings.toml leaves holdMaps out. It changes no behaviour.</summary>
+    public const string HoldMapsMissing =
+        "Offline: holdMaps is off because the key is not in settings.toml. Colonies whose players are away keep running " +
+        "and cost every player's PC. Add holdMaps = true under [offline] to pause them; see \"Colonies that stay paused " +
+        "while the players are away\" in docs/hosting-unraid.md.";
+
     /// <summary>A leave mark that met its guard: the leaver asked to quit and never disconnected.</summary>
     public static string LeaveEnded(int factionId, string name, long seconds) =>
         $"Offline: the leave of {name} ended after {seconds} seconds without a disconnect: faction {factionId} is attended again.";
@@ -64,6 +70,7 @@ public static class OfflineTexts
 
     public const string R10 = "Only a player in the game can claim a map. Use: offline assign <mapId> <player>.";
     public const string R11 = "Only a member of a colony can claim a map for it.";
+    public const string NpcFaction = "Your faction is not a colony of this world, so it cannot claim a map.";
     public const string R12 = "Look at a colony map and type /offline claim.";
 
     public static string R13(int mapId) =>

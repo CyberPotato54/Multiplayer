@@ -41,7 +41,9 @@ public sealed record RunFacts(string Scenario, StandaloneDesyncCheck Mode, int S
     IReadOnlyList<InstanceFacts> Instances, IReadOnlyList<string> ServerErrors, IReadOnlyList<string> ServerLines,
     DigestFacts? Digest = null, CheckpointFacts? Checkpoints = null, IReadOnlyList<PlaySpan>? Played = null,
     ResourceBlock? Resources = null, IReadOnlyList<WorldSizeLine>? WorldSizes = null, HoldResult? Hold = null,
-    FeelReport? Feel = null, SoakTable? Soak = null, LinkResult? Link = null, HealResult? Heal = null);
+    FeelReport? Feel = null, SoakTable? Soak = null, LinkResult? Link = null, HealResult? Heal = null,
+    FactionListResult? ServerLog = null, ViewerAgreeResult? ViewerAgree = null, JoinOrderResult? JoinOrder = null,
+    ViewRestoreResult? ViewRestore = null, IReadOnlyList<string>? LateActions = null);
 
 /// The coverage rule (spec 3.2): the monitor compared enough windows of every player to say a pass means something.
 public static class Coverage
@@ -235,7 +237,7 @@ public sealed record ErrorRuleResult(IReadOnlyList<string> Reasons, IReadOnlyDic
 public static class ErrorRule
 {
     public static ErrorRuleResult Check(IReadOnlyList<InstanceFacts> instances, IReadOnlyList<string> serverErrors,
-        KnownErrors known)
+        KnownErrors known, string? scenario = null)
     {
         // Per instance: error key -> first text seen, in order.
         var perInstance = new List<List<(string Key, string Text)>>();
@@ -263,7 +265,7 @@ public static class ErrorRule
                 errors.Add((key, text));
                 if (KnownErrors.IsSimulationText(text))
                     simLines.Add($"{inst.Role}: {text}");
-                if (known.Match(text, source) != null)
+                if (known.Match(text, source) != null || RowKnownErrors.Covers(scenario, text))
                     knownCount++;
                 else
                 {
@@ -310,6 +312,9 @@ public static class ErrorRule
                 var source = instances[i].Mode == LaunchMode.Batch ? ErrorScope.Batch : ErrorScope.Windowed;
                 if (known.Match(text, source) is { OneSidedAllowed: true })
                     continue;
+                // A row-known error is that row's own failed check; one side without it fails that side's check too.
+                if (RowKnownErrors.Covers(scenario, text))
+                    continue;
                 oneSided.Add($"{instances[i].Role}: {text}");
                 if (KnownErrors.IsSimulationText(text))
                     simOneSided = true;
@@ -347,6 +352,24 @@ public static class Verdict
     private const string DifferNamePrefix = "Standalone desync check: ";
     private const string ReportedPrefix = "Desync reported by ";
     private const string JoinPointPrefix = "Join point started at tick ";
+
+    /// One text per `latestart` event the driver wrote (LateStartGuard): the role, the step, its timer and the timer the role
+    /// began playing at.
+    public static IReadOnlyList<string> LateStartTexts(IReadOnlyList<InstanceFacts> instances)
+    {
+        var texts = new List<string>();
+        foreach (var inst in instances)
+            foreach (var e in inst.Events)
+                if (e.Name == LateStartGuard.EventName)
+                {
+                    var due = e.GetInt("due");
+                    var timer = e.GetInt("timer");
+                    texts.Add($"{inst.Role}: step {e.Get("n")} (timer >= {due}) was due before {inst.Role} began playing at timer {timer}" +
+                              (due is { } d && timer is { } t ? $", {t - d} timers late" : "") + $" (slack {e.Get("slack")}); its plan ran in a burst and was not judged");
+                }
+
+        return texts;
+    }
 
     /// Per role, in the order of the instances: the number of `check` events and the text of each failed one. A check
     /// holds only when its ok field is exactly true, so a malformed check line reads as a failure.
@@ -405,12 +428,23 @@ public static class Verdict
     {
         var checks = Checks(facts);
         var failedChecks = checks.Values.Sum(c => c.Failed.Count);
-        var errors = ErrorRule.Check(facts.Instances, facts.ServerErrors, known);
+        var errors = ErrorRule.Check(facts.Instances, facts.ServerErrors, known, facts.Scenario);
         var coverage = facts.Scenario == HostedRun.Name ? Coverage.CheckHosted(facts) : Coverage.Check(facts);
         var endTick = facts.Polls.Count == 0 ? -1 : facts.Polls[^1].ServerTick;
 
         // 1. Findings.
         var findings = new List<string>();
+        // A precondition that did not come about (Preconditions): the checks that rest on it prove nothing.
+        var unmet = Preconditions.Unmet(facts.Instances);
+        findings.AddRange(unmet.Select(u => $"precondition: {u.Role} {u.Text}"));
+        var unmetDetail = unmet.Count == 0 ? null
+            : $"{unmet[0].Role}: precondition {unmet[0].Text}" + (unmet.Count > 1 ? $" (and {unmet.Count - 1} more)" : "");
+        // A role that began playing long after its plan's first timed step was due (LateStartGuard): it ran its plan in one
+        // burst after the other role's actions, so its preconditions and checks read the wrong state. Judged below the desync
+        // rules, so a desync still wins, and above the checks, so a false `fail check` ends inconclusive.
+        // A console action the rig sent far past its tick (LateStartGuard.ActionIsLate) says the same of the whole row.
+        var lateTexts = LateStartTexts(facts.Instances).Concat(facts.LateActions ?? []).ToList();
+        findings.AddRange(lateTexts.Select(t => "late-start: " + t));
         var monitor = false;
         var client = false;
         // A heal that passed its checks: the differences it names are the fault the row applied, not findings.
@@ -489,6 +523,10 @@ public static class Verdict
             findings.AddRange(facts.Link.Mixed.Select(m => "link: " + m + " is a mixed window and was not judged"));
         }
 
+        // The server's lines about the world's faction list (R-FID1): a violation is a check of the scenario that failed.
+        if (facts.ServerLog != null)
+            findings.AddRange(facts.ServerLog.Violations.Select(x => "log: " + x));
+
         var checkpointDiffers = false;
         var checkpointMissing = false;
         if (facts.Checkpoints is { } checkpoints)
@@ -544,6 +582,16 @@ public static class Verdict
             RigEnd.Crash => "crash",
             _ => null
         };
+        // A plan step that failed after a late start (LateStartGuard) failed on state the late role read after the other
+        // role's actions: the late start is the cause, so it outranks the plan error. Other errors (a hang, a crash) stay.
+        var endDetail = facts.EndDetail;
+        if (errorToken == "plan" && lateTexts.Count > 0)
+        {
+            errorToken = null;
+            endDetail = lateTexts[0] + (lateTexts.Count > 1 ? $" (and {lateTexts.Count - 1} more)" : "") +
+                        (facts.EndDetail == null ? "" : "; plan error after it: " + facts.EndDetail);
+        }
+
         if (errorToken != null)
             return new VerdictResult("error", errorToken, 3,
                 WithFailedChecks(facts.EndDetail, errorToken, failedChecks), findings, coverage, errors, endTick);
@@ -554,13 +602,17 @@ public static class Verdict
                 WithFailedChecks(facts.EndDetail, "owners-game", failedChecks), findings, coverage, errors, endTick);
 
         // 3. Inconclusive.
-        var inconclusive = new List<string>(errors.Reasons);
+        var inconclusive = new List<string>();
+        if (lateTexts.Count > 0) inconclusive.Add("late-start");
+        inconclusive.AddRange(errors.Reasons);
         if (errors.LogLimit) inconclusive.Add("loglimit");
         if (coverage.Count > 0) inconclusive.Add("coverage");
         if (facts.Digest is { OnA: true, OnB: true, Summary.Level0Ticks: 0 }) inconclusive.Add("digest-missing");
         if (checkpointDiffers) inconclusive.Add("checkpoint-untrusted");
         if (checkpointMissing) inconclusive.Add("checkpoint-missing");
         if (facts.Hold is { Missing.Count: > 0 }) inconclusive.Add("hold-missing");
+        if (unmet.Any(u => !u.Leg)) inconclusive.Add("precondition");
+        if (facts.JoinOrder is { Problem: not null }) inconclusive.Add("joinpoint-order");
         switch (facts.End)
         {
             case RigEnd.Paused: inconclusive.Add("paused"); break;
@@ -570,9 +622,28 @@ public static class Verdict
         if (inconclusive.Count > 0)
         {
             var reason = string.Join(",", inconclusive);
-            return new VerdictResult("inconclusive", reason, 2, WithFailedChecks(facts.EndDetail, reason, failedChecks),
+            return new VerdictResult("inconclusive", reason, 2,
+                WithFailedChecks(endDetail ?? (lateTexts.Count > 0 ? lateTexts[0] + (lateTexts.Count > 1 ? $" (and {lateTexts.Count - 1} more)" : "")
+                        : reason == "precondition" ? unmetDetail : reason == "joinpoint-order" ? facts.JoinOrder!.Problem : null),
+                    reason, failedChecks),
                 findings, coverage, errors, endTick);
         }
+
+        // 4a. The two roles' raw viewer readings differ (R-VTR1, R-VTR2 check (a)): a difference in simulated state between the PCs.
+        // A desync verdict is only the digest's, so this is a fail of its own, and it names how many differences moved a tick rate.
+        if (facts.ViewerAgree is { Violations.Count: > 0 } agree)
+            return new VerdictResult("fail", "viewers-agree", ExitCodes.Fail,
+                agree.Violations[0] + (agree.Violations.Count > 1 ? $" (and {agree.Violations.Count - 1} more)" : "") +
+                $"; {agree.RateDiffers} of them a 0 against a number above 0" +
+                (failedChecks > 0 ? $"; {failedChecks} exact count checks failed too" : ""),
+                findings, coverage, errors, endTick);
+
+        // 4b0. A presence row's view was not restored after a return of B (ViewRestoreCheck): the restore ran too late, never, or restored
+        // another thing. A batch B never draws, so it never restores: the rig refuses that run, and this rule fails it if it happens.
+        if (facts.ViewRestore is { Violations.Count: > 0 } restore)
+            return new VerdictResult("fail", "view", ExitCodes.Fail,
+                restore.Violations[0] + (restore.Violations.Count > 1 ? $" (and {restore.Violations.Count - 1} more)" : ""),
+                findings, coverage, errors, endTick);
 
         // 4. A check of the scenario failed: the product did something the scenario says it must not.
         foreach (var inst in facts.Instances)
@@ -595,6 +666,22 @@ public static class Verdict
                 (link.Violations.Count > 1 ? $" (and {link.Violations.Count - 1} more)" : ""),
                 findings, coverage, errors, endTick);
         }
+
+        // 4d. The server's log lacks what the scenario expects of it (the faction list rows).
+        if (facts.ServerLog is { Violations.Count: > 0 } serverLog)
+            return new VerdictResult("fail", "log", ExitCodes.Fail,
+                serverLog.Violations[0] + (serverLog.Violations.Count > 1 ? $" (and {serverLog.Violations.Count - 1} more)" : ""),
+                findings, coverage, errors, endTick);
+
+        // 4e. A precondition of a leg did not come about and no other leg failed: the row proves nothing about that leg, and no
+        // other leg failed, so the run is inconclusive instead of a pass.
+        if (unmet.Count > 0)
+            return new VerdictResult("inconclusive", "precondition", 2, unmetDetail, findings, coverage, errors, endTick);
+
+        // 4f. A presence row's plan did not reach every return of B (ViewRestoreCheck): what it did reach was judged above (a failed restore
+        // is a fail), and the rest proves nothing, so the run is inconclusive instead of a pass.
+        if (facts.ViewRestore is { Unreached: { } unreached })
+            return new VerdictResult("inconclusive", "view-unreached", 2, unreached, findings, coverage, errors, endTick);
 
         // 5. Pass.
         var passDetail = facts.Heal is { Kind: HealKind.Once, Healed: true, HealTick: { } healTick }

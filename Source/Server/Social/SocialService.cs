@@ -194,6 +194,10 @@ public sealed class SocialService
     public ReportVerdict Report(ServerPlayer sender, ColonyReportKind kind, int? tick)
     {
         var verdict = Gate.Report(sender.FactionId, kind, tick);
+        // A new key of a colony whose sit is on counts for the owner's summary. A typed call has no key and is never counted,
+        // as the chronicle does not count it, so a sitter cannot make the counts up by typing.
+        if (verdict != ReportVerdict.Duplicate && tick != null)
+            server.sitters?.NoteReport(sender.FactionId, kind);
         if (verdict != ReportVerdict.Announce) return verdict;
 
         var label = ColonyLabel.Of(server, sender.FactionId);

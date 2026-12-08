@@ -8,6 +8,14 @@ public static class GameLineTexts
 {
     public const string TripwireTitle = "Another RimWorld version";
 
+    /// <summary>The place of the running game's line in <see cref="StaysOff"/>.</summary>
+    public const string RunningPlaceholder = "{running}";
+
+    // Consts, so the loader can show it before MultiplayerCommon.dll is loaded. This build's version and line come
+    // from the constants of MpVersion and GameLine.
+    public const string StaysOff = "Multiplayer (LordRevan) " + MpVersion.SimpleVersion + " is made for RimWorld " +
+        GameLine.Name + ", so it stays off on RimWorld " + RunningPlaceholder + ".";
+
     /// <summary>
     /// The line ("1.6") of a RimWorld version text such as "1.6.4871 rev1190". The text must start with two numbers
     /// joined by a dot and go on with a dot, a space or its end. Leading zeros are dropped. Anything else gives null.

@@ -18,6 +18,12 @@ namespace Multiplayer.Harness.Driver
         private readonly string dataDir;
         private readonly ConcurrentQueue<string> queue = new ConcurrentQueue<string>();
         private readonly ConcurrentQueue<string> marks = new ConcurrentQueue<string>();
+        private readonly ConcurrentQueue<string> refusals = new ConcurrentQueue<string>();
+        private readonly Dictionary<string, int> refusalCounts = new Dictionary<string, int>();
+        private readonly ConcurrentQueue<string> sitterRefusals = new ConcurrentQueue<string>();
+        private readonly Dictionary<string, int> sitterRefusalCounts = new Dictionary<string, int>();
+        private readonly ConcurrentQueue<string> logWarnings = new ConcurrentQueue<string>();
+        private readonly Dictionary<string, int> logWarningCounts = new Dictionary<string, int>();
         private volatile bool limitSeen;
         private bool limitWritten;
         private readonly Dictionary<string, int> counts = new Dictionary<string, int>();
@@ -54,6 +60,17 @@ namespace Multiplayer.Harness.Driver
         /// `cancels`, plan U).</summary>
         public int MarkLineCount(string line) => markLines.TryGetValue(line, out var n) ? n : 0;
 
+        /// <summary>How many colony difficulty refusal warnings Drain has dequeued under the key of RefusalLines (the read key
+        /// `refusals`; `any` counts every one).</summary>
+        public int RefusalCount(string key) => refusalCounts.TryGetValue(key, out var n) ? n : 0;
+
+        /// <summary>How many sitter refusal lines and owner check refusal lines Drain has dequeued under the key of SitterRows (the
+        /// read key `sitter-refusals`; `any` counts every sitter line, `owner` every owner check line).</summary>
+        public int SitterRefusalCount(string key) => sitterRefusalCounts.TryGetValue(key, out var n) ? n : 0;
+
+        /// <summary>How many warning lines Drain has dequeued under the key of LogWarnings (the read key `log-warnings`).</summary>
+        public int LogWarningCount(string key) => logWarningCounts.TryGetValue(key, out var n) ? n : 0;
+
         public static ErrorWatch Install(string dataDir)
         {
             var watch = new ErrorWatch(dataDir);
@@ -70,6 +87,12 @@ namespace Multiplayer.Harness.Driver
                 limitSeen = true;
             else if (type == LogType.Log && LogMarks.Matches(condition))
                 marks.Enqueue(condition);
+            else if (type == LogType.Warning && RefusalLines.Matches(condition))
+                refusals.Enqueue(condition);
+            else if (type == LogType.Warning && SitterRows.Matches(condition))
+                sitterRefusals.Enqueue(condition);
+            else if (type == LogType.Warning && LogWarnings.Matches(condition))
+                logWarnings.Enqueue(condition);
         }
 
         public void Drain(EventWriter events)
@@ -78,6 +101,27 @@ namespace Multiplayer.Harness.Driver
             {
                 markLines[line] = MarkLineCount(line) + 1;
                 events.Write("logmark", (EventLine.TextKey, line));
+            }
+
+            while (refusals.TryDequeue(out var refusal))
+            {
+                foreach (var key in RefusalLines.KeysOf(refusal))
+                    refusalCounts[key] = RefusalCount(key) + 1;
+                events.Write("refusal", ("keys", string.Join(",", RefusalLines.KeysOf(refusal))), (EventLine.TextKey, refusal));
+            }
+
+            while (sitterRefusals.TryDequeue(out var line))
+            {
+                foreach (var key in SitterRows.KeysOf(line))
+                    sitterRefusalCounts[key] = SitterRefusalCount(key) + 1;
+                events.Write("sitter-refusal", ("keys", string.Join(",", SitterRows.KeysOf(line))), (EventLine.TextKey, line));
+            }
+
+            while (logWarnings.TryDequeue(out var warning))
+            {
+                foreach (var key in LogWarnings.KeysOf(warning))
+                    logWarningCounts[key] = LogWarningCount(key) + 1;
+                events.Write("log-warning", ("keys", string.Join(",", LogWarnings.KeysOf(warning))), (EventLine.TextKey, warning));
             }
 
             while (queue.TryDequeue(out var message))

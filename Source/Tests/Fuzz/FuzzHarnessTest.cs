@@ -146,17 +146,15 @@ public class FuzzHarnessTest
     [Test]
     public void AKnownFinding_DoesNotEndTheChecksOfItsInput()
     {
-        // A write to Saved/ during an input that also hits F-12: the file check still runs and reports the write.
+        // A write to Saved/ during an input that also hits F-11: the file check still runs and reports the write.
         using var harness = new FuzzHarness(FuzzState.Playing, 1);
         harness.Server.worldData.savedGame = [9, 9, 9];
         harness.Server.persistence!.WriteJoinPoint(harness.Server.worldData, 100);
 
-        // PlayerCount commands from a map the attacker is not on, each logged as inconsistent.
-        var command = new ClientCommandPacket(CommandType.PlayerCount, ScheduledCommand.Global, ByteWriter.GetBytes(99, 0))
-            .Serialize().data;
+        // Frame times with a byte left over, each logged by the server.
         var datagrams = Enumerable.Range(0, FuzzHarness.MaxLogLinesPerConnection + 4)
-            .Select(_ => new Datagram([(byte)Packets.Client_Command, ..command], true)).ToList();
-        var violations = harness.Run(new FuzzInput("inconsistent", datagrams));
+            .Select(_ => new Datagram([(byte)Packets.Client_FrameTime, 0, 0, 0x80, 0x41, 0xFF], true)).ToList();
+        var violations = harness.Run(new FuzzInput("trailing", datagrams));
 
         Assert.That(violations.Select(v => v.Kind), Is.SupersetOf(new[] { "log-flood", "stored-world-files" }),
             string.Join("; ", violations));

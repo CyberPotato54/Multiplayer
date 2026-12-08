@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Multiplayer.Client.AsyncTime;
 using Multiplayer.Client.Util;
 using RimWorld;
+using RimWorld.Planet;
 using Verse;
 
 namespace Multiplayer.Client.Factions;
@@ -34,15 +35,30 @@ public static class HeldMaps
 
     /// <summary>
     /// HELD-c (design 6.2 rule 3): whether an incident a world-ticked quest fires is dropped. True only in the world
-    /// tick and only when the target is a held map. Logs one debug line per map and def.
+    /// tick and only when the target is a held map or a held caravan (HeldCaravans.IsHeld). Logs one debug line per
+    /// target and def. A caravan's key is <c>-(ID + 1)</c>, which cannot meet a map's id.
     /// </summary>
     public static bool SkipsWorldIncident(IncidentDef def, IncidentParms parms)
     {
         if (!AsyncWorldTimeComp.tickingWorld) return false;
-        if (parms?.target is not Map map || !IsHeld(map)) return false;
 
-        if (logged.Add((map.uniqueID, def?.defName ?? "")))
-            MpLog.Debug($"Dropped the world incident {def?.defName} at held map {map.uniqueID}");
+        int key;
+        string what;
+        if (parms?.target is Map map && IsHeld(map))
+        {
+            key = map.uniqueID;
+            what = $"held map {map.uniqueID}";
+        }
+        else if (parms?.target is Caravan caravan && HeldCaravans.IsHeld(caravan))
+        {
+            key = -(caravan.ID + 1);
+            what = $"held caravan {caravan.ID}";
+        }
+        else
+            return false;
+
+        if (logged.Add((key, def?.defName ?? "")))
+            MpLog.Debug($"Dropped the world incident {def?.defName} at {what}");
 
         return true;
     }

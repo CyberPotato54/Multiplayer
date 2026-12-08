@@ -63,6 +63,36 @@ namespace Multiplayer.Harness.Driver
         }
     }
 
+    /// <summary>forge-quest-accept-soft root: forge-quest-accept for a root whose quest may not exist. With an open quest of the root
+    /// (NotYetAccepted, not ended) it sends the same forged accept and writes the same quest-handoff event. With none it sends
+    /// nothing and writes a `precondition` event (name `quest-open`, scope leg, ok false): the leg did not come about (the debug
+    /// generator skipped the root, or its CanRun was false), so the run ends `inconclusive` when no check failed instead of an
+    /// `error` for a step that threw. The same pattern as forge-set-faction.</summary>
+    internal sealed class ForgeQuestAcceptSoftVerb : Verb
+    {
+        private readonly PlanRunner runner;
+
+        public ForgeQuestAcceptSoftVerb(PlanRunner runner)
+        {
+            this.runner = runner;
+        }
+
+        public override void Begin(IReadOnlyList<string> args)
+        {
+            if (!Mp.Playing())
+                throw new InvalidOperationException("forge-quest-accept-soft needs a playing client, state is " + Mp.ClientState());
+            if (!Mp.HasOpenQuest(args[0]))
+            {
+                Checks.WritePrecondition(runner, "quest-open", false, DlcChecks.LegScope,
+                    "quest-open: no open quest of " + args[0] + ": nothing was forged");
+                return;
+            }
+
+            var questId = Mp.ForgeAcceptQuest(args[0]);
+            runner.Events.Write("quest-handoff", ("verb", "forge-quest-accept-soft"), ("root", args[0]), ("quest", questId));
+        }
+    }
+
     /// <summary>quest-generate root points: `devaction generatequest... root points` on A's own map that skips only a root the debug tree lacks. A root that the
     /// game's debug tree lacks is written as a quest-generate-skip event with the reason and the plan
     /// goes on, so the sweep row reaches every root; any other error, a missing points child included, fails the step. A quest that
@@ -70,7 +100,7 @@ namespace Multiplayer.Harness.Driver
     internal sealed class QuestGenerateVerb : Verb
     {
         private readonly PlanRunner runner;
-        private readonly DevActionVerb inner;
+        private DevActionVerb inner;
         private bool skipped;
 
         public QuestGenerateVerb(PlanRunner runner)
@@ -89,25 +119,46 @@ namespace Multiplayer.Harness.Driver
             // The shapes of the debug node ("500 points", then "*Don't set" for a root that is affected by population too, or the
             // population list alone, or none): the first that resolves to an action is sent. A root that no shape resolves for,
             // or that the tree marks "[not now]" (CanRun is false there, so the debug action would make no quest), is skipped with
-            // a line that says why; any other error, a missing playing client included, fails the step.
-            var children = Mp.ResolveQuestChildren("generatequest...", QuestGenerateArgs.Candidates(args[0], args[1]),
-                out var labels, out var refusal);
-            if (children == null)
+            // a line that says why, and so is a root whose resolved path no longer resolves when the inner devaction rebuilds the
+            // tree; any other error, a missing playing client included, fails the step.
+            // The resolve and the send are one attempt that runs again once when the inner devaction finds its path gone: the
+            // inner Begin resolves the path first (Mp.DebugNodePathMatching, then Mp.DebugNodeActionType rebuilds the graph,
+            // DebugSync.RecreateGraphAndGetNode) and throws before it sends or sets `sent`, so a refusal sent nothing. A root
+            // whose path is gone on both tries is skipped, counted apart (TreeChangeSkips) and failed by expect-generated when
+            // there are more than QuestGenerateArgs.MaxTreeChangeSkips of them, so a root that never resolves is not hidden.
+            var root = args[0];
+            var handled = false;
+            var path = QuestGenerateArgs.SendWithRetry(() =>
             {
-                Skip(args[0], QuestGenerateArgs.SkipNoShape(args[0], refusal));
+                var children = Mp.ResolveQuestChildren("generatequest...", QuestGenerateArgs.Candidates(root, args[1]),
+                    out var labels, out var refusal);
+                if (children == null)
+                {
+                    Skip(root, QuestGenerateArgs.SkipNoShape(root, refusal));
+                    handled = true;
+                    return;
+                }
+
+                if (QuestGenerateArgs.NotNow(labels))
+                {
+                    Skip(root, QuestGenerateArgs.SkipNotNow(root, string.Join(" > ", labels)));
+                    handled = true;
+                    return;
+                }
+
+                var send = new List<string> { "generatequest..." };
+                send.AddRange(children);
+                inner = new DevActionVerb(runner);
+                inner.Begin(send);
+            });
+            if (path != null)
+            {
+                TreeChangeSkips++;
+                Skip(root, QuestGenerateArgs.SkipTreeChanged(root, path));
                 return;
             }
-
-            if (QuestGenerateArgs.NotNow(labels))
-            {
-                Skip(args[0], QuestGenerateArgs.SkipNotNow(args[0], string.Join(" > ", labels)));
-                return;
-            }
-
-            var send = new List<string> { "generatequest..." };
-            send.AddRange(children);
-            inner.Begin(send);
-            Generated++;
+            if (!handled)
+                Generated++;
         }
 
         private void Skip(string root, string reason)
@@ -118,6 +169,9 @@ namespace Multiplayer.Harness.Driver
 
         /// <summary>How many roots this process sent a generation for.</summary>
         public static int Generated;
+
+        /// <summary>How many roots this process skipped because the debug tree changed on both tries.</summary>
+        public static int TreeChangeSkips;
 
         public override bool Poll() => skipped || inner.Poll();
     }
@@ -136,8 +190,10 @@ namespace Multiplayer.Harness.Driver
         public override void Begin(IReadOnlyList<string> args)
         {
             var min = VerbArgs.Int("minimum", args[0]);
-            Checks.Write(runner, "expect-generated", QuestGenerateVerb.Generated >= min,
-                "generated " + QuestGenerateVerb.Generated + ", expected at least " + min);
+            var generated = QuestGenerateVerb.Generated;
+            var treeSkips = QuestGenerateVerb.TreeChangeSkips;
+            Checks.Write(runner, "expect-generated", QuestGenerateArgs.GeneratedHolds(generated, min, treeSkips),
+                QuestGenerateArgs.GeneratedText(generated, min, treeSkips));
         }
     }
 
@@ -226,6 +282,15 @@ namespace Multiplayer.Harness.Driver
             Find.Storyteller.difficulty.allowViolentQuests = true;
         }
 
+        /// <summary>Whether a quest of the root is open (not yet accepted, not ended): the quest ForgeAcceptQuest would take.</summary>
+        public static bool HasOpenQuest(string root)
+        {
+            foreach (var quest in Find.QuestManager.QuestsListForReading)
+                if (quest?.root != null && quest.root.defName == root && !quest.ended && quest.State == QuestState.NotYetAccepted)
+                    return true;
+            return false;
+        }
+
         /// <summary>Sends Quest.Accept for the first open quest of the root as the local colony. Returns its id.</summary>
         public static string ForgeAcceptQuest(string root)
         {
@@ -281,12 +346,12 @@ namespace Multiplayer.Harness.Driver
             return quest == null ? "none" : quest.State.ToString();
         }
 
-        /// <summary>The distinct short part type names of the root's first quest, sorted (DlcChecks.QuestPartNames); none
-        /// without a quest.</summary>
-        public static string QuestPartsText(string root)
+        /// <summary>The raw part type names of the root's first quest (empty without a quest); DlcChecks.QuestPartsEvent turns
+        /// them into the quest-parts event fields.</summary>
+        public static List<string> QuestPartTypeNames(string root)
         {
             var quest = FirstQuestOfRoot(root);
-            return quest == null ? "none" : DlcChecks.QuestPartNames(quest.parts.Select(part => part.GetType().Name));
+            return quest == null ? new List<string>() : quest.parts.Select(part => part.GetType().Name).ToList();
         }
 
         /// <summary>What the hand-off rule says for the root's first quest to the first other real colony on this PC:

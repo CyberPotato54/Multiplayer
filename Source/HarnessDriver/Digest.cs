@@ -91,9 +91,11 @@ namespace Multiplayer.Harness.Driver
 
         private static int[] ThingInts(Thing t)
         {
+            // A flyer's position is written by drawing, so it differs between a viewing and a non-viewing client (FlyerDigest).
+            var cell = FlyerDigest.Cell(t is PawnFlyer, t.positionInt.x, t.positionInt.y, t.positionInt.z);
             return new[]
             {
-                t.thingIDNumber, t.def.shortHash, t.positionInt.x, t.positionInt.y, t.positionInt.z, t.stackCount,
+                t.thingIDNumber, t.def.shortHash, cell[0], cell[1], cell[2], t.stackCount,
                 t.hitPointsInt, FactionId(t.factionInt)
             };
         }

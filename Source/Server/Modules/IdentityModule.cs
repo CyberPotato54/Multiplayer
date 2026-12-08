@@ -53,14 +53,23 @@ public static class IdentityModule
         if (!server.BootstrapMode)
         {
             var mode = identity.Factions;
+            var active = mode != FactionMemoryMode.Off && server.settings.multifaction;
             if (mode == FactionMemoryMode.Off) ServerLog.Log("Faction memory: off.");
             else if (!server.settings.multifaction) ServerLog.Log("Faction memory: off, because multifaction is off.");
-            else if (server.persistence is { } persistence)
+            // With the memory off the file is still cut when a start set commands aside: a host who turns it on later
+            // must not find colonies that no longer exist.
+            if (server.persistence is { } persistence && (active || persistence.SetAsideFromTick != null))
             {
                 var memory = new FactionMemory(server, persistence.SavedDir, mode);
-                memory.Load(server.startingTimer);
-                server.factionMemory = memory;
-                memory.LogStartStatus();
+                memory.Load(server.startingTimer, persistence.SetAsideFromTick,
+                    id => StandalonePersistence.ColonyMadeBySetAside(server, id), persistence.SetAsideToTick);
+                persistence.NoteTableCut("factions", memory.CutIntact);
+                persistence.NoteDroppedColonies(memory.DroppedByLoad);
+                if (active)
+                {
+                    server.factionMemory = memory;
+                    memory.LogStartStatus();
+                }
             }
         }
 

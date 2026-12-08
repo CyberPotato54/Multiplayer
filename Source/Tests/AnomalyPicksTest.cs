@@ -17,8 +17,14 @@ internal sealed class AnomalyStubCode(Assembly assembly)
 
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
 
-    public object? Call(string type, string method, params object?[] args) =>
-        Type(type).GetMethod(method, Any)!.Invoke(null, args);
+    // An overloaded name is told apart by the argument count (the helpers of ClockStamps have a form with and one without
+    // a TickManager); two overloads of the same count need the caller to pick the method itself.
+    public object? Call(string type, string method, params object?[] args)
+    {
+        var named = Type(type).GetMethods(Any).Where(m => m.Name == method).ToList();
+        var found = named.Count == 1 ? named[0] : named.Single(m => m.GetParameters().Length == args.Length);
+        return found.Invoke(null, args);
+    }
 
     public T Get<T>(string type, string field) => (T)Type(type).GetField(field, Any)!.GetValue(null)!;
 
@@ -47,14 +53,29 @@ internal sealed class AnomalyStubCode(Assembly assembly)
     }
 
     // Whole classes of a client file, without their attributes and their members' attributes.
-    public static AnomalyStubCode Classes(string stubs, string file, params string[] classNames)
+    public static AnomalyStubCode Classes(string stubs, string file, params string[] classNames) =>
+        ClassesOf(stubs, (file, classNames));
+
+    // As Classes, for classes of several client files.
+    public static AnomalyStubCode ClassesOf(string stubs, params (string File, string[] Names)[] parts)
     {
-        var root = ClientSource.Root(file);
-        var classes = classNames.Select(name =>
+        var classes = parts.SelectMany(part =>
         {
-            var found = root.DescendantNodes().OfType<ClassDeclarationSyntax>().Where(c => c.Identifier.Text == name).ToList();
-            Assert.That(found, Has.Count.EqualTo(1), $"class {name} in {file}");
-            return StripAttributes(found[0]).ToFullString();
+            var root = ClientSource.Root(part.File);
+            return part.Names.Select(name =>
+            {
+                var found = root.DescendantNodes().OfType<ClassDeclarationSyntax>().Where(c => c.Identifier.Text == name).ToList();
+                if (found.Count == 0)
+                {
+                    // A struct (a small state value of a patch) has no attributes to strip.
+                    var structs = root.DescendantNodes().OfType<StructDeclarationSyntax>().Where(c => c.Identifier.Text == name).ToList();
+                    Assert.That(structs, Has.Count.EqualTo(1), $"class {name} in {part.File}");
+                    return structs[0].ToFullString();
+                }
+
+                Assert.That(found, Has.Count.EqualTo(1), $"class {name} in {part.File}");
+                return StripAttributes(found[0]).ToFullString();
+            });
         });
         return Emit(Usings + stubs + "\n" + string.Join("\n", classes) + "\n");
     }

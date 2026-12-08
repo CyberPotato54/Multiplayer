@@ -249,4 +249,114 @@ public class FactionIdCheckTest
         Assert.That(lines, Is.GreaterThan(0).And.LessThanOrEqualTo(LimitLog.LinesPerMinute));
         Assert.That(alice.FactionId, Is.EqualTo(Spectators));
     }
+
+    // ---- v0.1.3: the join point's list of the world's factions ----
+
+    private void ListWorld(int next, params (int Id, bool IsPlayer)[] factions) =>
+        server.worldData.factionList = new FactionList(next, factions.ToDictionary(f => f.Id, f => f.IsPlayer));
+
+    [Test]
+    public void WithAList_AMoveIntoAListedNpcFaction_IsRefused()
+    {
+        ListWorld(40, (31, false));
+        var alice = Player("alice");
+        var bob = Player("bob");
+
+        Move(alice, alice, 31);
+
+        Assert.That(alice.FactionId, Is.EqualTo(Spectators));
+        Assert.That(Chat(alice), Is.EqualTo(new[] { FactionTexts.UnknownColony }));
+        Assert.That(AccountTestPlayers.Conn(alice).FactionPackets, Is.EqualTo(new[] { (alice.id, Spectators) }));
+        Assert.That(Broadcasts(bob), Is.Zero);
+        Assert.That(Chat(bob), Is.Empty);
+        Assert.That(info.Count(l => l.Contains("tried to move") && l.Contains("not a colony of the world")), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void WithAList_AMoveIntoAnIdBelowTheCounterThatTheListLacks_IsRefused()
+    {
+        ListWorld(40, (30, true));
+        var alice = Player("alice");
+
+        Move(alice, alice, 39);
+
+        Assert.That(alice.FactionId, Is.EqualTo(Spectators));
+        Assert.That(info.Any(l => l.Contains("Refused: alice tried to move alice into faction 39, which is not a colony of the world")), Is.True);
+    }
+
+    [Test]
+    public void WithAList_AMoveIntoAListedPlayerColony_IsAccepted()
+    {
+        ListWorld(40, (30, true));
+        var alice = Player("alice");
+
+        Move(alice, alice, 30);
+
+        Assert.That(alice.FactionId, Is.EqualTo(30));
+    }
+
+    [Test]
+    public void WithAList_AnHonestNewColonyAtTheCounter_IsAccepted_AndOpensTheCreatedWindow()
+    {
+        ListWorld(40, (30, true));
+        var limiter = new JoinPointRequestLimiter(server);
+        server.joinPointLimiter = limiter;
+        var alice = Player("alice");
+
+        Move(alice, alice, 40);
+
+        Assert.That(alice.FactionId, Is.EqualTo(40));
+        Assert.That(limiter.CreatedStateCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void WithAList_AnIdFarAboveTheCounter_IsRefused_WithTheOldLine()
+    {
+        ListWorld(40);
+        var alice = Player("alice");
+
+        Move(alice, alice, 40 + FactionIdRules.MaxNewIdGapFromCounter + 1);
+
+        Assert.That(alice.FactionId, Is.EqualTo(Spectators));
+        Assert.That(info.Any(l => l.Contains("which the server does not know and which is far above")), Is.True);
+    }
+
+    [Test]
+    public void WithAList_AnAdminsMoveOfAnotherPlayerIntoAnNpcFaction_IsRefusedToo()
+    {
+        ListWorld(40, (31, false));
+        var dylan = Player("dylan", admin: true);
+        var alice = Player("alice");
+
+        Move(dylan, alice, 31);
+
+        Assert.That(alice.FactionId, Is.EqualTo(Spectators));
+        Assert.That(Chat(dylan), Is.EqualTo(new[] { "Unknown faction id 31." }));
+        Assert.That(info.Any(l => l.Contains("Refused: dylan tried to move alice into faction 31, which is not a colony")), Is.True);
+    }
+
+    [Test]
+    public void AHostedGame_WithAList_StillRefusesOnlyNegativeIds()
+    {
+        var hosted = TestServers.Hosted("host");
+        hosted.worldData.factionList = new FactionList(40, new Dictionary<int, bool> { [31] = false });
+        var host = TestServers.AddPlayingPlayer(hosted, "host");
+        host.FactionId = Spectators;
+
+        ((ServerPlayingState)host.conn.StateObj!).HandleSetFaction(new ClientSetFactionPacket(host.id, 31));
+
+        Assert.That(host.FactionId, Is.EqualTo(31));
+    }
+
+    [Test]
+    public void TheRefusalLine_ForTheList_NamesNoAddress()
+    {
+        ListWorld(40, (31, false));
+        var alice = Player("alice");
+
+        Move(alice, alice, 31);
+
+        var line = info.Single(l => l.Contains("tried to move"));
+        Assert.That(line, Does.Not.Contain("127.0.0.1").And.Not.Contain("Address").And.Not.Contain(dir.Path));
+    }
 }

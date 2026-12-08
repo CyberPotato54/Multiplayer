@@ -557,39 +557,53 @@ public static class GameStateScenarios
             case ClaimGateRow:
                 a.Add(At(ActAt, "claim", "$pawn"));
                 Reads(a, b, ActAt + 300, "*");
+                // A wrong $pawn would read 0 on every pawn-job read and pass the row vacuously.
                 foreach (var role in new[] { a, b })
-                    role.Add(At(ActAt + 300, "expect-read", "job-count", "Goto", "*>base"));
-                // A Goto of three cells ends within a few dozen ticks, so a read at +1200 sees 0 whether the order was stopped
-                // or not (run 20261130-052645). A watcher reads every frame from before the order: a job that appears
-                // raises `leaked` and fails the check at once; the read at +1200 stays as the plain end state.
+                    role.Add(At(ActAt + 300, "expect-read", "name-state", "$pawn", "!none"));
+                b.Add(At(ActAt + 400, "expect-read", "claim-reason", "$pawn", "!none"));
+                // The watcher's own signal decides the row, and no step waits for it (a plan is one sequential cursor: a step on
+                // an event that never comes stops every step after it). A Goto of three cells ends within a few dozen ticks, so a
+                // read at the end sees 0 whether the order was stopped or not (run 20261130-052645). The base is read at the
+                // watcher's timer, first; the name `leaked` is bound to a read no pawn can answer (0) before the watcher starts;
+                // the watcher rebinds it to the timer when a Goto rises above the base, however short that Goto is. The end read
+                // of the same constant against `$leaked` fails the row if the watcher ever fired. Residual risk: a natural Goto of
+                // the pawn between the watcher's start and the order fires it too (the `readmatch` line has the timer to tell it
+                // from the order's), and a pawn already on a Goto at the base whose forged order replaces it is a limit of the
+                // count, not of the row.
                 foreach (var role in new[] { a, b })
                 {
-                    role.Add(At(ActAt + 350, "wait-read", "job-count", "Goto", "1", "leaked"));
-                    role.Add(Event("leaked", "expect-read", "job-count", "Goto", "$base"));
+                    role.Add(At(ActAt + 480, "expect-read", "pawn-job", "$pawn:Goto", "*>base"));
+                    role.Add(At(ActAt + 480, "expect-read", "pawn-job", "$pawn:NoSuchJob", "*>leaked"));
+                    role.Add(At(ActAt + 480, "wait-read", "pawn-job", "$pawn:Goto", ">$base", "leaked"));
                 }
-                b.Add(At(ActAt + 400, "expect-read", "claim-reason", "$pawn", "!none"));
                 b.Add(At(ActAt + 500, "order-pawn", "$pawn"));
                 foreach (var role in new[] { a, b })
-                    role.Add(At(ActAt + 1200, "expect-read", "job-count", "Goto", "$base"));
+                {
+                    role.Add(At(ActAt + 1200, "cancel-read", "leaked"));
+                    role.Add(At(ActAt + 1200, "expect-read", "pawn-job", "$pawn:NoSuchJob", "$leaked"));
+                    role.Add(At(ActAt + 1200, "expect-read", "pawn-job", "$pawn:Goto", "$base"));
+                }
                 break;
             default:
                 // R-CLAIM4: what slips. The order past the interface guard is executed on both roles: the gate is interface only.
                 a.Add(At(ActAt, "claim", "$pawn"));
                 foreach (var role in new[] { a, b })
-                    role.Add(At(ActAt + 300, "expect-read", "job-count", "Goto", "*>base"));
-                // The Goto of three cells ends within a few dozen ticks; the read 700 timers after the order saw 0 on both
-                // roles (run 20261130-052645). A watcher reads every frame from before the order and raises `slipped` the
-                // first time a Goto job exists; the check on that signal compares it with the base at once. The read at
-                // +1200 is `<= $slipped`, which holds for any count but fails the step when the signal never came (an
-                // unbound name fails the step), so a job that never appears fails the row.
+                    role.Add(At(ActAt + 300, "expect-read", "name-state", "$pawn", "!none"));
+                // The same shape as the gate, the other way round: `slipped` is bound to 0 before the watcher and becomes the
+                // timer when the Goto rises above the base, so `!$slipped` against the constant read 0 holds only if it did.
+                // A forged order that never lands leaves 0, and the end read fails with its text instead of the plan hanging.
                 foreach (var role in new[] { a, b })
                 {
-                    role.Add(At(ActAt + 400, "wait-read", "job-count", "Goto", "1", "slipped"));
-                    role.Add(Event("slipped", "expect-read", "job-count", "Goto", ">$base"));
+                    role.Add(At(ActAt + 480, "expect-read", "pawn-job", "$pawn:Goto", "*>base"));
+                    role.Add(At(ActAt + 480, "expect-read", "pawn-job", "$pawn:NoSuchJob", "*>slipped"));
+                    role.Add(At(ActAt + 480, "wait-read", "pawn-job", "$pawn:Goto", ">$base", "slipped"));
                 }
                 b.Add(At(ActAt + 500, "forge-order", "$pawn"));
                 foreach (var role in new[] { a, b })
-                    role.Add(At(ActAt + 1200, "expect-read", "job-count", "Goto", "<=$slipped"));
+                {
+                    role.Add(At(ActAt + 1200, "cancel-read", "slipped"));
+                    role.Add(At(ActAt + 1200, "expect-read", "pawn-job", "$pawn:NoSuchJob", "!$slipped"));
+                }
                 break;
         }
 

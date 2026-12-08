@@ -85,6 +85,21 @@ namespace Multiplayer.Common
         [TypedPacketHandler]
         public void HandleClientCommand(ClientCommandPacket packet)
         {
+            // The command goes out stamped with the sender's faction, and a client runs a command of a faction that is
+            // no colony under its own faction. A player held in a faction the join point list calls an NPC faction (a
+            // move that was accepted before the list existed) sends nothing on until the server moves them.
+            if (Server.IsStandaloneServer && FactionIdRules.IsHeldNpc(Server, Player.FactionId))
+            {
+                // One line per player and held faction, not one per command, and not from the shared limit budget.
+                if (Player.npcDropLoggedFaction != Player.FactionId)
+                {
+                    Player.npcDropLoggedFaction = Player.FactionId;
+                    ServerLog.Log(FactionTexts.NpcCommandDroppedLog(Player.Username, Player.FactionId));
+                }
+
+                return;
+            }
+
             if (Server.IsStandaloneServer && Server.lagPolicy is { } lag &&
                 !lag.Gate.Admit(Player, packet.type, packet.mapId, packet.data, out _))
                 return;
@@ -104,16 +119,34 @@ namespace Multiplayer.Common
 
             int? mapToResync = null;
 
+            var data = packet.data;
             if (packet.type == CommandType.PlayerCount)
             {
+                // The report says where the player looks now. The "previous map" that the client wrote is interface
+                // state (a client that reloaded or rejoined points at a map it was never counted on), and every client
+                // applies it as a decrement of a count that is not saved. The server relays its own record instead, so
+                // the counts on every client equal the number of players whose record is that map.
+                //
+                // A report is dropped BEFORE the record moves when it is not one the clients can count the same way:
+                // the arbiter is no player (a map it shows is watched by nobody), and the command is the world's (a report
+                // addressed to a map would be refused or stored where no client counts it). The map id is not checked
+                // against the maps the server knows: it learns a map id only from the first command sent to that map
+                // (CommandHandler.Send, mapCmds.GetOrAddNew), and a player who follows a caravan or opens a new colony's
+                // first map reports it before any command touches it. Sanitize keeps the ids that can be a map.
+                if (Player.IsArbiter || packet.mapId != ScheduledCommand.Global) return;
+
                 ByteReader reader = new ByteReader(packet.data);
-                var prevMapId = reader.ReadInt32();
-                var newMapId = reader.ReadInt32();
-                if (Player.currentMapId != prevMapId)
-                    ServerLog.Error($"Inconsistent player {Player.Username} map. Last known map: {Player.currentMapId}, " +
-                                    $"however received command with transition: {prevMapId} -> {newMapId}");
+                reader.ReadInt32();
+                var newMapId = ViewerBaseline.Sanitize(reader.ReadInt32());
+
+                var recorded = Player.currentMapId;
                 Player.currentMapId = newMapId;
                 Player.hasReportedCurrentMap = true;
+
+                // Where the player already is: nothing moves, and nothing is stored or relayed.
+                if (recorded == newMapId) return;
+
+                data = ViewerBaseline.Transition(recorded, newMapId);
 
                 if (Server.CanUseStandaloneMapStreaming(newMapId))
                     mapToResync = newMapId;
@@ -121,7 +154,8 @@ namespace Multiplayer.Common
 
             // The map id: CommandHandler.AcceptsMapId (G2) and, for a held colony's assigned map, CommandGate G5.
 
-            Server.commands.Send(packet.type, Player.FactionId, packet.mapId, packet.data, Player);
+            Server.commands.Send(packet.type, Player.FactionId,
+                packet.type == CommandType.PlayerCount ? ScheduledCommand.Global : packet.mapId, data, Player);
 
             if (mapToResync is int currentMapId)
                 Server.SendMapResponse(Player, currentMapId);
@@ -196,9 +230,38 @@ namespace Multiplayer.Common
             if (Server.IsStandaloneServer && (savedGame == null || sessionData == null || maps.Values.Any(m => m == null)))
                 throw new ReaderException("World upload holds a missing save");
 
+            // The tail after the session data lists the world's factions (v0.1.3). A body without it is an older
+            // client's; a tail that cannot be used never refuses the upload, the previous list stays (ids only rise,
+            // so it is stale, not wrong).
+            var factionList = FactionList.TryRead(data, out var tailReason);
+            if (Server.IsStandaloneServer)
+            {
+                if (factionList != null)
+                    ServerLog.Log(FactionTexts.ListReadLog(factionList.IsPlayerById.Count,
+                        factionList.IsPlayerById.Count(f => f.Value), factionList.NextId));
+                else if (tailReason != null)
+                    ServerLog.Log(FactionTexts.ListIgnoredLog(tailReason));
+            }
+
             Server.worldData.mapData = maps;
             Server.worldData.savedGame = savedGame;
             Server.worldData.sessionData = sessionData;
+            if (factionList != null)
+            {
+                Server.worldData.factionList = factionList;
+                // Between the replaced world and the end of the join point, so a joiner released by the end already holds
+                // the corrected faction. Nothing here may stop the join point: a throw leaves the new world paired with the
+                // old command log, so it is logged and the join point goes on (a player who is still held is moved again at
+                // the next list and when they join).
+                try
+                {
+                    HeldPlayers.MoveToSpectators(Server);
+                }
+                catch (System.Exception e)
+                {
+                    ServerLog.Error(FactionTexts.HeldMoveFailedLog(e.GetType().Name, e.Message));
+                }
+            }
 
             if (Server.worldData.CreatingJoinPoint)
                 Server.worldData.EndJoinPointCreation();
@@ -406,11 +469,14 @@ namespace Multiplayer.Common
             if (player.FactionId == factionId) return;
 
             // B2: an id the server does not know is a new colony only up to FactionIdRules.MaxNewIdGap above the highest
-            // id it knows. Bootstrap has no world yet, so its ids are not judged.
+            // id it knows, or, once a join point has listed the world's factions, from the world's id counter up to
+            // MaxNewIdGapFromCounter above it, and never an NPC faction. Bootstrap has no world yet, so its ids are not
+            // judged.
             if (Server.IsStandaloneServer && !Server.BootstrapMode &&
-                FactionIdRules.Judge(Server, player, factionId) == FactionIdVerdict.TooHigh)
+                FactionIdRules.Judge(Server, player, factionId) is var verdict &&
+                verdict is not (FactionIdVerdict.Known or FactionIdVerdict.New))
             {
-                RefuseUnknownFaction(player, factionId);
+                RefuseUnknownFaction(player, factionId, verdict);
                 return;
             }
 
@@ -424,17 +490,21 @@ namespace Multiplayer.Common
                 !(playerId == Player.id ? AllowSelfMove(memory, identity, factionId) : AllowAdminMove(memory, player, identity, factionId)))
                 return;
 
+            var oldFaction = player.FactionId;
             player.FactionId = factionId;
             if (newColony)
                 Server.joinPointLimiter!.NoteNewColony(player, factionId);
             Server.SendToPlaying(new ServerSetFactionPacket(playerId, factionId));
+            // The Sitters table follows in the same server turn, so no command of the player falls between the two.
+            Server.sitters?.OnFactionChanged(player, oldFaction);
         }
 
-        private void RefuseUnknownFaction(ServerPlayer target, int factionId)
+        private void RefuseUnknownFaction(ServerPlayer target, int factionId, FactionIdVerdict verdict)
         {
-            Server.playerManager.LimitLog.Line($"Refused: {Player.Username} tried to move {target.Username} into " +
-                                               $"faction {factionId}, which the server does not know and which is far " +
-                                               "above the ones it knows.");
+            Server.playerManager.LimitLog.Line(verdict == FactionIdVerdict.TooHigh
+                ? $"Refused: {Player.Username} tried to move {target.Username} into faction {factionId}, which the " +
+                  "server does not know and which is far above the ones it knows."
+                : FactionTexts.NotAColonyLog(Player.Username, target.Username, factionId));
             if (target == Player)
             {
                 Player.SendMsg(FactionTexts.UnknownColony);
@@ -449,6 +519,16 @@ namespace Multiplayer.Common
         private bool AllowSelfMove(FactionMemory memory, PlayerIdentity identity, int factionId)
         {
             var key = identity.Key;
+
+            // A colony sitter's move into the colony his grant names is a take: the service decides it with the same rules as
+            // /sitter take and sends the moves itself. No grant, no difference: any other move goes the way it always did.
+            if (Server.sitters is { } sitters && sitters.HasGrantFor(key, factionId))
+            {
+                if (!sitters.Take(Player, factionId))
+                    Player.SendPacket(new ServerSetFactionPacket(Player.id, Player.FactionId));
+                return false;
+            }
+
             var verdict = memory.DecideSelfMove(key, factionId, Server.worldData.spectatorFactionId);
 
             // Only a verified admin may enter the host faction while it has no member (spec 3.13, rulings A34 and A36).

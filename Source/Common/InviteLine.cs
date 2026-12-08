@@ -36,7 +36,7 @@ public static class InviteLine
                 if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == ':' ||
                       c == '.'))
                     return false;
-            return IPAddress.TryParse(address, out var v6) &&
+            return LnlAddress.IsIPv6Literal(address) && IPAddress.TryParse(address, out var v6) &&
                    v6.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
         }
 

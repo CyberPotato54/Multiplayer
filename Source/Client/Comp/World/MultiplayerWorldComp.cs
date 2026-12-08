@@ -23,8 +23,11 @@ public class MultiplayerWorldComp : IHasSessionData
     public SessionManager sessionManager = new(null);
     public VisitLinkComp visitLinks = new();
     public QuestOwnerComp questOwners = new();
+    public ColonyOnceComp colonyOnce = new();
     public QuestHandOffComp questHandOffs = new();
     public PawnClaimComp pawnClaims = new();
+    public ColonyDifficultyComp colonyDifficulty = new();
+    public ColonyStampComp colonyStamps = new();
 
     // The spectator-only marks (spec 6.8, W5), written by ArchiveRouting.TryRedirect inside ticks and commands.
     public SpectatorNewsMarks spectatorOnlyNews = new();
@@ -58,6 +61,11 @@ public class MultiplayerWorldComp : IHasSessionData
         ExposeAnsweredLetters();
         questHandOffs.Expose();
         pawnClaims.Expose();
+        colonyDifficulty.Expose();
+        colonyStamps.Expose();
+        colonyOnce.Expose();
+        if (Scribe.mode == LoadSaveMode.PostLoadInit)
+            colonyDifficulty.DropMissingFactions();
 
         sessionManager.ExposeSessions();
         // Ensure a pause lock session exists if there's any pause locks registered
@@ -65,6 +73,11 @@ public class MultiplayerWorldComp : IHasSessionData
             sessionManager.AddSession(new PauseLockSession(null));
 
         DoBackCompat();
+
+        // The load step of colony difficulty: after the back-compat (which may add the spectator) and with every faction's
+        // storyteller loaded, so every client that loads holds the world-wide dials the running clients hold live.
+        if (Scribe.mode == LoadSaveMode.PostLoadInit)
+            ColonyDifficulty.PinAfterLoad(this);
     }
 
     // Saved right after the quest owners, under the label "spectatorOnlyNews". The world comp is read with Scribe_Deep in
@@ -179,7 +192,7 @@ public class MultiplayerWorldComp : IHasSessionData
         if (Scribe.mode == LoadSaveMode.LoadingVars && Multiplayer.session != null && Multiplayer.game != null)
         {
             Multiplayer.game.myFactionLoading =
-                Find.FactionManager.GetById(Multiplayer.session.myFactionId) ?? spectatorFaction;
+                FactionMoves.PlayerFactionOrNull(Multiplayer.session.myFactionId) ?? spectatorFaction;
         }
 
         if (Scribe.mode == LoadSaveMode.LoadingVars)
@@ -210,6 +223,7 @@ public class MultiplayerWorldComp : IHasSessionData
         sessionManager.RemoveSession(session);
     }
 
+    // Keep the fields in step with WorldDataSnapshot, which puts back what this swaps.
     public void SetFaction(Faction faction)
     {
         if (!factionData.TryGetValue(faction.loadID, out FactionWorldData data))

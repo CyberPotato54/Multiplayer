@@ -151,6 +151,7 @@ namespace Multiplayer.Client
         public void TryExecute()
         {
             if (!SessionIssuer.Allows(this)) return;
+            if (SitterGuard.Refuses("Trade")) return;
 
             bool executed = false;
 

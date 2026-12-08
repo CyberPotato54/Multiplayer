@@ -11,7 +11,7 @@ public static class ExitCodes
 public sealed class HarnessArgs
 {
     public static readonly IReadOnlySet<string> ValueOptions =
-        new HashSet<string> { "root", "ticks", "speed", "mode", "seed", "older", "saved", "out", "colonies", "sample", "out-seed", "checkpoints", "save-every", "reload-every", "dense", "roundtrip", "devmode", "save-seed", "cycles", "stretch", "gap", "restart-every", "kill-every", "idle-gap", "factions", "hold", "autosave", "speed-b", "build", "modset", "workshop", "scenario", "ideo", "structure", "cancel-first", "map-size", "server-autosave", "culture-b", "desync-table" };
+        new HashSet<string> { "root", "in", "faction", "ticks", "speed", "mode", "seed", "older", "saved", "out", "colonies", "sample", "out-seed", "checkpoints", "save-every", "reload-every", "dense", "roundtrip", "devmode", "save-seed", "cycles", "stretch", "gap", "restart-every", "kill-every", "idle-gap", "factions", "hold", "autosave", "speed-b", "build", "modset", "workshop", "scenario", "ideo", "structure", "cancel-first", "map-size", "server-autosave", "culture-b", "desync-table" };
 
     private readonly Dictionary<string, string> options = new();
     private readonly HashSet<string> flags = new();

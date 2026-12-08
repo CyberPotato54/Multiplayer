@@ -163,6 +163,15 @@ public class OfflineCommand : ChatCommand
             return;
         }
 
+        // A faction the list calls an NPC faction and the server does not know as a colony claims nothing. The map is not
+        // checked against the live maps: a new colony's first map is claimed (auto) before a join point stores it, and a
+        // claim by an unvouched member proves nothing to the server (MapOwnership.HasTrustedMap).
+        if (FactionIdRules.IsHeldNpc(Server, factionId))
+        {
+            Refuse(OfflineTexts.NpcFaction);
+            return;
+        }
+
         if (!policy.AllowTableRequest(player)) return;
 
         switch (policy.Owners.Claim(mapId, factionId, key, Server.gameTimer))

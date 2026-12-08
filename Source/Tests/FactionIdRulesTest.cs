@@ -161,4 +161,80 @@ public class FactionIdRulesTest
         Assert.That(limiter.IsUnknownFaction(alice, 40), Is.False);
         Assert.That(limiter.IsUnknownFaction(alice, 77), Is.True);
     }
+
+    private void List(int next, params (int Id, bool IsPlayer)[] factions) =>
+        server.worldData.factionList = new FactionList(next, factions.ToDictionary(f => f.Id, f => f.IsPlayer));
+
+    [Test]
+    public void WithAList_AListedPlayerFactionIsKnown_AndAListedNpcFactionIsNotAPlayer()
+    {
+        List(40, (30, true), (31, false));
+
+        Assert.That(FactionIdRules.Judge(server, alice, 30), Is.EqualTo(FactionIdVerdict.Known));
+        Assert.That(FactionIdRules.Judge(server, alice, 31), Is.EqualTo(FactionIdVerdict.NotPlayer));
+    }
+
+    [Test]
+    public void WithAList_AnUnlistedIdBelowTheCounter_IsStale()
+    {
+        List(40, (30, true));
+
+        Assert.That(FactionIdRules.Judge(server, alice, 39), Is.EqualTo(FactionIdVerdict.Stale));
+        Assert.That(FactionIdRules.Judge(server, alice, 0), Is.EqualTo(FactionIdVerdict.Stale));
+    }
+
+    [Test]
+    public void WithAList_TheCounterAndTenThousandAbove_AreNew_AndOneMoreIsTooHigh()
+    {
+        List(40, (30, true));
+
+        Assert.That(FactionIdRules.Judge(server, alice, 40), Is.EqualTo(FactionIdVerdict.New));
+        Assert.That(FactionIdRules.Judge(server, alice, 40 + FactionIdRules.MaxNewIdGapFromCounter),
+            Is.EqualTo(FactionIdVerdict.New));
+        Assert.That(FactionIdRules.Judge(server, alice, 40 + FactionIdRules.MaxNewIdGapFromCounter + 1),
+            Is.EqualTo(FactionIdVerdict.TooHigh));
+    }
+
+    [Test]
+    public void WithAList_NearIntMaxValue_DoesNotOverflow()
+    {
+        List(int.MaxValue - 5);
+
+        Assert.That(FactionIdRules.Judge(server, alice, int.MaxValue), Is.EqualTo(FactionIdVerdict.New));
+        Assert.That(FactionIdRules.Judge(server, alice, int.MaxValue - 6), Is.EqualTo(FactionIdVerdict.Stale));
+        List(5);
+        Assert.That(FactionIdRules.Judge(server, alice, int.MaxValue), Is.EqualTo(FactionIdVerdict.TooHigh));
+    }
+
+    [Test]
+    public void WithAList_HostAndSpectator_StayKnown_ButAnotherPlayersNpcFactionIsNot()
+    {
+        bob.FactionId = 33;
+        List(40, (Host, false), (Spectators, false), (33, false));
+
+        Assert.That(FactionIdRules.Judge(server, alice, Host), Is.EqualTo(FactionIdVerdict.Known));
+        Assert.That(FactionIdRules.Judge(server, alice, Spectators), Is.EqualTo(FactionIdVerdict.Known));
+        // The list's word comes before IsKnown (final check M2): a held player's NPC id is no colony.
+        Assert.That(FactionIdRules.Judge(server, alice, 33), Is.EqualTo(FactionIdVerdict.NotPlayer));
+    }
+
+    [Test]
+    public void WithoutAList_TheOldBoundIsUnchanged()
+    {
+        Assert.That(server.worldData.factionList, Is.Null);
+        Assert.That(FactionIdRules.Judge(server, alice, 3), Is.EqualTo(FactionIdVerdict.New));
+        Assert.That(FactionIdRules.Judge(server, alice, Host + Gap + 1), Is.EqualTo(FactionIdVerdict.TooHigh));
+    }
+
+    [Test]
+    public void IsUnknownFaction_IsFalseForAListedPlayerFaction()
+    {
+        var limiter = new JoinPointRequestLimiter(server);
+        List(40, (30, true), (31, false), (32, true));
+
+        Assert.That(limiter.IsUnknownFaction(alice, 30), Is.False);
+        Assert.That(limiter.IsUnknownFaction(alice, 32), Is.False);
+        Assert.That(limiter.IsUnknownFaction(alice, 31), Is.True);
+        Assert.That(limiter.IsUnknownFaction(alice, 41), Is.True);
+    }
 }

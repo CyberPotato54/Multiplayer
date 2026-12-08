@@ -621,7 +621,8 @@ public partial class ScenariosTest
     [Test]
     public void TheHealRows_FireTheirFaultsRelativeToBsJoin()
     {
-        Lines(Build("fault-heal", Plain).PlanB).First().Should().Be("when timer += 3000 do fault-count");
+        // B's own steps before the fault are its resume watcher (the heal rows keep B's speed on every seed).
+        Lines(Build("fault-heal", Plain).PlanB).First(l => l.Contains("fault-count")).Should().Be("when timer += 3000 do fault-count");
         // The second fault is not a `timer +=` step: that counts from the previous step, and the speed steps between the two
         // faults would move it. fault-count-later waits for the first fault's timer plus the distance (11,000 - 3,000).
         var twice = Lines(Build("fault-heal-twice", Plain).PlanB).Where(l => l.Contains("fault-count")).ToList();

@@ -3,7 +3,8 @@
 # this file keeps accounts off and the mod pin off until the first admin exists. Keep the port closed to the internet
 # while this file is in use, and test on the LAN.
 # Once you are an admin, switch to deploy/settings.example.toml (accounts, owned colonies and the mod pin on), with
-# the same world rules and your own password.
+# the same world rules and your own password. That file also turns on the colony holds, which need owned colonies
+# (factions = "Owned") and so stay inactive while this file is in use.
 gameName = "Example Rim"
 directAddress = "0.0.0.0:30502"
 maxPlayers = 8

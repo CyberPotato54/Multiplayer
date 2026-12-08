@@ -16,14 +16,16 @@ public sealed record RigTimings(TimeSpan Phase, TimeSpan Poll, TimeSpan Hang, Ti
         TimeSpan.FromMilliseconds(250), 3.0);
 
     /// The limits with the two phase limits multiplied by harness.toml's phaseScale: Phase (a role reaches playing) and
-    /// Window (a window that stands). Hang and Paused follow the beats, which a slower machine does not stretch, so
-    /// they keep their size. A scale of 1 gives the same limits.
+    /// Window (a window that stands), and the budget factor of the Slow limit (rig round 8: dlc-mono3 on the scale 5 rig, B joined 9.5
+    /// minutes late and the run was ended `slow` at 63 minutes). Hang and Paused follow the beats, which a slower machine does not
+    /// stretch, so they keep their size. A scale of 1 gives the same limits.
     public RigTimings Scaled(double factor) => factor == 1.0
         ? this
         : this with
         {
             Phase = TimeSpan.FromTicks((long)Math.Round(Phase.Ticks * factor)),
-            Window = TimeSpan.FromTicks((long)Math.Round(Window.Ticks * factor))
+            Window = TimeSpan.FromTicks((long)Math.Round(Window.Ticks * factor)),
+            BudgetFactor = BudgetFactor * factor
         };
 }
 
@@ -151,6 +153,19 @@ public sealed class Rig(RigContext ctx)
 
     // The server log lines the drift healing oracle reads (HealCheck.IsHealLine), in order.
     private readonly List<string> healLines = new();
+
+    /// <summary>The server lines about the world's faction list, in order, kept only for a plan that expects them (FactionListCheck).</summary>
+    private readonly List<string> factionListLines = new();
+    private bool factionListGateOpened;
+    private bool joinPointSignalled;
+    /// <summary>R-FID1: the clock at which the last console join point of the plan went out; null until all went.</summary>
+    private int? joinPointsSentAt;
+    private readonly List<string> lateActions = [];
+
+    /// <summary>The order of the plan's console join point, the server's join point lines and B's rejoin step, as tokens
+    /// (JoinOrderCheck), kept only for a plan that judges what a replay also gets right.</summary>
+    private readonly List<string> joinOrder = new();
+    private DateTime? restartWaitSince;
 
     /// <summary>The server's `Time control: dropped` lines (L421), which the visit link check reads for rows that
     /// expect none.</summary>
@@ -396,6 +411,12 @@ public sealed class Rig(RigContext ctx)
         serverErrors.Clear();
         serverLines.Clear();
         healLines.Clear();
+        factionListLines.Clear();
+        factionListGateOpened = false;
+        joinPointSignalled = false;
+        joinPointsSentAt = null;
+        lateActions.Clear();
+        joinOrder.Clear();
         timeControlLines.Clear();
         offlineLines.Clear();
         worldSizes.Clear();
@@ -584,15 +605,24 @@ public sealed class Rig(RigContext ctx)
             role.LatestPlan = rolePlan;
             role.DigestTail = rolePlan.DigestPath == null ? null : new LogTail(rolePlan.DigestPath);
             role.Spec = new InstanceSpec(role.Role, dataDir, role.Username, $"127.0.0.1:{port}",
-                Path.Combine(harnessDir, "plan.txt"), role.Mode, ExtraArgsFor(request, role.Role));
+                Path.Combine(harnessDir, "plan.txt"), role.Mode,
+                ExtraArgsFor(request, role.Role, ctx.Config.PhaseScale));
         }
 
         pids = new PidFile(Path.Combine(runDir, "pids"));
     }
 
-    /// The extra game arguments of a role: instance B gets -mpculture=&lt;name&gt; under --culture-b, A none.
-    public static IReadOnlyList<string>? ExtraArgsFor(RunRequest request, string role) =>
-        role == "b" && request.CultureB != null ? ["-mpculture=" + request.CultureB] : null;
+    /// The extra game arguments of a role: instance B gets -mpculture=&lt;name&gt; under --culture-b; both roles get
+    /// -mpphasescale=&lt;n&gt; when harness.toml's phaseScale is above 1 (the driver multiplies its verb limits by it).
+    public static IReadOnlyList<string>? ExtraArgsFor(RunRequest request, string role, double phaseScale = 1.0)
+    {
+        var args = new List<string>();
+        if (role == "b" && request.CultureB != null)
+            args.Add("-mpculture=" + request.CultureB);
+        if (PhaseScale.ArgFor(phaseScale) is { } scale)
+            args.Add(scale);
+        return args.Count == 0 ? null : args;
+    }
 
     // The known errors of the instance's mode beside its plan, for expect-no-error unknown (KnownErrorLines). A process
     // the rig restarts reads the same folder, so the file serves every plan of the role.
@@ -647,6 +677,8 @@ public sealed class Rig(RigContext ctx)
             if (e != null) return;
 
             if (!HandleActions()) return;
+            OpenFactionListGate();
+            OpenJoinPointSignal();
             Clock.Sleep(T.Loop);
         }
     }
@@ -781,6 +813,13 @@ public sealed class Rig(RigContext ctx)
             if (text.Contains("Time control: dropped ", StringComparison.Ordinal)) timeControlLines.Add(text);
             if (ServerHours.Relevant(text)) timedServerLines.Add(new TimedLine(now, text));
             if (HealCheck.IsHealLine(text)) healLines.Add(text);
+            if (plan?.FactionList != null && FactionListCheck.Wanted(text)) factionListLines.Add(text);
+            if (plan is { JoinPointBeforeRejoin: true })
+            {
+                if (text.StartsWith(JoinPointPrefix, StringComparison.Ordinal)) joinOrder.Add(JoinOrderCheck.Started);
+                else if (text.StartsWith(JoinPointDonePrefix, StringComparison.Ordinal)) joinOrder.Add(JoinOrderCheck.Completed);
+                else if (text.StartsWith(HealTexts.JoinPointAbortedPrefix, StringComparison.Ordinal)) joinOrder.Add(JoinOrderCheck.Aborted);
+            }
 
             if (text.StartsWith(LoadedPrefix, StringComparison.Ordinal))
             {
@@ -921,6 +960,8 @@ public sealed class Rig(RigContext ctx)
                 break;
             case "step" when e.Get("ok") == "true" && e.Get("verb") is "rejoin" or "connect":
                 role.NextPlayingKind = e.Get("verb");
+                if (plan is { JoinPointBeforeRejoin: true } && role.Role == "b" && e.Get("verb") == "rejoin")
+                    joinOrder.Add(JoinOrderCheck.Rejoin);
                 break;
             case "skip" when e.Get("verb") is { } verb && verb.StartsWith("fault-", StringComparison.Ordinal):
                 planDetail ??= $"{role.Role} skipped {verb} at tick {e.Get("tick")}";
@@ -1285,6 +1326,32 @@ public sealed class Rig(RigContext ctx)
         inGap && plan != null && plan.Actions.OfType<RestartServerInGap>().Any(s =>
             s.Gap == gaps && !actionsDone.Contains(s));
 
+    /// R-FID1: tells the roles that the server's faction list exists, which opens B's forged moves (FactionListCheck.GateOpen). B's
+    /// own timers cannot do it: a B that joins late finds them past already, and its forgeries would reach a server whose
+    /// console join points (they run in this loop) have not given it a list yet.
+    private void OpenFactionListGate()
+    {
+        if (plan?.FactionList == null || factionListGateOpened) return;
+        if (!FactionListCheck.GateOpen(factionListLines, clockSeen ? clockValue : null, joinPointsSentAt)) return;
+        factionListGateOpened = true;
+        foreach (var role in roles)
+            if (role.Process != null && !role.Process.Child.HasExited)
+                role.Process.Signal(FactionListCheck.GateSignal);
+        Say($"faction list gate open at clock {clockValue}");
+    }
+
+    /// A plan that rejoins B from its console join point (JoinPointBeforeRejoin) gets the role signal `joinpoint-done` once the
+    /// server's log shows that join point completed (JoinOrderCheck.Done), for a `rejoin` step that waits on it (dlc-qctx3).
+    private void OpenJoinPointSignal()
+    {
+        if (plan is not { JoinPointBeforeRejoin: true } || joinPointSignalled || !JoinOrderCheck.Done(joinOrder)) return;
+        joinPointSignalled = true;
+        foreach (var role in roles)
+            if (role.Process != null && !role.Process.Child.HasExited)
+                role.Process.Signal(JoinOrderCheck.DoneSignal);
+        Say($"join point done signal at clock {clockValue}");
+    }
+
     /// Runs the actions that are due. False when an action ended the run.
     private bool HandleActions()
     {
@@ -1306,7 +1373,14 @@ public sealed class Rig(RigContext ctx)
                         continue;
                     }
 
+                    if (plan.JoinPointBeforeRejoin && console.Command == "joinpoint") joinOrder.Add(JoinOrderCheck.Sent);
+                    if (plan.FactionList != null && console.Command == "joinpoint" && plan.Actions.OfType<ConsoleAt>()
+                            .Where(c => c.Command == "joinpoint").All(actionsDone.Contains))
+                        joinPointsSentAt = clockValue;
                     Say($"console {console.Command} for tick {console.Tick} at clock {clockValue}");
+                    // The rig held the action until every role played (a slow b), so the row's timeline is void: a late-start finding.
+                    if (LateStartGuard.ActionIsLate(console.Command, console.Tick, clockValue))
+                        lateActions.Add(LateStartGuard.ActionText(console.Command, console.Tick, clockValue));
                     break;
                 case ConsoleAfterEvent after when eventFirstRead.TryGetValue((after.Role, after.Event), out var first)
                                                   && Clock.UtcNow - first >= TimeSpan.FromSeconds(after.DelaySeconds):
@@ -1321,6 +1395,7 @@ public sealed class Rig(RigContext ctx)
                         continue;
                     }
 
+                    if (plan.JoinPointBeforeRejoin && after.Command == "joinpoint") joinOrder.Add(JoinOrderCheck.Sent);
                     Say($"console {after.Command} after {after.Role}'s {after.Event}");
                     break;
                 case RestartInstanceAfterQuit quit:
@@ -1363,6 +1438,15 @@ public sealed class Rig(RigContext ctx)
                         $"then console reload after mark {reload.Mark}");
                     break;
                 case RestartServerAfterMark restart when roles.All(r => r.Marks.ContainsKey(restart.Mark)):
+                    if (restart.AfterJoinPoint && !JoinOrderCheck.Done(joinOrder) && !joinOrder.Contains(JoinOrderCheck.Aborted))
+                    {
+                        // The join point of the plan is still being made: a stop now would abort it. Wait for it, within the phase limit.
+                        restartWaitSince ??= Clock.UtcNow;
+                        if (Clock.UtcNow - restartWaitSince < T.Phase) continue;
+                    }
+
+                    // The restart plays the part of B's rejoin for the join point check: the replay must start from a completed join point.
+                    if (restart.AfterJoinPoint) joinOrder.Add(JoinOrderCheck.Rejoin);
                     actionsDone.Add(action);
                     if (!RestartServer(true)) return false;
                     break;
@@ -1511,6 +1595,10 @@ public sealed class Rig(RigContext ctx)
                 return false;
         }
 
+        // Every role plays again: tell the plans (a read that must follow the return takes its time from this, not from a fixed timer).
+        foreach (var role in roles.Where(r => !r.Done))
+            role.Process!.Signal(JoinOrderCheck.ReturnedSignal);
+        Say($"returned signal at clock {clockValue}");
         return true;
     }
 
@@ -1632,10 +1720,13 @@ public sealed class Rig(RigContext ctx)
             roles.Select(r => r.Username).ToList(), polls.ToList(), runEvents.ToList(),
             roles.Select(r => new InstanceFacts(r.Role, r.Mode, r.Events.ToList())).ToList(), serverErrors.ToList(),
             serverLines.ToList(), DigestFactsOrNull(), checkpoints, playSpans.Close(clockValue),
-            sampler == null ? null : ResourceSummary.Of(sampler, runStart), worldSizes.ToList());
+            sampler == null ? null : ResourceSummary.Of(sampler, runStart), worldSizes.ToList(),
+            LateActions: lateActions.ToList());
         facts = WithHoldAndFeel(facts);
         facts = WithLink(facts);
         facts = WithHeal(facts, request);
+        facts = WithFactionList(facts);
+        facts = WithRowChecks(facts);
         LastFacts = facts;
         Say($"end {end}" + (endDetail != null ? " " + endDetail : ""));
 
@@ -1749,6 +1840,36 @@ public sealed class Rig(RigContext ctx)
         {
             return null;
         }
+    }
+
+    /// R-FID1: the server's lines about the world's faction list, judged once at the end of the run (FactionListCheck). A plan
+    /// with no expectation gets none, and the result names how many lines it read, so a run that read nothing is no pass.
+    private RunFacts WithFactionList(RunFacts facts) =>
+        plan?.FactionList is { } expect
+            ? facts with
+            {
+                ServerLog = FactionListCheck.Check(factionListLines.ToList(), expect,
+                    FactionListCheck.SkippedLegs(facts.Instances.FirstOrDefault(i => i.Role == "b")?.Events ?? []))
+            }
+            : facts;
+
+    /// The checks of the viewer rows: the cross-role comparison of the raw readings (ViewerAgreeCheck) and the proof that B's rejoin
+    /// came after the plan's join point had completed (JoinOrderCheck). A plan that asks for neither gets neither.
+    private RunFacts WithRowChecks(RunFacts facts)
+    {
+        if (plan is { ViewerAgree: true })
+        {
+            var a = facts.Instances.FirstOrDefault(i => i.Role == "a");
+            var b = facts.Instances.FirstOrDefault(i => i.Role == "b");
+            if (a != null && b != null)
+                facts = facts with { ViewerAgree = ViewerAgreeCheck.Check(a.Events, b.Events) };
+        }
+
+        if (plan is { JoinPointBeforeRejoin: true })
+            facts = facts with { JoinOrder = new JoinOrderResult(JoinOrderCheck.Problem(joinOrder)) };
+        if (plan is { ViewRestores: > 0 } && facts.Instances.FirstOrDefault(i => i.Role == "b") is { } bInstance)
+            facts = facts with { ViewRestore = ViewRestoreCheck.Check(bInstance.Events, plan.ViewRestores, PresenceRows.IsLate(plan.Name)) };
+        return facts;
     }
 
     private RunFacts WithLink(RunFacts facts)

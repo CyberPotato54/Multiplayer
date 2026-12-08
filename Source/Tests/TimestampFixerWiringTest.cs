@@ -96,4 +96,61 @@ public class TimestampFixerWiringTest
         Assert.That(all, Does.Not.Contain("AsyncWorldTime.worldTicks-"),
             "the world clock design runs a paused player's cooldowns on the friend's clock");
     }
+
+    private static string SpawnPostfix() =>
+        Squash(ClientSource.Method(Source, "PawnSpawn_FixTimestamp", "Postfix").ToString());
+
+    [Test]
+    public void TheSpawnPostfix_SkipsARespawnAfterLoad_AndAsksTheSharedRule()
+    {
+        var method = ClientSource.Method(Source, "PawnSpawn_FixTimestamp", "Postfix");
+        Assert.That(Squash(method.ParameterList.ToString()), Is.EqualTo("(Pawn__instance,boolrespawningAfterLoad)"));
+        var text = SpawnPostfix();
+        Assert.That(text, Does.Contain("if(respawningAfterLoad)return;"));
+        Assert.That(text, Does.Contain("StampRebaseRule.Decide("));
+        Assert.That(text, Does.Contain("Find.Maps.FirstOrDefault(m=>m.uniqueID==comp.lastMap)"),
+            "the old map must still exist");
+    }
+
+    [Test]
+    public void TheSpawnPostfix_ShiftsOnce_AndClearsBothFlagsOnEveryNonLoadSpawn()
+    {
+        var text = SpawnPostfix();
+        Assert.That(Regex.Matches(text, @"TimestampFixer\.FixPawn\(").Count, Is.EqualTo(2), "one per leg, in a switch");
+        Assert.That(text, Does.Contain("FixPawn(__instance,null,__instance.Map)"));
+        Assert.That(text, Does.Contain("FixPawn(__instance,oldMap,__instance.Map)"));
+        var fix = text.LastIndexOf("FixPawn(", StringComparison.Ordinal);
+        Assert.That(text.IndexOf("comp.lastMap=-1;", fix, StringComparison.Ordinal), Is.GreaterThan(fix));
+        Assert.That(text.IndexOf("comp.worldPawnRemoveTick=-1;", fix, StringComparison.Ordinal), Is.GreaterThan(fix));
+    }
+
+    [Test]
+    public void TheSpawnPostfix_StaysOffWithoutMultiplayer()
+    {
+        Assert.That(SpawnPostfix(), Does.Contain("if(Multiplayer.Client==null)return;"));
+    }
+
+    [Test]
+    public void TheWorldAddPrefix_ClearsLastMapEvenWhenTheOldMapIsGone()
+    {
+        var text = Squash(ClientSource.Method(Source, "WorldPawnsAddPawn_FixTimestamp", "Prefix").ToString());
+        Assert.That(text, Does.Contain("comp.lastMap=-1;"));
+        Assert.That(text, Does.Contain("if(oldMap!=null)"));
+    }
+
+    [Test]
+    public void TheComp_SavesBothFieldsWithDefaultMinusOne()
+    {
+        var text = Squash(ClientSource.Method("Patches/MultiplayerPawnComp.cs", "MultiplayerPawnComp", "PostExposeData")
+            .ToString());
+        Assert.That(text, Does.Contain("Scribe_Values.Look(reflastMap,\"mpLastMap\",-1);"));
+        Assert.That(text, Does.Contain("Scribe_Values.Look(refworldPawnRemoveTick,\"mpWorldPawnRemoveTick\",-1);"));
+    }
+
+    [Test]
+    public void FixPawn_UsesTheSharedOffset()
+    {
+        var text = Squash(ClientSource.Method(Source, "TimestampFixer", "FixPawn").ToString());
+        Assert.That(text, Does.Contain("currentOffset=StampRebaseRule.Offset(oldTime,newTime);"));
+    }
 }

@@ -49,7 +49,7 @@ public static class VisitLinkPanel
     }
 
     // A hosted game's host is an admin. The server drops a non-admin's switch call, so a wrong flag gains nothing.
-    private static bool IsAdmin =>
+    internal static bool IsAdmin =>
         Multiplayer.session != null && (Multiplayer.LocalServer != null || adminSession == Multiplayer.session);
 
     public static void Postfix(float leftX, float width, ref float curBaseY)

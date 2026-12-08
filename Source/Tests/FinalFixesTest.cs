@@ -21,7 +21,11 @@ public class FinalFixesTest
     public void TheChangelog_NamesAllThreeCausesOfTheProtocolChange()
     {
         var text = File.ReadAllText(ClientSource.File("../../CHANGELOG.md"));
-        var head = text.Substring(0, text.IndexOf("### ", StringComparison.Ordinal)).Replace("\r\n", "\n");
+        // The head of the v0.1.2 section: from its heading to its first sub-heading. A newer section above it has
+        // sub-headings of its own, so the search starts at the v0.1.2 heading and not at the top of the file.
+        var start = text.IndexOf("## v0.1.2 (protocol 5711)", StringComparison.Ordinal);
+        Assert.That(start, Is.GreaterThanOrEqualTo(0), "the v0.1.2 section is in the changelog");
+        var head = text.Substring(start, text.IndexOf("### ", start, StringComparison.Ordinal) - start).Replace("\r\n", "\n");
         Assert.That(head, Does.Contain("for three reasons"));
         Assert.That(head, Does.Contain("growth moment").And.Contain("play style").And.Contain("two packets"));
     }

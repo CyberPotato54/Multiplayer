@@ -128,7 +128,9 @@ public static class ProblemReport
         if (host != null && knownConnect!.StartsWith("lnl:", StringComparison.Ordinal))
         {
             var endpoint = knownConnect.Substring("lnl:".Length);
-            if (endpoint.Length > host.Length && endpoint.StartsWith(host, StringComparison.Ordinal))
+            // An IPv6 text that 0.1.2 saved without brackets has the host in brackets and the endpoint without them.
+            var oldIPv6 = host.StartsWith("[", StringComparison.Ordinal) && !endpoint.StartsWith("[", StringComparison.Ordinal);
+            if (endpoint.Length > 0 && (oldIPv6 || (endpoint.Length > host.Length && endpoint.StartsWith(host, StringComparison.Ordinal))))
                 result = Regex.Replace(result, Regex.Escape(endpoint) + @"(?!\d)", host.Replace("$", "$$"));
         }
 

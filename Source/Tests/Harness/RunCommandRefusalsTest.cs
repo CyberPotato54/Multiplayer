@@ -448,8 +448,8 @@ public class RunCommandRefusalsTest
         DlcScenarios.ModeRefusal("dlc-ano4", LaunchMode.Batch, LaunchMode.Batch).Should().NotBeNull();
         // The monolith gizmo rows refuse a batch A too (DlcScenariosTest.ModeRefusal_TheGizmoRowsNeedAWindowedA).
         string[] gizmoRows = ["dlc-guard-off", "dlc-guard-on", "dlc-mono-end", DlcScenarios.UnsafeReload];
-        // dlc-bio1-return is windowed-only too (A8 of rig round 1: caravan-enter builds float menu options).
-        foreach (var row in DlcScenarios.Names.Where(n => n != "dlc-ano4" && n != "dlc-bio1-return" && !gizmoRows.Contains(n)))
+        // dlc-bio1-return is windowed-only too (A8 of rig round 1: caravan-enter builds float menu options), and so is dlc-anim (sweep 1205 P77).
+        foreach (var row in DlcScenarios.Names.Where(n => n != "dlc-ano4" && n != "dlc-bio1-return" && n != "dlc-anim" && !gizmoRows.Contains(n)))
             DlcScenarios.ModeRefusal(row, LaunchMode.Batch, LaunchMode.Batch).Should().BeNull(row);
     }
 
